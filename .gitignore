@@ -1,0 +1,6 @@
+node_modules/
+data/
+legacy-demo-backup/
+.env
+*.log
+.DS_Store

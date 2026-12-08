@@ -1,0 +1,16 @@
+{
+  "name": "samarth-pharmacy-n8n-automation",
+  "version": "1.0.0",
+  "description": "Production n8n + OpenWA automation gateway and admin control panel for Samarth Pharmacy Software",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "dependencies": {
+    "@open-wa/wa-automate": "^5.15.1"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

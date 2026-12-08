@@ -1,0 +1,691 @@
+{
+  "id": "samarthWorkflow2PO",
+  "name": "Samarth Pharmacy - W2: AI Distributor PO Automation",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "versionId": "10000000-0000-4000-8000-000000000002",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "nodes": [
+    {
+      "id": "w2-cron-8pm",
+      "name": "Daily 8:00 PM IST Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [140, 200],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 20,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "w2-webhook-upload",
+      "name": "Samarth CSV/XLSX Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [140, 380],
+      "webhookId": "samarth-po-upload",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "samarth-inventory-export",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-gdrive-blueprint",
+      "name": "Google Drive Watch (Optional Production Trigger)",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [140, 560],
+      "disabled": true,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "YOUR_GOOGLE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive OAuth2 (Placeholder)"
+        }
+      },
+      "parameters": {
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SAMARTH_DRIVE_FOLDER_ID || 'YOUR_SAMARTH_DRIVE_FOLDER_ID' }}"
+        },
+        "event": "fileCreated"
+      }
+    },
+    {
+      "id": "w2-normalize-binary",
+      "name": "Normalize Binary Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [380, 280],
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst bin = item.binary || {};\nconst keys = Object.keys(bin);\nif (keys.length > 0) {\n  const firstKey = keys[0];\n  const normalizedBin = { data: bin[firstKey] };\n  return [{ json: { ...item.json, hasBinary: true, sourceKey: firstKey }, binary: normalizedBin }];\n}\nreturn [{ json: { ...item.json, hasBinary: false } }];"
+      }
+    },
+    {
+      "id": "w2-if-binary",
+      "name": "Has Uploaded Binary File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [600, 280],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.hasBinary }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-fetch-csv",
+      "name": "Fetch Latest Samarth Export CSV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [840, 160],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/samarth/latest-export' }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "w2-extract-file",
+      "name": "Extract from File (Samarth CSV/XLSX)",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [1080, 280],
+      "parameters": {
+        "operation": "csv",
+        "binaryPropertyName": "data",
+        "options": {
+          "headerRow": true
+        }
+      }
+    },
+    {
+      "id": "w2-collect-rows",
+      "name": "Collect Parsed Inventory Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 280],
+      "parameters": {
+        "jsCode": "const rows = $input.all().map((item) => item.json);\nreturn [{ json: { inventory: rows } }];"
+      }
+    },
+    {
+      "id": "w2-fetch-distributors",
+      "name": "Fetch Distributor_Master",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [1520, 280],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/distributors' }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-fetch-config",
+      "name": "Fetch Business Config",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [1740, 280],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/config' }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-ai-po-prep",
+      "name": "AI Order Preparation (Filter, Velocity Calc & Group)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [1960, 280],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/ai/prepare-po' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ inventory: $('Collect Parsed Inventory Rows').first().json.inventory, distributors: $('Fetch Distributor_Master').first().json.distributors }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-build-approval",
+      "name": "Build Approval Links & Owner Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2200, 280],
+      "parameters": {
+        "jsCode": "const aiResp = $input.first().json;\nconst plan = aiResp.plan || {};\nconst profile = $('Fetch Business Config').first().json.profile || {};\nconst distributors = Array.isArray(plan.distributors) ? plan.distributors : [];\n\nconst ts = Date.now().toString(36).toUpperCase();\nconst rnd = Array.from({ length: 4 }, () => Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0')).join('');\nconst rawUid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') ? crypto.randomUUID().replace(/-/g, '') : (rnd + ts);\nconst batchRunId = `BATCH-${Date.now()}`;\nconst approvalId = `APR-${ts.slice(-4)}-${rawUid.slice(0, 4).toUpperCase()}`;\nconst approvalToken = (rawUid + rnd).slice(0, 24);\nconst resumeUrl = $execution.resumeUrl;\nconst sep = resumeUrl.includes('?') ? '&' : '?';\nconst approveUrl = `${resumeUrl}${sep}action=approve&token=${approvalToken}&by=OwnerWhatsApp`;\nconst cancelUrl = `${resumeUrl}${sep}action=cancel&token=${approvalToken}&by=OwnerWhatsApp`;\n\nconst lines = [\n  `*SAMARTH DAILY PO APPROVAL (${approvalId})*`,\n  `Store: ${profile.store_name || 'Samarth Pharmacy'}`,\n  `Scanned: ${plan.total_items_scanned || 0} | Low-stock: ${plan.low_stock_items_count || 0} | Skipped healthy: ${plan.skipped_above_threshold_count || 0}`,\n  ``\n];\n\nfor (const d of distributors) {\n  lines.push(`*${d.distributor_name}* (${d.total_units} units | Est. Rs.${d.estimated_total_inr})`);\n  for (const it of (d.items || [])) {\n    lines.push(`  - ${it.medicine_name}: Stock ${it.current_stock}/${it.min_reorder_level} -> Order *${it.order_qty}*`);\n  }\n}\n\nlines.push('');\nlines.push(`Approve & Send: ${approveUrl}`);\nlines.push(`Cancel/Edit: ${cancelUrl}`);\n\nreturn [{\n  json: {\n    approval_id: approvalId,\n    batch_run_id: batchRunId,\n    approval_token: approvalToken,\n    resume_url: resumeUrl,\n    approve_url: approveUrl,\n    cancel_url: cancelUrl,\n    distributors_count: distributors.length,\n    owner_whatsapp: profile.owner_whatsapp || $env.OWNER_WHATSAPP || '919800000001',\n    store_name: profile.store_name || 'Samarth Medical & General Store',\n    summary_text: lines.join('\\n'),\n    grouped_json: JSON.stringify(plan),\n    plan,\n    model_used: aiResp.model_used || 'gemini-2.5-flash'\n  }\n}];"
+      }
+    },
+    {
+      "id": "w2-any-low-stock",
+      "name": "Any Low-Stock POs Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [2440, 280],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.distributors_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-register-approval",
+      "name": "Register Pending Approval (Admin Panel)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [2680, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/approvals' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ approval_id: $('Build Approval Links & Owner Summary').first().json.approval_id, batch_run_id: $('Build Approval Links & Owner Summary').first().json.batch_run_id, resume_url: $('Build Approval Links & Owner Summary').first().json.resume_url, approval_token: $('Build Approval Links & Owner Summary').first().json.approval_token, summary_text: $('Build Approval Links & Owner Summary').first().json.summary_text, grouped_json: $('Build Approval Links & Owner Summary').first().json.grouped_json }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-send-owner-approval",
+      "name": "Send Owner 1-Click Approval WhatsApp (OpenWA)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [2920, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/wa/send' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ to: $('Build Approval Links & Owner Summary').first().json.owner_whatsapp, text: $('Build Approval Links & Owner Summary').first().json.summary_text }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-wait-approval",
+      "name": "Owner 1-Click Approval Gate",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [3160, 200],
+      "webhookId": "owner-po-approval-gate",
+      "parameters": {
+        "resume": "webhook",
+        "incomingAuthentication": "none",
+        "httpMethod": "GET",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-verify-decision",
+      "name": "Verify Token & Parse Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3400, 200],
+      "parameters": {
+        "jsCode": "const ctx = $('Build Approval Links & Owner Summary').first().json;\nconst req = $input.first().json;\nconst query = req.query || {};\nconst tokenValid = String(query.token || '') === String(ctx.approval_token || '');\nconst approved = tokenValid && String(query.action || '').toLowerCase() === 'approve';\n\nreturn [{\n  json: {\n    ...ctx,\n    tokenValid,\n    approved,\n    decision: approved ? 'Approved' : 'Cancelled',\n    decided_by: query.by || 'Owner (1-Click)'\n  }\n}];"
+      }
+    },
+    {
+      "id": "w2-if-approved",
+      "name": "Approved & Valid Token?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [3640, 200],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.approved }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-mark-cancelled",
+      "name": "Mark Approval Cancelled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [3900, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/approvals/' + encodeURIComponent($json.approval_id) + '/status' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'Cancelled', decided_by: $json.decided_by }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-respond-cancelled",
+      "name": "Format Cancelled Decision Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4140, 380],
+      "parameters": {
+        "jsCode": "return [{ json: { ok: true, status: 'Cancelled', message: 'Purchase order batch cancelled by owner.' } }];"
+      }
+    },
+    {
+      "id": "w2-mark-approved",
+      "name": "Mark Approval Approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [3900, 120],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/approvals/' + encodeURIComponent($json.approval_id) + '/status' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'Approved', decided_by: $json.decided_by }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-expand-distributors",
+      "name": "Expand Distributor Batches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4140, 120],
+      "parameters": {
+        "jsCode": "const ctx = $('Verify Token & Parse Decision').first().json;\nconst dists = ctx.plan?.distributors || [];\nconst nowIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().replace('Z', '+05:30');\nconst dateTag = nowIst.slice(0, 10).replace(/-/g, '');\n\nreturn dists.map((d, idx) => {\n  const poId = `PO-${dateTag}-${String(idx + 1).padStart(2, '0')}-${ctx.approval_id.replace(/^APR-/, '')}`;\n  const csvHeader = 'po_id,item_code,medicine_name,pack_size,current_stock,min_reorder_level,order_qty,ptr_rate,estimated_line_cost';\n  const csvRows = (d.items || []).map((it) => [\n    poId,\n    `\"${String(it.item_code || '').replace(/\"/g, '\"\"')}\"`,\n    `\"${String(it.medicine_name || '').replace(/\"/g, '\"\"')}\"`,\n    `\"${String(it.pack_size || '').replace(/\"/g, '\"\"')}\"`,\n    it.current_stock,\n    it.min_reorder_level,\n    it.order_qty,\n    it.ptr_rate,\n    it.estimated_line_cost\n  ].join(','));\n\n  const waMessage = [\n    `*PURCHASE ORDER: ${poId}*`,\n    `From: *${ctx.store_name}*`,\n    `To: ${d.distributor_name}`,\n    `Date: ${nowIst.slice(0, 10)}`,\n    ``,\n    ...(d.items || []).map((it, i) => `${i + 1}. ${it.medicine_name} (${it.pack_size}) — Qty: *${it.order_qty}*`),\n    ``,\n    `Total Units: *${d.total_units}* | Est. Value: *Rs.${d.estimated_total_inr}*`,\n    `Please confirm dispatch ETA.`\n  ].join('\\n');\n\n  return {\n    json: {\n      po_id: poId,\n      batch_run_id: ctx.batch_run_id,\n      created_at: nowIst,\n      approved_at: nowIst,\n      dispatched_at: nowIst,\n      distributor_id: d.distributor_id,\n      distributor_name: d.distributor_name,\n      distributor_whatsapp: d.whatsapp_number,\n      distributor_email: d.email,\n      items_json: JSON.stringify(d.items || []),\n      total_items: (d.items || []).length,\n      total_units: d.total_units,\n      estimated_total_inr: d.estimated_total_inr,\n      dispatch_channel: 'OpenWA',\n      status: 'Sent',\n      approved_by: ctx.decided_by,\n      csv_content: [csvHeader, ...csvRows].join('\\n'),\n      waMessage,\n      owner_whatsapp: ctx.owner_whatsapp,\n      approval_id: ctx.approval_id\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "w2-split-batches",
+      "name": "Split In Batches (Per Distributor)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [4380, 120],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-log-po",
+      "name": "Log PO & Save CSV Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [4640, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/po-log' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-send-po-wa",
+      "name": "Dispatch PO via OpenWA (WhatsApp)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [4880, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/wa/send-file' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ to: $('Split In Batches (Per Distributor)').item.json.distributor_whatsapp, fileUrl: $json.internal_csv_url || $json.po_csv_url, filename: $('Split In Batches (Per Distributor)').item.json.po_id + '.csv', caption: $('Split In Batches (Per Distributor)').item.json.waMessage }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-notify-done",
+      "name": "Notify Owner: All Distributor POs Sent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [4640, -20],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.OPENWA_GATEWAY_URL || 'http://host.docker.internal:3001') + '/api/wa/send' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-samarth-secret",
+              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ to: $('Build Approval Links & Owner Summary').first().json.owner_whatsapp, text: 'Approval ' + $('Build Approval Links & Owner Summary').first().json.approval_id + ' completed. All distributor purchase orders have been dispatched via OpenWA and logged.' }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-respond-approved",
+      "name": "Format Dispatched Decision Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4900, -20],
+      "parameters": {
+        "jsCode": "const ctx = $('Build Approval Links & Owner Summary').first().json;\nreturn [{ json: { ok: true, status: 'Sent', approval_id: ctx.approval_id, distributors_dispatched: ctx.distributors_count, message: 'All distributor purchase orders approved and dispatched.' } }];"
+      }
+    },
+    {
+      "id": "w2-gsheets-po-blueprint",
+      "name": "Google Sheets: Append Distributor_Orders_Log (Optional)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [4880, 420],
+      "disabled": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets OAuth2 (Placeholder)"
+        }
+      },
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEETS_DOC_ID || 'YOUR_GOOGLE_SHEET_DOCUMENT_ID' }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Distributor_Orders_Log"
+        },
+        "dataMode": "autoMapInputData",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-gemini-po-blueprint",
+      "name": "Gemini 2.5 Flash PO Agent Blueprint (Optional Direct Node)",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [1960, 460],
+      "disabled": true,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "YOUR_GEMINI_PALM_API_CREDENTIAL_ID",
+          "name": "Google Gemini API (Placeholder)"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "models/gemini-2.5-flash"
+        },
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.1,
+          "systemMessage": "You are an autonomous Pharmacy Inventory & Procurement Planner integrating with Samarth Pharmacy Software. Filter items where current_stock <= min_reorder_level, calculate 21-day cover order_qty from avg_daily_sales, group by Distributor_Master, and output strict JSON."
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 8:00 PM IST Schedule": {
+      "main": [
+        [{ "node": "Normalize Binary Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Samarth CSV/XLSX Webhook": {
+      "main": [
+        [{ "node": "Normalize Binary Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalize Binary Input": {
+      "main": [
+        [{ "node": "Has Uploaded Binary File?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Uploaded Binary File?": {
+      "main": [
+        [{ "node": "Extract from File (Samarth CSV/XLSX)", "type": "main", "index": 0 }],
+        [{ "node": "Fetch Latest Samarth Export CSV", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Latest Samarth Export CSV": {
+      "main": [
+        [{ "node": "Extract from File (Samarth CSV/XLSX)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract from File (Samarth CSV/XLSX)": {
+      "main": [
+        [{ "node": "Collect Parsed Inventory Rows", "type": "main", "index": 0 }]
+      ]
+    },
+    "Collect Parsed Inventory Rows": {
+      "main": [
+        [{ "node": "Fetch Distributor_Master", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Distributor_Master": {
+      "main": [
+        [{ "node": "Fetch Business Config", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Business Config": {
+      "main": [
+        [{ "node": "AI Order Preparation (Filter, Velocity Calc & Group)", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Order Preparation (Filter, Velocity Calc & Group)": {
+      "main": [
+        [{ "node": "Build Approval Links & Owner Summary", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Approval Links & Owner Summary": {
+      "main": [
+        [{ "node": "Any Low-Stock POs Needed?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Any Low-Stock POs Needed?": {
+      "main": [
+        [{ "node": "Send Owner 1-Click Approval WhatsApp (OpenWA)", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Send Owner 1-Click Approval WhatsApp (OpenWA)": {
+      "main": [
+        [{ "node": "Register Pending Approval (Admin Panel)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Register Pending Approval (Admin Panel)": {
+      "main": [
+        [{ "node": "Owner 1-Click Approval Gate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Owner 1-Click Approval Gate": {
+      "main": [
+        [{ "node": "Verify Token & Parse Decision", "type": "main", "index": 0 }]
+      ]
+    },
+    "Verify Token & Parse Decision": {
+      "main": [
+        [{ "node": "Approved & Valid Token?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Approved & Valid Token?": {
+      "main": [
+        [{ "node": "Mark Approval Approved", "type": "main", "index": 0 }],
+        [{ "node": "Mark Approval Cancelled", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mark Approval Cancelled": {
+      "main": [
+        [{ "node": "Format Cancelled Decision Output", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mark Approval Approved": {
+      "main": [
+        [{ "node": "Expand Distributor Batches", "type": "main", "index": 0 }]
+      ]
+    },
+    "Expand Distributor Batches": {
+      "main": [
+        [{ "node": "Split In Batches (Per Distributor)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Split In Batches (Per Distributor)": {
+      "main": [
+        [{ "node": "Notify Owner: All Distributor POs Sent", "type": "main", "index": 0 }],
+        [{ "node": "Log PO & Save CSV Sheet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Log PO & Save CSV Sheet": {
+      "main": [
+        [{ "node": "Dispatch PO via OpenWA (WhatsApp)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Dispatch PO via OpenWA (WhatsApp)": {
+      "main": [
+        [{ "node": "Split In Batches (Per Distributor)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Notify Owner: All Distributor POs Sent": {
+      "main": [
+        [{ "node": "Format Dispatched Decision Output", "type": "main", "index": 0 }]
+      ]
+    }
+  }
+}

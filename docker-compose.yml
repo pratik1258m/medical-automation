@@ -1,0 +1,47 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: samarth_pharmacy_n8n
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${N8N_PORT:-5679}:5678"
+    environment:
+      - N8N_PORT=5678
+      - N8N_HOST=localhost
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:${N8N_PORT:-5679}/
+      - N8N_WEBHOOK_URL=http://localhost:${N8N_PORT:-5679}/
+      - GENERIC_TIMEZONE=Asia/Kolkata
+      - TZ=Asia/Kolkata
+      - N8N_SECURE_COOKIE=false
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - OPENWA_GATEWAY_URL=http://host.docker.internal:${OPENWA_PORT:-3001}
+      - GATEWAY_API_SECRET=${GATEWAY_API_SECRET:?set GATEWAY_API_SECRET in .env}
+      - AI_PROVIDER=${AI_PROVIDER:-groq}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_TEXT_MODEL=${GROQ_TEXT_MODEL:-openai/gpt-oss-120b}
+      - GROQ_VISION_MODEL=${GROQ_VISION_MODEL:-qwen/qwen3.8-27b}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ENABLE_GOOGLE_SHEETS=${ENABLE_GOOGLE_SHEETS:-false}
+      - GOOGLE_SHEETS_DOC_ID=${GOOGLE_SHEETS_DOC_ID:-}
+      - ENABLE_MONGODB=${ENABLE_MONGODB:-false}
+      - OWNER_WHATSAPP=${OWNER_WHATSAPP:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - samarth_n8n_data:/home/node/.n8n
+      - ./data:/data
+      - ./workflows:/workflows
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  samarth_n8n_data:
