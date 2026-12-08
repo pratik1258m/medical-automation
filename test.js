@@ -189,10 +189,120 @@ async function run() {
       csv_text: 'item_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,ptr_rate,distributor_name\nP1,Dolo 650,1x15,3,5,60,2,20,Real Distributor\n',
     },
   });
-  assert.notEqual(goodUpload.status, 400, 'a valid CSV passes validation');
+  assert.equal(goodUpload.status, 200, 'a valid CSV passes validation and generates a draft PO locally');
   assert.equal((await request('/api/samarth/latest-export')).status, 200, 'uploaded CSV is stored as the latest export');
 
+  // --- 9b. Multi-distributor CD/TD/Scheme comparison & Draft PO ----------
+  await request('/api/distributors', {
+    method: 'POST',
+    body: { distributor_name: 'Scheme Winner Dist', whatsapp_number: '919822223333' },
+  });
+  await request('/api/distributors', {
+    method: 'POST',
+    body: { distributor_name: 'OOS Cheap Dist', whatsapp_number: '919833334444' },
+  });
+
+  const offersImport = await request('/api/offers/import-csv', {
+    method: 'POST',
+    body: {
+      csv_text: [
+        'distributor_name,item_code,medicine_name,pack_size,mrp,ptr_rate,td_pct,cd_pct,scheme,in_stock',
+        'Real Distributor,P1,Dolo 650,1x15,34.5,24.0,0,0,None,1',
+        'Scheme Winner Dist,P1,Dolo 650,1x15,34.5,25.0,10,2,10+1,1',
+        'OOS Cheap Dist,P1,Dolo 650,1x15,34.5,18.0,10,5,10+2,0',
+      ].join('\n'),
+    },
+  });
+  assert.equal(offersImport.status, 200);
+  assert.equal(offersImport.data.imported, 3);
+
+  const draftGen = await request('/api/po-drafts/generate', {
+    method: 'POST',
+    body: {
+      filename: 'compare.csv',
+      csv_text: 'item_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,ptr_rate,distributor_name\nP1,Dolo 650,1x15,3,5,60,2,24,Real Distributor\n',
+    },
+  });
+  assert.equal(draftGen.status, 201);
+  const winningItem = draftGen.data.plan.items[0];
+  assert.equal(winningItem.selected_distributor_name, 'Scheme Winner Dist', 'selects in-stock distributor with best effective rate after TD/CD/scheme');
+  assert.ok(winningItem.effective_unit_cost < 24, 'effective unit cost reflects TD/CD and 10+1 scheme');
+  assert.ok(winningItem.free_units >= 1, '10+1 free units are awarded for order_qty >= 10');
+
+  const draftSaved = await request(`/api/po-drafts/${draftGen.data.draft.draft_id}`, {
+    method: 'PATCH',
+    body: { status: 'Saved', line_updates: [{ line_id: winningItem.line_id, order_qty: 20 }] },
+  });
+  assert.equal(draftSaved.status, 200);
+  assert.equal(draftSaved.data.draft.status, 'Saved');
+  assert.equal(draftSaved.data.plan.items[0].free_units, 2, 'recalculates 10+1 free units when qty updates to 20');
+
+  const pharmarackCsv = await request(`/api/po-drafts/${draftGen.data.draft.draft_id}/pharmarack-csv`);
+  assert.equal(pharmarackCsv.status, 200);
+  assert.ok(String(pharmarackCsv.data).includes('Scheme Winner Dist'), 'Pharmarack CSV exports winning distributor');
+  assert.ok(String(pharmarackCsv.data).includes('Effective_Unit_Cost'), 'Pharmarack CSV includes effective cost column');
+
+  // --- 9c. Automatic folder watcher scan ---------------------------------
+  const watchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'samarth-watch-'));
+  fs.writeFileSync(
+    path.join(watchDir, 'daily_stock.csv'),
+    'item_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,ptr_rate,distributor_name\nP1,Dolo 650,1x15,2,5,60,2,24,Real Distributor\n',
+    'utf8'
+  );
+  await request('/api/config', { method: 'PUT', body: { samarth_export_dir: watchDir } });
+  const scanRes = await request('/api/samarth/scan-folder', { method: 'POST', body: {} });
+  assert.equal(scanRes.status, 200);
+  assert.equal(scanRes.data.processed, true, 'folder scan automatically creates a draft from new Samarth CSV');
+  try { fs.rmSync(watchDir, { recursive: true, force: true }); } catch { /* best effort */ }
+
+  // --- 9d. Partial-qty available_qty split + Excel (.xlsx) + aliases -----
+  await request('/api/offers/import-file', {
+    method: 'POST',
+    body: {
+      csv_text: [
+        'distributor_name,item_code,medicine_name,pack_size,mrp,ptr_rate,td_pct,cd_pct,scheme,in_stock,available_qty',
+        'Scheme Winner Dist,P2,Telma 40,1x15,224,160,10,2,10+1,1,40',
+        'Real Distributor,P2,Telma 40,1x15,224,165,5,1,None,1,-1',
+      ].join('\n'),
+    },
+  });
+
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('SamarthStock');
+  ws.addRow(['Product Name', 'Closing Stock', 'Min Level', 'Sales 30D', 'Avg Sale', 'PTR', 'Supplier']);
+  ws.addRow(['Telma 40', 10, 30, 60, 2, 165, 'Real Distributor']); // target = max(60, 42) = 60, order_qty = 50 -> split 40 + 10
+  const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
+
+  const xlsxUpload = await request('/api/workflows/po-upload', {
+    method: 'POST',
+    body: { filename: 'samarth_real.xlsx', file_base64: xlsxBuf.toString('base64') },
+  });
+  assert.equal(xlsxUpload.status, 200, 'XLSX upload with real Samarth header aliases succeeds');
+  const splitItems = xlsxUpload.data.plan.items.filter((i) => i.medicine_name === 'Telma 40');
+  assert.equal(splitItems.length, 2, 'splits 50-unit order across 2 distributors when top distributor has 40 available');
+  assert.equal(splitItems[0].order_qty, 40);
+  assert.equal(splitItems[0].selected_distributor_name, 'Scheme Winner Dist');
+  assert.equal(splitItems[1].order_qty, 10);
+  assert.equal(splitItems[1].selected_distributor_name, 'Real Distributor');
+
+  const xlsxExportRes = await fetch(`${BASE}/api/po-drafts/${xlsxUpload.data.draft.draft_id}/export-xlsx`);
+  assert.equal(xlsxExportRes.status, 200);
+  const exportedBytes = Buffer.from(await xlsxExportRes.arrayBuffer());
+  assert.equal(exportedBytes.slice(0, 2).toString('utf8'), 'PK', 'export-xlsx returns a valid .xlsx workbook');
+
+  // --- 9e. Native Refill Check fallback when n8n is offline --------------
+  const nativeRefill = await request('/api/workflows/refill-run', { method: 'POST', body: {} });
+  assert.equal(nativeRefill.status, 200);
+  assert.equal(nativeRefill.data.mode, 'native', 'refill check runs natively without n8n');
+
   // --- 10. Auth: foreign and sandboxed origins are refused ----------------
+  const extWithoutSecret = await request('/api/po-drafts', { headers: { Origin: 'chrome-extension://testext123' } });
+  assert.equal(extWithoutSecret.status, 401, 'extension origin without secret is refused');
+  const extWithSecret = await request('/api/po-drafts', {
+    headers: { Origin: 'chrome-extension://testext123', 'x-samarth-secret': GATEWAY_SECRET },
+  });
+  assert.equal(extWithSecret.status, 200, 'extension origin with valid secret is allowed');
   const nullOrigin = await request('/api/orders', { headers: { Origin: 'null' } });
   assert.equal(nullOrigin.status, 401, 'sandboxed (Origin: null) pages cannot read pharmacy data');
 

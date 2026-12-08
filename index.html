@@ -583,32 +583,247 @@
 
         <!-- ==================== ROUTE: PO AUTOMATION & APPROVALS (W2) ==================== -->
         <section x-show="route === 'po-automation'" class="space-y-6">
-          <!-- Samarth CSV Trigger Card -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div class="space-y-1">
-              <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">Samarth CSV / XLSX -&gt; AI PO Prep</span>
-              <h2 class="text-lg font-bold text-slate-900">Upload Samarth Low-Stock Export</h2>
-              <p class="text-xs text-slate-500">Upload your Samarth daily inventory CSV to generate grouped distributor POs. Runs automatically at 8:00 PM IST.</p>
+          <!-- Samarth CSV Trigger + Folder Scan + Client Demo Card -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="px-2.5 py-0.5 rounded-full bg-tealbrand-100 text-tealbrand-800 text-xs font-semibold">Samarth CSV + Best-Deal CD/TD/Scheme Engine</span>
+                  <span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">Draft-First (Never Auto-Places)</span>
+                </div>
+                <h2 class="text-lg font-bold text-slate-900">Automated Order Prep &amp; Pharmarack Comparison</h2>
+                <p class="text-xs text-slate-500">Upload a Samarth stock/sales CSV or auto-scan your configured export folder. Compares PTR, TD%, CD%, and free-strip schemes across in-stock distributors and saves Draft POs.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  :disabled="loadingDemo"
+                  @click="loadClientDemo()"
+                  class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-semibold"
+                  x-text="loadingDemo ? 'Loading Demo...' : 'Load Client Demo (Samarth + Pharmarack)'"
+                ></button>
+                <button
+                  type="button"
+                  x-show="poDrafts.some(d => String(d.source || '').startsWith('Client Demo'))"
+                  @click="clearClientDemo()"
+                  class="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                >Clear Demo</button>
+              </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2.5">
-              <label class="flex items-center gap-2.5">
-                <input
-                  id="samarthCsvInput"
-                  type="file"
-                  accept=".csv,text/csv"
-                  @change="onCsvPicked($event)"
-                  class="text-xs file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-slate-100 file:text-slate-700 file:font-semibold hover:file:bg-slate-200"
-                />
-                <span x-show="csvFileName" x-cloak class="text-[11px] font-mono text-slate-600 truncate max-w-[16rem]" x-text="csvFileName"></span>
-              </label>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <label class="flex items-center gap-2.5">
+                  <input
+                    id="samarthCsvInput"
+                    type="file"
+                    accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    @change="onCsvPicked($event)"
+                    class="text-xs file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-slate-100 file:text-slate-700 file:font-semibold hover:file:bg-slate-200"
+                  />
+                  <span x-show="csvFileName" x-cloak class="text-[11px] font-mono text-slate-600 truncate max-w-[16rem]" x-text="csvFileName"></span>
+                </label>
+                <button
+                  type="button"
+                  :disabled="processingCsv || !csvFileName"
+                  @click="triggerWorkflow2()"
+                  class="px-4 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 disabled:opacity-50 text-white text-xs font-semibold"
+                  x-text="processingCsv ? 'Processing...' : 'Upload & Generate Draft PO'"
+                ></button>
+              </div>
               <button
                 type="button"
-                :disabled="processingCsv || !csvFileName"
-                @click="triggerWorkflow2()"
-                class="px-4 py-2.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 disabled:opacity-50 text-white text-xs font-semibold"
-                x-text="processingCsv ? 'Processing...' : 'Upload & Process CSV'"
-              ></button>
+                @click="scanSamarthFolder()"
+                class="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+              >Scan Samarth Export Folder</button>
             </div>
+          </div>
+
+          <!-- Draft Purchase Orders & CD/TD/Scheme Comparison Workspace -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-base font-bold text-slate-900">Draft Purchase Orders &amp; Rate/Scheme Comparison</h2>
+                <p class="text-xs text-slate-500">Review cheapest effective net cost per item, override distributor or qty if needed, save draft, or export Pharmarack CSV</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2" x-show="poDrafts.length > 0">
+                <select
+                  x-model="activeDraftId"
+                  @change="onSelectDraft()"
+                  class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-mono bg-white"
+                >
+                  <template x-for="d in poDrafts" :key="d.draft_id">
+                    <option :value="d.draft_id" x-text="d.draft_id + ' (' + d.status + ' • ' + d.low_stock_items_count + ' items)'"></option>
+                  </template>
+                </select>
+              </div>
+            </div>
+
+            <template x-if="!activeDraft()">
+              <div class="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500 space-y-2">
+                <div>No Draft POs yet. Upload a Samarth CSV above or click <strong>Load Client Demo</strong> to preview multi-distributor CD/TD &amp; scheme comparison.</div>
+              </div>
+            </template>
+
+            <template x-if="activeDraft()">
+              <div class="space-y-5">
+                <!-- Draft KPI Strip -->
+                <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Low-Stock Items</div>
+                    <div class="text-lg font-extrabold text-slate-900 mt-0.5" x-text="activeDraftPlan().low_stock_items_count + ' / ' + activeDraftPlan().total_items_scanned"></div>
+                    <div class="text-[11px] text-slate-500" x-text="(activeDraftPlan().skipped_above_threshold_count || 0) + ' healthy skipped'"></div>
+                  </div>
+                  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Order + Free Units</div>
+                    <div class="text-lg font-extrabold text-slate-900 mt-0.5" x-text="activeDraftPlan().total_units + ' units'"></div>
+                    <div class="text-[11px] text-emerald-700 font-semibold" x-text="'+' + totalFreeUnits(activeDraftPlan()) + ' free scheme units'"></div>
+                  </div>
+                  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Est. Net Total</div>
+                    <div class="text-lg font-extrabold text-tealbrand-700 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().net_total_inr || 0)"></div>
+                    <div class="text-[11px] text-slate-500 line-through" x-text="'Gross Rs. ' + (activeDraftPlan().gross_total_inr || 0)"></div>
+                  </div>
+                  <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                    <div class="text-[11px] font-semibold text-emerald-700 uppercase">Savings (CD/TD + Schemes)</div>
+                    <div class="text-lg font-extrabold text-emerald-700 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().total_savings_inr || 0)"></div>
+                    <div class="text-[11px] text-emerald-700" x-text="'Status: ' + activeDraft().status"></div>
+                  </div>
+                </div>
+
+                <!-- Action Toolbar -->
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      :disabled="savingDraft"
+                      @click="saveActiveDraft()"
+                      class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold"
+                      x-text="savingDraft ? 'Saving...' : 'Save Draft Changes'"
+                    ></button>
+                    <a
+                      :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/export-xlsx'"
+                      target="_blank"
+                      rel="noopener"
+                      class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-block"
+                    >Download Excel (.xlsx)</a>
+                    <a
+                      :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/pharmarack-csv'"
+                      target="_blank"
+                      rel="noopener"
+                      class="px-3.5 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold inline-block"
+                    >Download Pharmarack CSV</a>
+                    <button
+                      type="button"
+                      @click="copyPharmarackOvpSummary()"
+                      class="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                    >Copy Pharmarack OVP List</button>
+                  </div>
+                  <span class="text-[11px] font-mono text-slate-500" x-text="'Source: ' + activeDraft().source"></span>
+                </div>
+
+                <!-- Line-by-Line Comparison Table -->
+                <div class="overflow-x-auto rounded-xl border border-slate-200">
+                  <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-50 border-b border-slate-200 uppercase text-[11px] text-slate-500">
+                      <tr>
+                        <th class="px-3 py-2.5">Medicine &amp; Stock</th>
+                        <th class="px-3 py-2.5">Order Qty</th>
+                        <th class="px-3 py-2.5">Competing Quotes (PTR / TD / CD / Scheme)</th>
+                        <th class="px-3 py-2.5">Selected Distributor</th>
+                        <th class="px-3 py-2.5">Eff. Rate / Line Net</th>
+                        <th class="px-3 py-2.5 text-right">Saved</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      <template x-for="it in (activeDraftPlan().items || [])" :key="it.line_id">
+                        <tr class="hover:bg-slate-50/70 align-top">
+                          <td class="px-3 py-2.5">
+                            <div class="font-bold text-slate-900" x-text="it.medicine_name"></div>
+                            <div class="text-[11px] text-slate-500" x-text="(it.pack_size || '-') + ' • Stock ' + it.current_stock + '/' + it.min_reorder_level + ' • Avg ' + (it.avg_daily_sales || 0) + '/d'"></div>
+                            <div x-show="it.split_note" class="mt-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2 py-0.5 inline-block" x-text="it.split_note"></div>
+                            <div x-show="it.scheme_nudge" class="mt-1 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-0.5 inline-block" x-text="it.scheme_nudge"></div>
+                          </td>
+                          <td class="px-3 py-2.5">
+                            <input
+                              type="number"
+                              min="1"
+                              :value="it.order_qty"
+                              @change="updateDraftLine(it.line_id, Number($event.target.value), it.selected_distributor_name)"
+                              class="w-16 px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs"
+                            />
+                            <div x-show="it.free_units > 0" class="text-[11px] font-semibold text-emerald-700 mt-1" x-text="'+' + it.free_units + ' free'"></div>
+                          </td>
+                          <td class="px-3 py-2.5 space-y-1 max-w-md">
+                            <template x-for="q in (it.quotes || [])" :key="q.distributor_name">
+                              <button
+                                type="button"
+                                @click="updateDraftLine(it.line_id, it.order_qty, q.distributor_name)"
+                                :class="q.distributor_name === it.selected_distributor_name ? 'border-tealbrand-500 bg-tealbrand-50 text-tealbrand-900' : !q.in_stock ? 'border-slate-200 bg-slate-100 text-slate-400 line-through' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'"
+                                class="w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 transition"
+                              >
+                                <span class="truncate">
+                                  <strong x-text="q.distributor_name"></strong>
+                                  <span class="text-slate-500" x-text="' PTR ' + q.ptr_rate + ' | TD ' + q.td_pct + '% CD ' + q.cd_pct + '% | Sch ' + q.scheme"></span>
+                                </span>
+                                <span class="font-mono font-bold shrink-0" x-text="q.in_stock ? ('Rs.' + q.effective_unit_cost + '/u') : 'OOS'"></span>
+                              </button>
+                            </template>
+                          </td>
+                          <td class="px-3 py-2.5">
+                            <div class="font-semibold text-slate-900" x-text="it.selected_distributor_name"></div>
+                            <div class="text-[11px] text-slate-500" x-text="'TD ' + it.td_pct + '% • CD ' + it.cd_pct + '% • Sch ' + it.scheme"></div>
+                          </td>
+                          <td class="px-3 py-2.5 font-mono">
+                            <div class="font-bold text-tealbrand-700" x-text="'Rs. ' + it.effective_unit_cost + '/u'"></div>
+                            <div class="text-[11px] text-slate-600" x-text="'Net Rs. ' + it.estimated_line_cost"></div>
+                          </td>
+                          <td class="px-3 py-2.5 text-right font-mono font-bold text-emerald-700" x-text="'Rs. ' + (it.savings_inr || 0)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- Distributor-Wise Pharmarack Cart / Dispatch Cards -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <template x-for="dist in (activeDraftPlan().distributors || [])" :key="dist.distributor_name">
+                    <div class="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-2.5">
+                      <div class="flex items-start justify-between gap-2">
+                        <div>
+                          <div class="font-bold text-sm text-slate-900" x-text="dist.distributor_name"></div>
+                          <div class="text-[11px] text-slate-500" x-text="dist.items.length + ' items • ' + dist.total_units + ' units (+' + (dist.total_free_units || 0) + ' free)'"></div>
+                        </div>
+                        <span class="font-mono text-xs font-bold text-tealbrand-700" x-text="'Rs. ' + dist.estimated_total_inr"></span>
+                      </div>
+                      <ul class="space-y-1 pt-2 border-t border-slate-200 text-xs">
+                        <template x-for="it in dist.items" :key="it.line_id">
+                          <li class="flex justify-between gap-2">
+                            <span class="truncate text-slate-700" x-text="it.medicine_name"></span>
+                            <span class="font-mono font-semibold text-slate-900" x-text="'x' + it.order_qty + (it.free_units ? ' (+' + it.free_units + ')' : '')"></span>
+                          </li>
+                        </template>
+                      </ul>
+                      <div class="flex flex-wrap gap-1.5 pt-2">
+                        <a
+                          :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/pharmarack-csv?distributor=' + encodeURIComponent(dist.distributor_name)"
+                          target="_blank"
+                          rel="noopener"
+                          class="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                        >Pharmarack CSV</a>
+                        <button
+                          type="button"
+                          :disabled="health.openwa?.status !== 'CONNECTED' || !dist.whatsapp_number"
+                          :title="health.openwa?.status !== 'CONNECTED' ? 'Connect WhatsApp first to dispatch PO' : 'Send PO on WhatsApp'"
+                          @click="dispatchDraftWhatsapp(activeDraft().draft_id, dist.distributor_name)"
+                          class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-semibold"
+                        >Send WhatsApp PO</button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </template>
           </div>
 
           <!-- Owner 1-Click Approval Carousel (Swiper.js) -->
@@ -924,6 +1139,81 @@
               </table>
             </div>
           </div>
+
+          <!-- Distributor Rate, CD/TD & Scheme Quotes Catalog -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xs">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="text-base font-bold text-slate-900">Distributor Rates, CD/TD &amp; Scheme Catalog</h3>
+                <p class="text-xs text-slate-500">Compare PTR, Trade Discount (TD%), Cash Discount (CD%), and Schemes (e.g. 10+1) across distributors</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  x-model="offerSearch"
+                  placeholder="Filter medicine or distributor..."
+                  class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
+                />
+                <label class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold cursor-pointer">
+                  Import Rate CSV / Excel
+                  <input type="file" accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="importOffersCsv($event)" class="hidden" />
+                </label>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <input type="text" x-model="newOffer.distributor_name" placeholder="Distributor Name" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
+              <input type="text" x-model="newOffer.medicine_name" placeholder="Medicine Name" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
+              <input type="number" step="0.01" x-model="newOffer.ptr_rate" placeholder="PTR (Rs)" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
+              <input type="number" step="0.1" x-model="newOffer.td_pct" placeholder="TD %" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
+              <input type="number" step="0.1" x-model="newOffer.cd_pct" placeholder="CD %" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
+              <input type="text" x-model="newOffer.scheme" placeholder="Scheme (10+1)" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
+              <input type="number" min="-1" x-model="newOffer.available_qty" placeholder="Avail Qty (-1=Unl)" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
+              <select x-model="newOffer.in_stock" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white">
+                <option value="1">In Stock</option>
+                <option value="0">Out of Stock</option>
+              </select>
+              <button type="button" @click="saveOffer()" class="px-3 py-1.5 rounded-lg bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">+ Add Quote</button>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 border-b border-slate-200 uppercase text-[11px] text-slate-500">
+                  <tr>
+                    <th class="px-3 py-2.5">Medicine</th>
+                    <th class="px-3 py-2.5">Distributor</th>
+                    <th class="px-3 py-2.5">PTR</th>
+                    <th class="px-3 py-2.5">TD / CD</th>
+                    <th class="px-3 py-2.5">Scheme</th>
+                    <th class="px-3 py-2.5">Eff. Unit Cost</th>
+                    <th class="px-3 py-2.5">Stock</th>
+                    <th class="px-3 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  <tr x-show="filteredOffers().length === 0">
+                    <td colspan="8" class="px-3 py-8 text-center text-slate-500">No rate/scheme quotes added yet. Add one above, import CSV, or load the Client Demo in Samarth PO &amp; Approvals.</td>
+                  </tr>
+                  <template x-for="off in filteredOffers()" :key="off.offer_id">
+                    <tr class="hover:bg-slate-50/70">
+                      <td class="px-3 py-2 font-semibold text-slate-900" x-text="off.medicine_name + (off.pack_size ? ' (' + off.pack_size + ')' : '')"></td>
+                      <td class="px-3 py-2 text-slate-700" x-text="off.distributor_name"></td>
+                      <td class="px-3 py-2 font-mono" x-text="'Rs. ' + off.ptr_rate"></td>
+                      <td class="px-3 py-2 font-mono" x-text="off.td_pct + '% / ' + off.cd_pct + '%'"></td>
+                      <td class="px-3 py-2 font-semibold text-tealbrand-700" x-text="off.scheme"></td>
+                      <td class="px-3 py-2 font-mono font-bold text-emerald-700" x-text="'Rs. ' + off.effective_unit_cost"></td>
+                      <td class="px-3 py-2">
+                        <span :class="off.in_stock ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'" class="px-2 py-0.5 rounded-full text-[11px] font-semibold" x-text="off.in_stock ? (off.available_qty > 0 ? ('Avail: ' + off.available_qty) : 'In Stock') : 'OOS'"></span>
+                      </td>
+                      <td class="px-3 py-2 text-right">
+                        <button type="button" @click="deleteOffer(off.offer_id)" class="text-rose-600 hover:underline font-semibold">Remove</button>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <!-- ==================== ROUTE: SETTINGS (DECLUTTERED SEGMENTED VIEW) ==================== -->
@@ -1081,6 +1371,11 @@
 
             <!-- Section: Colima n8n Control -->
             <div x-show="settingsTab === 'n8n'" class="space-y-4">
+              <div class="rounded-xl border border-tealbrand-200 bg-tealbrand-50/60 p-4 space-y-2">
+                <div class="text-xs font-bold text-slate-900">Pharmarack Web Chrome Extension Helper</div>
+                <p class="text-[11px] text-slate-600">Load the unpacked folder <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">pharmarack-extension</code> in Chrome Extensions (Developer mode) and paste the Gateway Secret to sync live quotes from Pharmarack Web.</p>
+                <button type="button" @click="copyExtensionSecret()" class="px-3 py-1.5 rounded-lg bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Copy Gateway API Secret for Extension</button>
+              </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1.5">n8n Colima Base URL</label>
                 <input x-model="profile.n8n_base_url" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
@@ -1375,7 +1670,11 @@
         decidingId: '',
         savingConfig: false,
         processingCsv: false,
+        savingDraft: false,
+        loadingDemo: false,
         csvFileName: '',
+        offerSearch: '',
+        activeDraftId: '',
         wfSwiper: null,
         aprSwiper: null,
         profile: {},
@@ -1383,8 +1682,20 @@
         orders: [],
         approvals: [],
         poLogs: [],
+        poDrafts: [],
         distributors: [],
+        offers: [],
         logs: [],
+        newOffer: {
+          distributor_name: '',
+          medicine_name: '',
+          ptr_rate: '',
+          td_pct: '',
+          cd_pct: '',
+          scheme: '',
+          available_qty: '',
+          in_stock: '1',
+        },
         newDist: {
           distributor_name: '',
           whatsapp_number: '',
@@ -1523,7 +1834,9 @@
               this.loadHealth(),
               this.loadOrders(),
               this.loadApprovals(),
+              this.loadPoDrafts(),
               this.loadDistributors(),
+              this.loadOffers(),
               this.loadLogs(),
             ]);
             const failure = results.find((r) => r.status === 'rejected');
@@ -1570,6 +1883,19 @@
         async loadDistributors() {
           const { distributors } = await this.api('/api/distributors');
           this.distributors = distributors || [];
+        },
+
+        async loadOffers() {
+          const { offers } = await this.api('/api/offers');
+          this.offers = offers || [];
+        },
+
+        async loadPoDrafts() {
+          const { drafts } = await this.api('/api/po-drafts');
+          this.poDrafts = drafts || [];
+          if (this.poDrafts.length > 0 && !this.poDrafts.some((d) => d.draft_id === this.activeDraftId)) {
+            this.activeDraftId = this.poDrafts[0].draft_id;
+          }
         },
 
         async loadLogs() {
@@ -1731,28 +2057,179 @@
           await this.loadLogs();
         },
 
+        async readFilePayload(file) {
+          const filename = file.name;
+          if (/\.(xlsx|xlsm)$/i.test(filename)) {
+            const buf = await file.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return { filename, file_base64: btoa(bin) };
+          }
+          return { filename, csv_text: await file.text() };
+        },
+
         async triggerWorkflow2() {
           const fileEl = document.getElementById('samarthCsvInput');
           if (!fileEl || !fileEl.files || !fileEl.files[0]) {
-            this.notify('Select the Samarth CSV export first', 'error');
+            this.notify('Select the Samarth CSV/XLSX export first', 'error');
             return;
           }
           if (this.processingCsv) return;
           this.processingCsv = true;
           try {
-            const filename = fileEl.files[0].name;
-            const csv_text = await fileEl.files[0].text();
-            await this.api('/api/workflows/po-upload', {
+            const payload = await this.readFilePayload(fileEl.files[0]);
+            const res = await this.api('/api/workflows/po-upload', {
               method: 'POST',
-              body: JSON.stringify({ csv_text, filename }),
+              body: JSON.stringify(payload),
             });
-            this.notify('Inventory uploaded - check the Owner approval queue', 'success');
+            if (res.draft && res.draft.draft_id) this.activeDraftId = res.draft.draft_id;
+            this.notify(`Draft ${res.draft?.draft_id || ''} created (${res.plan?.low_stock_items_count || 0} items, saved Rs.${res.plan?.total_savings_inr || 0})`, 'success');
             fileEl.value = '';
             this.csvFileName = '';
             await this.refreshAll(false);
           } finally {
             this.processingCsv = false;
           }
+        },
+
+        activeDraft() {
+          return this.poDrafts.find((d) => d.draft_id === this.activeDraftId) || null;
+        },
+
+        activeDraftPlan() {
+          const d = this.activeDraft();
+          if (!d) return { items: [], distributors: [] };
+          try { return JSON.parse(d.plan_json || '{}'); } catch { return { items: [], distributors: [] }; }
+        },
+
+        totalFreeUnits(plan) {
+          return (plan.items || []).reduce((acc, it) => acc + Number(it.free_units || 0), 0);
+        },
+
+        onSelectDraft() {
+          this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+        },
+
+        async updateDraftLine(lineId, orderQty, distributorName) {
+          const d = this.activeDraft();
+          if (!d) return;
+          const res = await this.api(`/api/po-drafts/${encodeURIComponent(d.draft_id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              line_updates: [{ line_id: lineId, order_qty: orderQty, selected_distributor_name: distributorName }],
+            }),
+          });
+          this.poDrafts = this.poDrafts.map((x) => (x.draft_id === d.draft_id ? res.draft : x));
+          this.notify('Updated line & recalculated effective cost', 'success');
+        },
+
+        async saveActiveDraft() {
+          const d = this.activeDraft();
+          if (!d || this.savingDraft) return;
+          this.savingDraft = true;
+          try {
+            const res = await this.api(`/api/po-drafts/${encodeURIComponent(d.draft_id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ status: 'Saved' }),
+            });
+            this.poDrafts = this.poDrafts.map((x) => (x.draft_id === d.draft_id ? res.draft : x));
+            this.notify(`Draft ${d.draft_id} saved (not auto-placed)`, 'success');
+          } finally {
+            this.savingDraft = false;
+          }
+        },
+
+        async copyPharmarackOvpSummary() {
+          const plan = this.activeDraftPlan();
+          const lines = [];
+          for (const dist of (plan.distributors || [])) {
+            lines.push(`=== ${dist.distributor_name} (Est. Rs.${dist.estimated_total_inr}) ===`);
+            for (const it of (dist.items || [])) {
+              lines.push(`${it.medicine_name} | Qty: ${it.order_qty}${it.free_units ? ` (+${it.free_units} free)` : ''} | Net Rs.${it.effective_unit_cost}/u | Sch: ${it.scheme}`);
+            }
+            lines.push('');
+          }
+          await navigator.clipboard.writeText(lines.join('\n'));
+          this.notify('Copied Pharmarack OVP order list to clipboard', 'success');
+        },
+
+        async dispatchDraftWhatsapp(draftId, distributorName) {
+          const res = await this.api(`/api/po-drafts/${encodeURIComponent(draftId)}/dispatch-whatsapp`, {
+            method: 'POST',
+            body: JSON.stringify({ distributor_name: distributorName }),
+          });
+          this.notify(`Sent PO to ${distributorName} on WhatsApp (${res.dispatched?.[0]?.po_id || ''})`, 'success');
+          await this.refreshAll(false);
+        },
+
+        async scanSamarthFolder() {
+          const res = await this.api('/api/samarth/scan-folder', {
+            method: 'POST',
+            body: JSON.stringify({ force: true }),
+          });
+          if (res.processed && res.draft) {
+            this.activeDraftId = res.draft.draft_id;
+            this.notify(`Auto-imported ${res.file} -> Draft ${res.draft.draft_id}`, 'success');
+            await this.refreshAll(false);
+          } else {
+            this.notify(res.reason || 'No new Samarth CSV found in export folder', 'info');
+          }
+        },
+
+        async loadClientDemo() {
+          if (this.loadingDemo) return;
+          this.loadingDemo = true;
+          try {
+            const res = await this.api('/api/demo/load-po-sample', { method: 'POST', body: '{}' });
+            if (res.draft && res.draft.draft_id) this.activeDraftId = res.draft.draft_id;
+            this.notify(`Loaded demo: ${res.offers_loaded} quotes & Draft ${res.draft?.draft_id || ''} (saved Rs.${res.plan?.total_savings_inr || 0})`, 'success');
+            await this.refreshAll(false);
+          } finally {
+            this.loadingDemo = false;
+          }
+        },
+
+        async clearClientDemo() {
+          await this.api('/api/demo/clear-po-sample', { method: 'POST', body: '{}' });
+          this.activeDraftId = '';
+          this.notify('Demo data cleared', 'info');
+          await this.refreshAll(false);
+        },
+
+        filteredOffers() {
+          const q = this.offerSearch.trim().toLowerCase();
+          if (!q) return this.offers;
+          return this.offers.filter((o) => `${o.medicine_name} ${o.distributor_name} ${o.item_code}`.toLowerCase().includes(q));
+        },
+
+        async saveOffer() {
+          await this.api('/api/offers', { method: 'POST', body: JSON.stringify(this.newOffer) });
+          this.newOffer = { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' };
+          this.notify('Distributor quote saved', 'success');
+          await this.loadOffers();
+        },
+
+        async importOffersCsv(event) {
+          const file = event.target.files && event.target.files[0];
+          if (!file) return;
+          const payload = await this.readFilePayload(file);
+          event.target.value = '';
+          const res = await this.api('/api/offers/import-file', { method: 'POST', body: JSON.stringify(payload) });
+          this.notify(`Imported ${res.imported} rate/scheme quote(s)`, 'success');
+          await this.loadOffers();
+        },
+
+        async copyExtensionSecret() {
+          const res = await this.api('/api/config/extension-secret');
+          await navigator.clipboard.writeText(res.gateway_secret || '');
+          this.notify('Copied Gateway API Secret to clipboard', 'success');
+        },
+
+        async deleteOffer(id) {
+          await this.api(`/api/offers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          this.notify('Quote removed', 'info');
+          await this.loadOffers();
         },
 
         async decideApproval(approvalId, action) {
@@ -1774,8 +2251,8 @@
           const file = event.target.files && event.target.files[0];
           this.csvFileName = '';
           if (!file) return;
-          if (!/\.csv$/i.test(file.name)) {
-            this.notify('Choose the CSV export from Samarth (XLSX is not supported here)', 'error');
+          if (!/\.(csv|xlsx|xlsm)$/i.test(file.name)) {
+            this.notify('Choose a CSV or Excel (.xlsx) export from Samarth', 'error');
             event.target.value = '';
             return;
           }

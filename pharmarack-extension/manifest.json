@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Samarth x Pharmarack Order Helper",
+  "version": "1.0.0",
+  "description": "Sync visible Pharmarack Web distributor quotes/schemes to your local Samarth Gateway and view Draft POs side-by-side.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": [
+    "https://*.pharmarack.com/*",
+    "http://localhost:3001/*",
+    "http://127.0.0.1:3001/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Samarth x Pharmarack Helper"
+  }
+}

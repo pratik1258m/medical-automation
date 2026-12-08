@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Samarth x Pharmarack Helper</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; width: 360px; margin: 0; padding: 12px; background: #f8fafc; color: #0f172a; }
+    h1 { font-size: 14px; margin: 0 0 8px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+    label { display: block; font-size: 11px; font-weight: 600; color: #475569; margin-bottom: 4px; }
+    input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; margin-bottom: 6px; }
+    button { cursor: pointer; border: none; border-radius: 7px; padding: 7px 10px; font-size: 12px; font-weight: 600; }
+    .btn-primary { background: #0f766e; color: #fff; width: 100%; }
+    .btn-secondary { background: #e2e8f0; color: #0f172a; }
+    .small { font-size: 11px; color: #64748b; }
+    .status { font-size: 11px; margin-top: 6px; color: #0f766e; }
+    .dist-box { border-top: 1px solid #f1f5f9; padding-top: 6px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h1>Samarth x Pharmarack Order Helper</h1>
+
+  <div class="card">
+    <label for="gatewayUrl">Gateway URL</label>
+    <input id="gatewayUrl" type="text" value="http://localhost:3001" />
+    <label for="gatewaySecret">Gateway API Secret (from Business &amp; AI Setup)</label>
+    <input id="gatewaySecret" type="password" placeholder="Paste GATEWAY_API_SECRET" />
+    <button id="saveCfgBtn" class="btn-secondary">Save &amp; Connect</button>
+    <div id="statusMsg" class="status"></div>
+  </div>
+
+  <div class="card">
+    <button id="syncQuotesBtn" class="btn-primary">Sync Visible Pharmarack Quotes to Gateway</button>
+    <p class="small">Open Pharmarack Web, search a medicine so distributor rates/schemes are visible, then click above.</p>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:12px;">Latest Draft PO</strong>
+      <button id="refreshDraftBtn" class="btn-secondary" style="padding:4px 8px;font-size:11px;">Refresh</button>
+    </div>
+    <div id="draftArea" class="small" style="margin-top:6px;">Connect gateway to view Draft POs.</div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
