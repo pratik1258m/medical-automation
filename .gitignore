@@ -1,6 +1,8 @@
 node_modules/
 data/
 legacy-demo-backup/
+.open-wa/
 .env
 *.log
+*.mp4
 .DS_Store

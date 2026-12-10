@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
+const { createRequire } = require('node:module');
 const { DatabaseSync } = require('node:sqlite');
 const ExcelJS = require('exceljs');
 
@@ -508,10 +509,34 @@ function qrStringToSvg(qrText) {
 }
 
 // --- OpenWA Manager (@open-wa/wa-automate) with Watchdog & Anti-Ban Cooldown ---
+function findChromeExecutable() {
+  const candidates = [
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+  return candidates.find((p) => {
+    try {
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
 class OpenWAManager {
   constructor() {
     this.client = null;
+    this.pendingBrowser = null;
     this.startPromise = null;
+    this.startGeneration = 0;
+    this.startupWatchTimer = null;
     this.desiredActive = false;
     this.watchdogTimer = null;
     this.recovering = false;
@@ -559,9 +584,21 @@ class OpenWAManager {
     this.state.qrRaw = null;
     this.state.qrSvg = null;
     this.state.qrDataUrl = null;
-    const sessionFile = path.join(WA_SESSION_DIR, `${SESSION_ID}.data.json`);
-    if (fs.existsSync(sessionFile)) {
-      fs.unlinkSync(sessionFile);
+    this.state.qrUpdatedAt = null;
+    this.state.lastError = null;
+    let cleared = false;
+    for (const suffix of ['.data.json', '.data.json.lock', '.data.json.tmp']) {
+      const f = path.join(WA_SESSION_DIR, `${SESSION_ID}${suffix}`);
+      if (fs.existsSync(f)) {
+        try {
+          fs.unlinkSync(f);
+          if (suffix === '.data.json') cleared = true;
+        } catch {
+          // Best effort cleanup
+        }
+      }
+    }
+    if (cleared) {
       logActivity('OpenWA', 'info', 'Cleared saved WhatsApp session file to generate fresh QR code');
     }
     this.start().catch(() => { /* tracked in openwa.state */ });
@@ -706,10 +743,50 @@ class OpenWAManager {
     return true;
   }
 
-  captureQr(qrPayload) {
+  clearStartupWatch() {
+    if (this.startupWatchTimer) {
+      clearTimeout(this.startupWatchTimer);
+      this.startupWatchTimer = null;
+    }
+  }
+
+  async killPendingBrowser() {
+    const browser = this.pendingBrowser;
+    this.pendingBrowser = null;
+    if (!browser) return;
+    let pid = null;
+    try {
+      if (typeof browser.processId === 'function') pid = browser.processId();
+    } catch {
+      // ignore
+    }
+    try {
+      await Promise.race([
+        browser.close(),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+    } catch {
+      // ignore close errors during teardown
+    }
+    if (pid) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // process already exited
+      }
+    }
+  }
+
+  captureQr(qrPayload, expectedGen = this.startGeneration) {
+    if (expectedGen !== this.startGeneration || !this.desiredActive) return;
     if (!qrPayload || typeof qrPayload !== 'string') return;
     if (qrPayload === 'QR_CODE_SUCCESS' || qrPayload === 'MULTI_DEVICE_DETECTED') return;
+    this.clearStartupWatch();
+    const isSameQr = this.state.status === 'QR_READY'
+      && (this.state.qrDataUrl === qrPayload || this.state.qrRaw === qrPayload);
+    if (isSameQr) return;
     this.state.status = 'QR_READY';
+    this.state.lastError = null;
     this.state.qrUpdatedAt = nowIstIso();
     if (qrPayload.startsWith('data:image/')) {
       this.state.qrDataUrl = qrPayload;
@@ -719,6 +796,9 @@ class OpenWAManager {
       this.state.qrRaw = qrPayload;
       this.state.qrSvg = qrStringToSvg(qrPayload);
       this.state.qrDataUrl = null;
+      if (!this.state.qrSvg) {
+        logActivity('OpenWA', 'warn', `Failed to render QR SVG (len=${qrPayload.length})`);
+      }
     }
     logActivity('OpenWA', 'info', 'WhatsApp QR code ready for scanning');
   }
@@ -726,29 +806,67 @@ class OpenWAManager {
   async start() {
     this.desiredActive = true;
     if (this.client) return this.state;
-    if (this.startPromise) return this.startPromise;
+    if (this.startPromise && (this.state.status === 'STARTING' || this.state.status === 'QR_READY')) {
+      return this.startPromise;
+    }
 
+    const myGen = ++this.startGeneration;
+    this.clearStartupWatch();
     this.state.status = 'STARTING';
     this.state.lastError = null;
+    this.state.qrRaw = null;
+    this.state.qrSvg = null;
+    this.state.qrDataUrl = null;
+    this.state.qrUpdatedAt = null;
     this.startWatchdog();
     logActivity('OpenWA', 'info', `Starting @open-wa/wa-automate session "${SESSION_ID}"`);
+
+    const startupTimeoutMs = Math.max(30_000, Number(process.env.OPENWA_STARTUP_TIMEOUT_MS || 75_000));
+    this.startupWatchTimer = setTimeout(() => {
+      if (this.startGeneration !== myGen || this.state.status !== 'STARTING') return;
+      this.startGeneration += 1;
+      this.startPromise = null;
+      this.state.status = 'ERROR';
+      this.state.lastError = 'Timed out waiting for WhatsApp Web QR code. Click Start / Generate QR to retry.';
+      this.state.watchdog.health = 'IDLE';
+      logActivity('OpenWA', 'error', this.state.lastError);
+      this.killPendingBrowser().catch(() => {});
+    }, startupTimeoutMs);
+    if (typeof this.startupWatchTimer.unref === 'function') this.startupWatchTimer.unref();
 
     this.startPromise = (async () => {
       try {
         const wa = require('@open-wa/wa-automate');
+        const waRequire = createRequire(require.resolve('@open-wa/wa-automate'));
+        const { PuppeteerDriver } = waRequire('@open-wa/driver-puppeteer');
         const self = this;
+
+        const driver = new PuppeteerDriver();
+        const origLaunch = driver.launch.bind(driver);
+        driver.launch = async (launchOpts) => {
+          const browser = await origLaunch(launchOpts);
+          if (self.startGeneration !== myGen || !self.desiredActive) {
+            await browser.close().catch(() => {});
+            throw new Error('OpenWA startup cancelled');
+          }
+          self.pendingBrowser = browser;
+          return browser;
+        };
 
         if (typeof wa.setCliOutputSink === 'function') {
           wa.setCliOutputSink({
             write(entry) {
+              if (self.startGeneration !== myGen) return;
               if (entry?.level === 'error') {
                 self.state.lastError = entry.message;
                 logActivity('OpenWA', 'error', entry.message || 'OpenWA error');
               }
             },
             status(update) {
-              if (update?.phase === 'auth.qr' && update.detail) self.captureQr(update.detail);
+              if (self.startGeneration !== myGen) return;
+              if (update?.phase === 'auth.qr' && update.detail) self.captureQr(update.detail, myGen);
               if (update?.phase === 'client.ready') {
+                self.clearStartupWatch();
                 self.state.status = 'CONNECTED';
                 self.state.watchdog.health = 'HEALTHY';
                 self.state.qrRaw = null;
@@ -757,41 +875,46 @@ class OpenWAManager {
               }
             },
             qr(payload) {
-              if (payload?.qr) self.captureQr(payload.qr);
+              if (self.startGeneration !== myGen) return;
+              if (payload?.qr) self.captureQr(payload.qr, myGen);
             },
           });
         }
 
         if (wa.ev && typeof wa.ev.on === 'function') {
           wa.ev.removeAllListeners(`qr.${SESSION_ID}`);
-          wa.ev.on(`qr.${SESSION_ID}`, (qr) => self.captureQr(qr));
-          wa.ev.on('qr.**', (qr) => self.captureQr(qr));
+          wa.ev.removeAllListeners('qr.**');
+          wa.ev.on(`qr.${SESSION_ID}`, (qr) => self.captureQr(qr, myGen));
+          wa.ev.on('qr.**', (qr) => self.captureQr(qr, myGen));
         }
 
-        const chromeMac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
         const createOpts = {
           sessionId: SESSION_ID,
           sessionDataPath: WA_SESSION_DIR,
           multiDevice: true,
           headless: process.env.OPENWA_HEADLESS !== 'false',
+          driver,
           useChrome: true,
-          executablePath: fs.existsSync(chromeMac) ? chromeMac : undefined,
+          executablePath: findChromeExecutable(),
           qrTimeout: 0,
           authTimeout: 0,
           disableSpins: true,
           popup: false,
           logConsole: false,
-          qrLogSkip: true,
+          qrLogSkip: false,
           killProcessOnBrowserClose: true,
           chromiumArgs: ['--no-sandbox', '--disable-setuid-sandbox'],
         };
 
         const client = await wa.create(createOpts);
-        if (!this.desiredActive) {
+        this.clearStartupWatch();
+        if (this.startGeneration !== myGen || !this.desiredActive) {
           await client.kill().catch(() => {});
-          this.state.status = 'STOPPED';
+          await this.killPendingBrowser();
+          if (this.startGeneration === myGen) this.state.status = 'STOPPED';
           return this.state;
         }
+        this.pendingBrowser = null;
         this.client = client;
         this.state.status = 'CONNECTED';
         this.state.watchdog.health = 'HEALTHY';
@@ -810,6 +933,7 @@ class OpenWAManager {
         logActivity('OpenWA', 'success', 'WhatsApp Web session connected', { hostNumber: this.state.hostNumber });
 
         client.onStateChanged((nextState) => {
+          if (this.startGeneration !== myGen) return;
           logActivity('OpenWA', 'info', `Session state changed: ${nextState}`);
           if (nextState === 'UNPAIRED' || nextState === 'UNLAUNCHED' || nextState === 'CONFLICT') {
             this.state.status = 'DISCONNECTED';
@@ -826,13 +950,20 @@ class OpenWAManager {
 
         return this.state;
       } catch (err) {
+        this.clearStartupWatch();
+        await this.killPendingBrowser();
+        if (this.startGeneration !== myGen || !this.desiredActive) {
+          return this.state;
+        }
         this.state.status = 'ERROR';
         this.state.lastError = err.message;
         this.state.watchdog.health = 'RECOVERING';
         logActivity('OpenWA', 'error', `OpenWA startup failed: ${err.message}`);
         throw err;
       } finally {
-        this.startPromise = null;
+        if (this.startGeneration === myGen) {
+          this.startPromise = null;
+        }
       }
     })();
 
@@ -840,6 +971,9 @@ class OpenWAManager {
   }
 
   async stop(clearDesired = true) {
+    this.clearStartupWatch();
+    this.startGeneration += 1;
+    this.startPromise = null;
     if (clearDesired) {
       this.desiredActive = false;
       this.stopWatchdog();
@@ -852,10 +986,12 @@ class OpenWAManager {
       }
     }
     this.client = null;
+    await this.killPendingBrowser();
     this.state.status = 'STOPPED';
     this.state.qrRaw = null;
     this.state.qrSvg = null;
     this.state.qrDataUrl = null;
+    this.state.qrUpdatedAt = null;
     logActivity('OpenWA', 'info', 'OpenWA session stopped');
     return this.state;
   }
