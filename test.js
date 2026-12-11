@@ -88,8 +88,8 @@ async function run() {
   // --- 2. Empty production start: zero demo records -----------------------
   const health = await request('/api/health');
   assert.equal(health.status, 200);
-  assert.equal(health.data.counts.total_orders, 0, 'a fresh install must have no seeded orders');
   assert.equal(health.data.counts.distributors, 0, 'a fresh install must have no seeded distributors');
+  assert.equal(health.data.counts.sent_pos, 0, 'a fresh install must have no sent POs');
   assert.equal(health.data.openwa.status, 'STOPPED', 'WhatsApp starts stopped');
   assert.equal(health.data.n8n.online, false, 'n8n is reported offline when unreachable');
 
@@ -97,6 +97,7 @@ async function run() {
   assert.equal(cfg.data.profile.needs_setup, true, 'blank profile reports needs_setup');
   assert.equal(cfg.data.profile.store_name, '', 'no fake store name is prefilled');
   assert.equal(cfg.data.profile.owner_whatsapp, '', 'no fake owner number is prefilled');
+  assert.equal(cfg.data.profile.auto_dispatch_po, true, 'lowest-cost auto-dispatch is enabled by default');
 
   // --- 3. Profile save clears the setup flag ------------------------------
   const saved = await request('/api/config', {
@@ -116,57 +117,17 @@ async function run() {
   assert.equal(list.data.distributors.length, 1, 'only the distributor we created exists');
   assert.equal(list.data.distributors[0].distributor_name, 'Real Distributor');
 
-  // --- 5. Order validation ------------------------------------------------
-  const noPhone = await request('/api/orders', { method: 'POST', body: { medicines_json: [{ name: 'X' }] } });
-  assert.equal(noPhone.status, 400, 'orders without a phone are rejected');
+  // --- 5. Customer online medicine booking is removed ---------------------
+  assert.equal((await request('/api/orders')).status, 404, 'customer orders endpoint is removed');
+  assert.equal((await request('/api/orders', { method: 'POST', body: {} })).status, 404, 'customer order creation is removed');
+  assert.equal((await request('/api/workflows/refill-run', { method: 'POST', body: {} })).status, 404, 'customer refill workflow is removed');
+  assert.equal((await request('/api/ai/extract-prescription', { method: 'POST', body: {} })).status, 404, 'customer Rx extraction is removed');
+  assert.equal((await request('/orders')).status, 404, 'customer orders UI route is removed');
 
-  const noMedicines = await request('/api/orders', { method: 'POST', body: { customer_phone: '919823011223', medicines_json: '[]' } });
-  assert.equal(noMedicines.status, 400, 'orders without medicines are rejected');
-
-  const badJson = await request('/api/orders', { method: 'POST', body: { customer_phone: '919823011223', medicines_json: 'not json' } });
-  assert.equal(badJson.status, 400, 'malformed medicine JSON is rejected');
-
-  // --- 6. Chronic order gets a real next-refill date ----------------------
-  const orderBody = {
-    order_id: 'ORD-TEST-0001',
-    customer_phone: '919823011223',
-    customer_name: 'Test Customer',
-    medicines_json: [{ name: 'Telma 40', dosage_strength: '40mg', quantity: 30, unit: 'tablets' }],
-    is_chronic: true,
-    refill_cycle_days: 30,
-  };
-  const created = await request('/api/orders', { method: 'POST', body: orderBody });
-  assert.equal(created.status, 201, `order creation failed: ${JSON.stringify(created.data)}`);
-  assert.equal(created.data.order.next_refill_date, istDateOffset(30), 'server computes next_refill_date in IST');
-  assert.equal(created.data.order.medicines_summary.includes('Telma 40'), true, 'summary is derived when missing');
-  assert.equal(created.data.order.status, 'Pending');
-
-  const duplicate = await request('/api/orders', { method: 'POST', body: orderBody });
-  assert.equal(duplicate.status, 409, 'duplicate order ids are rejected instead of crashing');
-
-  const due = await request('/api/orders/due-refills?daysAhead=30');
-  assert.equal(due.status, 200);
-  assert.equal(due.data.orders.some((o) => o.order_id === 'ORD-TEST-0001'), true, 'created chronic order is due in 30 days');
-
-  const patched = await request('/api/orders/ORD-TEST-0001', { method: 'PATCH', body: { status: 'Verified' } });
-  assert.equal(patched.status, 200);
-  assert.equal(patched.data.order.status, 'Verified', 'status changes persist');
-
-  const badStatus = await request('/api/orders/ORD-TEST-0001', { method: 'PATCH', body: { status: 'Whatever' } });
-  assert.equal(badStatus.status, 400, 'unknown statuses are rejected');
-
-  // --- 7. Honest failures instead of simulated sends ----------------------
-  const reply = await request('/api/orders/ORD-TEST-0001/reply', { method: 'POST', body: { message: 'Hello' } });
-  assert.equal(reply.status, 503, 'replying without a connected WhatsApp session fails loudly');
-  assert.equal(reply.data.code, 'WA_NOT_CONNECTED');
-
+  // --- 6. Honest failures instead of simulated WhatsApp sends -------------
   const waSend = await request('/api/wa/send', { method: 'POST', body: { to: '919823011223', text: 'hello' } });
   assert.equal(waSend.status, 503, 'sending without WhatsApp fails loudly');
-
-  // --- 8. No fake AI extraction ------------------------------------------
-  const ai = await request('/api/ai/extract-prescription', { method: 'POST', body: { text: 'Telma 40 30 tablets', senderPhone: '919823011223' } });
-  assert.equal(ai.status, 503, 'prescription extraction never guesses without an AI key');
-  assert.equal(ai.data.code, 'AI_NOT_CONFIGURED');
+  assert.equal(waSend.data.code, 'WA_NOT_CONNECTED');
 
   // --- 9. Inventory / PO upload validation -------------------------------
   const exportMissing = await request('/api/samarth/latest-export');
@@ -190,6 +151,8 @@ async function run() {
     },
   });
   assert.equal(goodUpload.status, 200, 'a valid CSV passes validation and generates a draft PO locally');
+  assert.equal(goodUpload.data.auto_dispatch.triggered, true, 'auto-dispatch runs when auto_dispatch_po is enabled');
+  assert.equal(goodUpload.data.auto_dispatch.reason, 'WA_NOT_CONNECTED', 'auto-dispatch reports honestly when WhatsApp is offline');
   assert.equal((await request('/api/samarth/latest-export')).status, 200, 'uploaded CSV is stored as the latest export');
 
   // --- 9b. Multi-distributor CD/TD/Scheme comparison & Draft PO ----------
@@ -228,6 +191,41 @@ async function run() {
   assert.equal(winningItem.selected_distributor_name, 'Scheme Winner Dist', 'selects in-stock distributor with best effective rate after TD/CD/scheme');
   assert.ok(winningItem.effective_unit_cost < 24, 'effective unit cost reflects TD/CD and 10+1 scheme');
   assert.ok(winningItem.free_units >= 1, '10+1 free units are awarded for order_qty >= 10');
+  assert.ok(winningItem.expected_profit_inr > 0, 'computes expected retail profit from MRP vs effective cost');
+  assert.ok(draftGen.data.plan.expected_profit_inr > 0, 'aggregates expected profit on plan');
+  assert.ok(draftGen.data.plan.profit_margin_pct > 0, 'computes profit margin percentage');
+
+  // --- 9b-2. Batch dispatch fails loudly when WhatsApp is offline ---------
+  const batchDispatchOffline = await request(`/api/po-drafts/${draftGen.data.draft.draft_id}/dispatch-whatsapp`, {
+    method: 'POST',
+    body: {},
+  });
+  assert.equal(batchDispatchOffline.status, 503, 'batch auto-order fails loudly when WhatsApp is not connected');
+  assert.equal(batchDispatchOffline.data.code, 'WA_NOT_CONNECTED');
+
+  // --- 9b-3. Deterministic /api/ai/prepare-po works without AI key --------
+  const prepPo = await request('/api/ai/prepare-po', {
+    method: 'POST',
+    body: {
+      inventory: [{ item_code: 'P1', medicine_name: 'Dolo 650', current_stock: 3, min_reorder_level: 5, sales_last_30d: 60, avg_daily_sales: 2, ptr_rate: 24, distributor_name: 'Real Distributor' }],
+    },
+  });
+  assert.equal(prepPo.status, 200);
+  assert.equal(prepPo.data.plan.items[0].selected_distributor_name, 'Scheme Winner Dist', 'prepare-po selects lowest-cost distributor');
+
+  // --- 9b-4. Auto-unlock nearby scheme option maximizes profit ------------
+  await request('/api/config', { method: 'PUT', body: { auto_unlock_schemes: true } });
+  const unlockDraft = await request('/api/po-drafts/generate', {
+    method: 'POST',
+    body: {
+      filename: 'unlock.csv',
+      csv_text: 'item_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,mrp,ptr_rate,distributor_name\nP1,Dolo 650,1x15,2,5,12,0.4,34.5,24,Real Distributor\n',
+    },
+  });
+  assert.equal(unlockDraft.status, 201);
+  assert.equal(unlockDraft.data.plan.items[0].order_qty, 10, 'auto-unlocks 10+1 scheme when velocity qty (8) is within 30% of 10');
+  assert.equal(unlockDraft.data.plan.items[0].free_units, 1, 'awards 1 free strip after scheme unlock');
+  await request('/api/config', { method: 'PUT', body: { auto_unlock_schemes: false } });
 
   const draftSaved = await request(`/api/po-drafts/${draftGen.data.draft.draft_id}`, {
     method: 'PATCH',
@@ -291,11 +289,6 @@ async function run() {
   const exportedBytes = Buffer.from(await xlsxExportRes.arrayBuffer());
   assert.equal(exportedBytes.slice(0, 2).toString('utf8'), 'PK', 'export-xlsx returns a valid .xlsx workbook');
 
-  // --- 9e. Native Refill Check fallback when n8n is offline --------------
-  const nativeRefill = await request('/api/workflows/refill-run', { method: 'POST', body: {} });
-  assert.equal(nativeRefill.status, 200);
-  assert.equal(nativeRefill.data.mode, 'native', 'refill check runs natively without n8n');
-
   // --- 10. Auth: foreign and sandboxed origins are refused ----------------
   const extWithoutSecret = await request('/api/po-drafts', { headers: { Origin: 'chrome-extension://testext123' } });
   assert.equal(extWithoutSecret.status, 401, 'extension origin without secret is refused');
@@ -303,10 +296,10 @@ async function run() {
     headers: { Origin: 'chrome-extension://testext123', 'x-samarth-secret': GATEWAY_SECRET },
   });
   assert.equal(extWithSecret.status, 200, 'extension origin with valid secret is allowed');
-  const nullOrigin = await request('/api/orders', { headers: { Origin: 'null' } });
+  const nullOrigin = await request('/api/distributors', { headers: { Origin: 'null' } });
   assert.equal(nullOrigin.status, 401, 'sandboxed (Origin: null) pages cannot read pharmacy data');
 
-  const foreignOrigin = await request('/api/orders', { headers: { Origin: 'https://evil.example' } });
+  const foreignOrigin = await request('/api/distributors', { headers: { Origin: 'https://evil.example' } });
   assert.equal(foreignOrigin.status, 401, 'cross-site pages cannot read pharmacy data');
 
   const unknown = await request('/api/does-not-exist');

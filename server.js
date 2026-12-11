@@ -99,119 +99,8 @@ function safeFileName(name) {
   return /^[a-zA-Z0-9._-]+$/.test(base) ? base : null;
 }
 
-const PLACEHOLDER_NAMES_RE = /^(?:unknown|n\/a|na|none|null|undefined|customer|valued customer|walk-?in(?:\s+whatsapp)?\s+customer|whatsapp\s+customer|\.+|-+)$/i;
-
 function stripInvisibleChars(str) {
   return String(str || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-}
-
-function cleanCustomerName(rawName, phone = '', chatId = '') {
-  const cleaned = stripInvisibleChars(rawName);
-  if (cleaned && !PLACEHOLDER_NAMES_RE.test(cleaned) && /[a-zA-Z0-9\u0900-\u097F]/.test(cleaned)) {
-    return cleaned;
-  }
-  const normPhone = normalizePhone(phone);
-  const normChat = String(chatId || '').trim();
-  if (normPhone || normChat) {
-    try {
-      const rows = db.prepare(`
-        SELECT customer_name FROM customer_orders
-        WHERE ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-          AND customer_name != ''
-        ORDER BY order_timestamp DESC LIMIT 5
-      `).all(normPhone, normPhone, normChat, normChat);
-      for (const r of rows) {
-        const past = stripInvisibleChars(r.customer_name);
-        if (past && !PLACEHOLDER_NAMES_RE.test(past) && /[a-zA-Z0-9\u0900-\u097F]/.test(past)) {
-          return past;
-        }
-      }
-    } catch { /* ignore before table init */ }
-  }
-  return '';
-}
-
-function parseCsvLine(line) {
-  const out = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') { cur += '"'; i += 1; }
-      else inQuotes = !inQuotes;
-    } else if (ch === ',' && !inQuotes) {
-      out.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur.trim());
-  return out;
-}
-
-function lookupSamarthStock(queryText) {
-  if (!fs.existsSync(LATEST_EXPORT_PATH)) return [];
-  const csvPath = LATEST_EXPORT_PATH;
-  const rawLines = fs.readFileSync(csvPath, 'utf8').split(/\r?\n/).filter((l) => l.trim());
-  if (rawLines.length < 2) return [];
-
-  const headers = parseCsvLine(rawLines[0]).map((h) => h.toLowerCase());
-  const stopWords = new Set([
-    'is', 'are', 'do', 'you', 'have', 'the', 'a', 'an', 'of', 'for', 'in', 'to', 'on', 'with',
-    'stock', 'available', 'availability', 'price', 'rate', 'cost', 'mrp', 'check', 'quantity',
-    'qty', 'how', 'much', 'kitne', 'ka', 'ki', 'ke', 'hai', 'milega', 'milegi', 'please', 'pls',
-    'tell', 'me', 'what', 'this', 'that', 'medicine', 'tablets', 'tablet', 'tabs', 'tab',
-    'capsule', 'capsules', 'caps', 'strip', 'strips', 'pack', 'packs', 'box', 'mg', 'ml'
-  ]);
-  const tokens = String(queryText || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .split(/\s+/)
-    .filter((t) => t.length >= 2 && !stopWords.has(t));
-
-  if (tokens.length === 0) return [];
-
-  const matches = [];
-  for (let i = 1; i < rawLines.length; i++) {
-    const cols = parseCsvLine(rawLines[i]);
-    const row = {};
-    headers.forEach((h, idx) => { row[h] = cols[idx] || ''; });
-    const name = String(row.medicine_name || '').trim();
-    const code = String(row.item_code || '').trim();
-    const hay = `${name} ${code}`.toLowerCase();
-    let score = 0;
-    for (const t of tokens) {
-      if (hay.includes(t)) score += t.length >= 4 ? 2 : 1;
-    }
-    if (score > 0) {
-      const currentStock = Number(row.current_stock || 0);
-      matches.push({
-        score,
-        item_code: code,
-        medicine_name: name,
-        pack_size: String(row.pack_size || '').trim(),
-        current_stock: currentStock,
-        in_stock: currentStock > 0,
-        mrp: Number(row.mrp || 0),
-      });
-    }
-  }
-  return matches.sort((a, b) => b.score - a.score).slice(0, 5).map(({ score, ...rest }) => rest);
-}
-
-function parseQuantityFollowup(text) {
-  const clean = stripInvisibleChars(text).toLowerCase();
-  if (!clean) return null;
-  const m = clean.match(/^(?:(?:please|pls)\s+)?(?:(?:make\s+it|change(?:\s+(?:the\s+)?(?:qty|quantity))?(?:\s+to)?|update(?:\s+(?:qty|quantity))?(?:\s+to)?|i\s+(?:need|want)|need|want|send|give|qty|quantity)[:\s-]*)?(\d{1,3})\s*(strips?|tabs?|tablets?|caps?|capsules?|bottles?|packs?|boxes?|vials?|tubes?)?(?:\s+(?:only|please|pls))?$/i);
-  if (!m) return null;
-  const qty = Number(m[1]);
-  const unit = m[2] ? m[2].toLowerCase() : '';
-  if (!Number.isFinite(qty) || qty < 1) return null;
-  if (!unit && qty > 50) return null; // avoid misreading strengths like "650" as bare quantity
-  if (unit && qty > 200) return null;
-  return { quantity: qty, unit };
 }
 
 // --- SQLite Initialization (node:sqlite) ---
@@ -378,6 +267,8 @@ function ensureProfileColumns() {
   const offerCols = new Set(db.prepare('PRAGMA table_info(distributor_offers)').all().map((c) => c.name));
   if (!offerCols.has('available_qty')) db.exec('ALTER TABLE distributor_offers ADD COLUMN available_qty INTEGER NOT NULL DEFAULT -1');
   if (!cols.has('last_watched_export_key')) db.exec("ALTER TABLE business_profile ADD COLUMN last_watched_export_key TEXT NOT NULL DEFAULT ''");
+  if (!cols.has('auto_dispatch_po')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_dispatch_po INTEGER NOT NULL DEFAULT 1');
+  if (!cols.has('auto_unlock_schemes')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_unlock_schemes INTEGER NOT NULL DEFAULT 0');
 }
 
 // Deletes rows written by the retired demo seeders. Safe to run on every boot:
@@ -460,11 +351,13 @@ function getProfile(includeSecrets = false) {
   if (!row) return null;
   const result = {
     ...row,
-    workflow1_enabled: Boolean(row.workflow1_enabled),
-    refill_enabled: Boolean(row.refill_enabled),
+    workflow1_enabled: false,
+    refill_enabled: false,
     workflow2_enabled: Boolean(row.workflow2_enabled),
+    auto_dispatch_po: row.auto_dispatch_po !== 0,
+    auto_unlock_schemes: Boolean(row.auto_unlock_schemes),
     wa_watchdog_enabled: row.wa_watchdog_enabled !== 0,
-    auto_notify_status: row.auto_notify_status !== 0,
+    auto_notify_status: false,
     has_groq_key: Boolean(row.groq_api_key),
     has_gemini_key: Boolean(row.gemini_api_key),
     has_openai_key: Boolean(row.openai_api_key),
@@ -999,108 +892,63 @@ class OpenWAManager {
   async handleIncomingMessage(msg) {
     try {
       if (!msg || msg.fromMe || msg.isGroupMsg || msg.from === 'status@broadcast') return;
-      const profile = getProfile(true);
-      if (!profile.workflow1_enabled) {
-        logActivity('OpenWA', 'warn', 'Ignored inbound message because Workflow 1 is paused', { from: msg.from });
-        return;
-      }
       const rawPhoneCandidate = [msg.sender?.pn, msg.sender?.phoneNumber, msg.sender?.id, msg.from]
         .find((v) => v && /@c\.us$/i.test(String(v))) || msg.sender?.pn || msg.sender?.id || msg.from;
       const senderPhone = normalizePhone(rawPhoneCandidate);
       if (!this.checkInboundSpam(senderPhone || String(msg.from))) return;
       this.state.messagesIn += 1;
 
-      const senderName = cleanCustomerName(
-        msg.sender?.pushname || msg.sender?.verifiedName || msg.notifyName || '',
-        senderPhone,
-        msg.from
-      );
-      const isSticker = msg.type === 'sticker';
-      const isVoiceOrAudio = msg.type === 'ptt' || msg.type === 'audio' || /^audio\//i.test(String(msg.mimetype || ''));
       const isDocument = msg.type === 'document' || /\.(csv|xlsx|xlsm)$/i.test(String(msg.filename || ''));
-      let hasMedia = !isVoiceOrAudio && !isSticker && !isDocument && Boolean(msg.isMedia || msg.mimetype || msg.type === 'image');
-      const rawMsgText = (hasMedia || isVoiceOrAudio || isSticker || isDocument)
-        ? (msg.caption || msg.selectedButtonId || '')
-        : (msg.caption || msg.body || msg.selectedButtonId || msg.text || '');
-      let text = /^(?:data:image\/|\/9j\/|iVBOR|R0lGOD|UklGR)/i.test(String(rawMsgText || '').trim())
+      const rawMsgText = isDocument ? (msg.caption || '') : (msg.caption || msg.body || msg.selectedButtonId || msg.text || '');
+      const text = /^(?:data:image\/|\/9j\/|iVBOR|R0lGOD|UklGR)/i.test(String(rawMsgText || '').trim())
         ? ''
         : stripInvisibleChars(rawMsgText);
 
-      // If an active distributor sends a CSV/XLSX price & scheme sheet on WhatsApp, ingest it directly
-      if (isDocument && /\.(csv|xlsx|xlsm)$/i.test(String(msg.filename || '')) && this.client && typeof this.client.decryptMedia === 'function') {
-        const activeDist = db.prepare('SELECT * FROM distributor_master WHERE active = 1 AND whatsapp_number = ?').get(senderPhone);
-        if (activeDist) {
-          try {
-            const dataUrl = await this.client.decryptMedia(msg);
-            const match = /^data:([^;]+);base64,(.+)$/.exec(String(dataUrl || ''));
-            if (match) {
-              const parsed = await parseSpreadsheetInput({ file_base64: match[2], filename: msg.filename || 'rates.csv' });
-              const { imported } = importOffersFromParsed(parsed, activeDist.distributor_name);
-              logActivity('Distributor_Offers', 'success', `WhatsApp rate sheet from ${activeDist.distributor_name} (${msg.filename}): imported ${imported} quote(s)`);
-              await this.sendText(msg.from, `Received rate sheet *${msg.filename}* — updated *${imported}* quote(s) for *${activeDist.distributor_name}*.`).catch(() => {});
-              return;
-            }
-          } catch (docErr) {
-            logActivity('Distributor_Offers', 'warn', `Failed to process WhatsApp rate sheet from ${activeDist.distributor_name}: ${docErr.message}`);
-          }
-        }
+      // Only process messages from registered active distributors (customer online booking is disabled).
+      const activeDist = senderPhone
+        ? db.prepare('SELECT * FROM distributor_master WHERE active = 1 AND whatsapp_number = ?').get(senderPhone)
+        : null;
+      if (!activeDist) {
+        logActivity('OpenWA', 'info', `Ignored non-distributor WhatsApp message from ${senderPhone || msg.from}`);
+        return;
       }
 
-      let mediaId = '';
-      let mediaUrl = '';
-      let publicMediaUrl = '';
-      let mimeType = msg.mimetype || '';
-      let mediaHash = '';
-
-      if ((hasMedia || isVoiceOrAudio) && this.client && typeof this.client.decryptMedia === 'function') {
+      if (isDocument && /\.(csv|xlsx|xlsm)$/i.test(String(msg.filename || '')) && this.client && typeof this.client.decryptMedia === 'function') {
         try {
           const dataUrl = await this.client.decryptMedia(msg);
           const match = /^data:([^;]+);base64,(.+)$/.exec(String(dataUrl || ''));
           if (match) {
-            mimeType = match[1];
-            const buf = Buffer.from(match[2], 'base64');
-            mediaHash = crypto.createHash('sha256').update(buf).digest('hex');
-            if (isVoiceOrAudio) {
-              const transcript = await transcribeAudioWithGroq(buf, mimeType, profile.groq_api_key);
-              text = transcript || '';
-              hasMedia = false;
-              logActivity('OpenWA', transcript ? 'info' : 'warn', transcript ? `Transcribed WhatsApp voice note (${transcript.slice(0, 60)})` : 'Empty/failed voice note transcription');
-            } else {
-              const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
-              mediaId = `rx_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
-              fs.writeFileSync(path.join(MEDIA_DIR, mediaId), buf);
-              mediaUrl = `http://host.docker.internal:${PORT}/api/media/${mediaId}`;
-              publicMediaUrl = `http://localhost:${PORT}/api/media/${mediaId}`;
-            }
+            const parsed = await parseSpreadsheetInput({ file_base64: match[2], filename: msg.filename || 'rates.csv' });
+            const { imported } = importOffersFromParsed(parsed, activeDist.distributor_name);
+            logActivity('Distributor_Offers', 'success', `WhatsApp rate sheet from ${activeDist.distributor_name} (${msg.filename}): imported ${imported} quote(s)`);
+            await this.sendText(msg.from, `Received rate sheet *${msg.filename}* — updated *${imported}* quote(s) for *${activeDist.distributor_name}*.`).catch(() => {});
+            return;
           }
-        } catch (mediaErr) {
-          logActivity('OpenWA', 'warn', `Failed to decrypt media: ${mediaErr.message}`);
+        } catch (docErr) {
+          logActivity('Distributor_Offers', 'warn', `Failed to process WhatsApp rate sheet from ${activeDist.distributor_name}: ${docErr.message}`);
+          return;
         }
       }
 
-      const payload = {
-        provider: 'openwa',
-        messageId: msg.id || `msg_${Date.now()}`,
-        timestamp: nowIstIso(),
-        chatId: msg.from || toChatId(senderPhone),
-        senderPhone,
-        senderName,
-        type: hasMedia ? 'image' : (isVoiceOrAudio ? 'audio' : 'text'),
-        text,
-        selectedButtonId: msg.selectedButtonId || '',
-        hasMedia,
-        mediaId,
-        mediaHash,
-        mediaUrl,
-        publicMediaUrl,
-        mimeType,
-      };
-
-      try {
-        await forwardToN8n('/webhook/openwa-incoming', payload);
-      } catch (n8nErr) {
-        logActivity('Workflow1-Native', 'info', `n8n unreachable (${n8nErr.message}); handling inbound WhatsApp natively`);
-        await processInboundCustomerMessage(payload);
+      if (text) {
+        logActivity('Distributor_Reply', 'info', `WhatsApp reply from ${activeDist.distributor_name}: ${text.slice(0, 140)}`);
+        const lower = text.toLowerCase();
+        const latestPo = db.prepare(`
+          SELECT * FROM distributor_orders_log
+          WHERE distributor_name = ? AND status IN ('Sent', 'Confirmed')
+          ORDER BY created_at DESC LIMIT 1
+        `).get(activeDist.distributor_name);
+        if (latestPo) {
+          let nextPoStatus = '';
+          if (/\b(dispatch|dispatched|shipped|out for delivery|bhej diya)\b/i.test(lower)) nextPoStatus = 'Dispatched';
+          else if (/\b(deliver|delivered|received)\b/i.test(lower)) nextPoStatus = 'Delivered';
+          else if (/\b(confirm|confirmed|accepted|ok|okay|done|noted|packed)\b/i.test(lower)) nextPoStatus = 'Confirmed';
+          else if (/\b(out of stock|oos|unavailable|cancel|cannot supply)\b/i.test(lower)) nextPoStatus = 'Issue_OOS';
+          if (nextPoStatus) {
+            db.prepare('UPDATE distributor_orders_log SET status = ? WHERE po_id = ?').run(nextPoStatus, latestPo.po_id);
+            logActivity('Distributor_Orders_Log', 'success', `${activeDist.distributor_name} marked ${latestPo.po_id} -> ${nextPoStatus}`);
+          }
+        }
       }
     } catch (err) {
       logActivity('OpenWA', 'error', `Inbound handler error: ${err.message}`);
@@ -1246,45 +1094,6 @@ async function forwardToN8n(webhookPath, jsonPayload) {
   }
   return parsed;
 }
-
-const PRESCRIPTION_SYSTEM_PROMPT = `You are an expert clinical pharmacist assistant for an Indian retail medical store running Samarth Pharmacy Software.
-Extract structured medicine/order details AND intent from a customer WhatsApp message (text and/or attached photo of a prescription or medicine pack).
-
-STRICT RULES:
-1. Output ONLY a single valid JSON object matching the exact schema below. Do NOT include markdown fences, commentary, or explanations.
-2. Classify "intent_type":
-   - "order": customer is ordering/refilling medicines or sent a prescription/medicine pack image without asking only for price/availability.
-   - "stock_price_inquiry": customer is ONLY asking for price, MRP, rate, cost, or stock availability (e.g. "how much?", "is this available?", "kitne ka hai?").
-   - "quantity_update": customer is specifying or changing quantity on an existing item.
-   - "unclear": casual chatter, off-topic text, or non-medical/illegible image with no identifiable medicine.
-3. Never invent medicine names or strengths. If a medicine name is illegible or uncertain, set "requires_pharmacist_review": true. If no medicine can be identified at all, return "medicines": [] and "intent_type": "unclear".
-4. Set "quantity_explicit": true ONLY when the customer text or prescription clearly specifies an item count/days supply; otherwise set "quantity_explicit": false and default "quantity" to 1.
-5. Set "is_chronic": true if ANY medicine is maintenance therapy (BP, diabetes/sugar, thyroid, cholesterol/statin, cardiac, asthma inhalers) OR if customer mentions monthly/regular/repeat/chronic. Otherwise false.
-6. Set "refill_cycle_days" to an integer (30 default if chronic, 15 if 2-week supply, 0 if non-chronic).
-7. Normalize phone numbers to digits only (prepend 91 if 10-digit Indian number).
-8. For "customer_name": use "sender_name_hint" ONLY if it is a real person's name or printed on the prescription. If no real name is present, return "" (empty string). NEVER return "Unknown", "N/A", "Customer", or "null".
-
-REQUIRED JSON SCHEMA:
-{
-  "intent_type": "order",
-  "customer_name": "string",
-  "customer_phone": "string",
-  "medicines": [
-    {
-      "name": "string",
-      "dosage_strength": "string",
-      "quantity": integer,
-      "unit": "string",
-      "frequency": "string"
-    }
-  ],
-  "quantity_explicit": boolean,
-  "is_chronic": boolean,
-  "refill_cycle_days": integer,
-  "requires_pharmacist_review": boolean,
-  "confidence": number,
-  "extraction_notes": "string"
-}`;
 
 const PO_PREP_SYSTEM_PROMPT = `You are an autonomous Pharmacy Inventory & Procurement Planner integrating with Samarth Pharmacy Software and Pharmarack.
 Given (1) parsed inventory rows exported from Samarth Software, (2) the pharmacy's Distributor_Master directory, and (3) multi-distributor rate, CD/TD discount, and scheme quotes, generate optimal Draft Purchase Orders grouped strictly by the winning lowest-effective-cost distributor.
@@ -1462,6 +1271,26 @@ async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename
   return { headers: mappedHeaders, rows: mappedRows, csvText: mappedRows.length ? rowsToCsvText(mappedRows) : text };
 }
 
+function parseCsvLine(line) {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') { cur += '"'; i += 1; }
+      else inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
 function parseCsvRecords(csvText) {
   const lines = String(csvText || '').split(/\r?\n/).filter((l) => l.trim());
   if (lines.length === 0) return { headers: [], rows: [] };
@@ -1580,6 +1409,8 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
   const groups = new Map();
   let grossTotal = 0;
   let netTotal = 0;
+  let mrpTotal = 0;
+  let expectedProfitTotal = 0;
   let totalSavings = 0;
   let totalUnits = 0;
 
@@ -1600,21 +1431,31 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
         total_free_units: 0,
         gross_total_inr: 0,
         estimated_total_inr: 0,
+        mrp_total_inr: 0,
+        expected_profit_inr: 0,
+        profit_margin_pct: 0,
         total_savings_inr: 0,
         items: [],
       });
     }
     const g = groups.get(groupKey);
+    const lineMrpVal = Number(item.expected_retail_value_inr || (item.mrp > 0 ? round2(item.mrp * (item.total_received_units || item.order_qty || 0)) : 0));
+    const lineProfit = Number(item.expected_profit_inr || (lineMrpVal > 0 ? round2(Math.max(0, lineMrpVal - Number(item.estimated_line_cost || 0))) : 0));
     g.total_units += Number(item.order_qty || 0);
     g.total_free_units += Number(item.free_units || 0);
     g.gross_total_inr = round2(g.gross_total_inr + Number(item.gross_line_cost || 0));
     g.estimated_total_inr = round2(g.estimated_total_inr + Number(item.estimated_line_cost || 0));
+    g.mrp_total_inr = round2(g.mrp_total_inr + lineMrpVal);
+    g.expected_profit_inr = round2(g.expected_profit_inr + lineProfit);
+    g.profit_margin_pct = g.mrp_total_inr > 0 ? round2((g.expected_profit_inr / g.mrp_total_inr) * 100) : 0;
     g.total_savings_inr = round2(g.total_savings_inr + Number(item.savings_inr || 0));
     g.items.push(item);
 
     totalUnits += Number(item.order_qty || 0);
     grossTotal = round2(grossTotal + Number(item.gross_line_cost || 0));
     netTotal = round2(netTotal + Number(item.estimated_line_cost || 0));
+    mrpTotal = round2(mrpTotal + lineMrpVal);
+    expectedProfitTotal = round2(expectedProfitTotal + lineProfit);
     totalSavings = round2(totalSavings + Number(item.savings_inr || 0));
   }
 
@@ -1626,6 +1467,9 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
     total_units: totalUnits,
     gross_total_inr: grossTotal,
     net_total_inr: netTotal,
+    mrp_total_inr: mrpTotal,
+    expected_profit_inr: expectedProfitTotal,
+    profit_margin_pct: mrpTotal > 0 ? round2((expectedProfitTotal / mrpTotal) * 100) : 0,
     total_savings_inr: totalSavings,
     warnings: Array.isArray(meta.warnings) ? meta.warnings : [],
     items: lineItems,
@@ -1633,11 +1477,17 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
   };
 }
 
-function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
-  const lookup = buildDistributorLookup(distributors);
+function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
+  const activeDistributors = (distributors || []).filter((d) => d.active !== 0);
+  const lookup = buildDistributorLookup(activeDistributors);
+  const inactiveNames = new Set(
+    (opts.inactiveDistributors || []).map((d) => String(d.distributor_name || '').trim().toLowerCase()).filter(Boolean)
+  );
   const offersByCode = new Map();
   const offersByMed = new Map();
   for (const off of (offers || [])) {
+    const distKey = String(off.distributor_name || '').trim().toLowerCase();
+    if (distKey && inactiveNames.has(distKey)) continue;
     const codeKey = String(off.item_code || '').trim().toLowerCase();
     const medKey = normalizeMedKey(off.medicine_name);
     if (codeKey) {
@@ -1670,7 +1520,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
     const rawDaily = Number(row.avg_daily_sales || 0);
     const avgDaily = rawDaily > 0 ? rawDaily : (salesLast30d > 0 ? round2(salesLast30d / 30) : 0);
     const targetStock = Math.max(minReorder * 2, Math.ceil(avgDaily * 21));
-    const orderQty = Math.max(1, targetStock - currentStock);
+    let orderQty = Math.max(1, targetStock - currentStock);
 
     const codeKey = itemCode.toLowerCase();
     const medKey = normalizeMedKey(medicineName);
@@ -1678,7 +1528,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
 
     const addCandidate = (off) => {
       const distName = String(off.distributor_name || '').trim();
-      if (!distName) return;
+      if (!distName || inactiveNames.has(distName.toLowerCase())) return;
       const key = distName.toLowerCase();
       if (!candidateMap.has(key)) candidateMap.set(key, off);
     };
@@ -1741,6 +1591,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
         in_stock: inStock,
         available_qty: availQty,
         ...calc,
+        mrp: round2(calc.mrp || row.mrp || 0),
       };
     });
 
@@ -1762,6 +1613,21 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
       if (a.in_stock !== b.in_stock) return a.in_stock ? -1 : 1;
       return a.effective_unit_cost - b.effective_unit_cost;
     });
+
+    // Optional profit optimization: bump orderQty slightly when a small gap unlocks a free-strip scheme.
+    let unlockedSchemeNote = '';
+    const topCand = pool[0];
+    if (opts.autoUnlockSchemes && topCand && topCand.scheme_buy > orderQty && topCand.scheme_free > 0) {
+      const gap = topCand.scheme_buy - orderQty;
+      const canSupply = topCand.available_qty < 0 || topCand.available_qty >= topCand.scheme_buy;
+      if (canSupply && gap <= Math.max(3, Math.ceil(topCand.scheme_buy * 0.3))) {
+        const bumped = computeOfferEffectiveCost(topCand, topCand.scheme_buy);
+        if (bumped.effective_unit_cost < topCand.effective_unit_cost) {
+          unlockedSchemeNote = `Auto-bumped ${orderQty}->${topCand.scheme_buy} to unlock ${topCand.scheme}`;
+          orderQty = topCand.scheme_buy;
+        }
+      }
+    }
 
     const worstInPool = pool[pool.length - 1];
     let remainingToAllocate = orderQty;
@@ -1790,6 +1656,10 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
         ? Math.max(worstInPool.effective_unit_cost, allocCalc.ptr_rate)
         : Math.max(allocCalc.ptr_rate, allocCalc.effective_unit_cost);
       const savingsInr = round2(Math.max(0, (baselineUnitCost - allocCalc.effective_unit_cost) * allocCalc.total_received_units));
+      const itemMrp = round2(allocCalc.mrp || row.mrp || 0);
+      const retailVal = itemMrp > 0 ? round2(itemMrp * allocCalc.total_received_units) : 0;
+      const expectedProfit = retailVal > 0 ? round2(Math.max(0, retailVal - allocCalc.estimated_line_cost)) : 0;
+      const profitMarginPct = retailVal > 0 ? round2((expectedProfit / retailVal) * 100) : 0;
       const splitTag = allocations.length > 1
         ? `Split ${splitIdx + 1}/${allocations.length}${cand.available_qty >= 0 ? ` (max ${cand.available_qty} avail)` : ' (fallback)'}`
         : '';
@@ -1812,7 +1682,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
         selected_distributor_id: cand.distributor_id,
         selected_distributor_name: cand.distributor_name,
         ptr_rate: allocCalc.ptr_rate,
-        mrp: allocCalc.mrp,
+        mrp: itemMrp,
         td_pct: allocCalc.td_pct,
         cd_pct: allocCalc.cd_pct,
         scheme: allocCalc.scheme,
@@ -1826,8 +1696,11 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers) {
         effective_unit_cost: allocCalc.effective_unit_cost,
         gross_line_cost: allocCalc.gross_line_cost,
         estimated_line_cost: allocCalc.estimated_line_cost,
+        expected_retail_value_inr: retailVal,
+        expected_profit_inr: expectedProfit,
+        profit_margin_pct: profitMarginPct,
         savings_inr: savingsInr,
-        rationale: `${splitTag ? `${splitTag} — ` : ''}${altNote}${allocCalc.scheme_applied ? ` (${allocCalc.scheme} scheme applied)` : ''}`,
+        rationale: `${splitTag ? `${splitTag} — ` : ''}${altNote}${allocCalc.scheme_applied ? ` (${allocCalc.scheme} scheme applied)` : ''}${unlockedSchemeNote ? ` • ${unlockedSchemeNote}` : ''}`,
         quotes: sortedDisplayQuotes,
       });
     });
@@ -1871,6 +1744,10 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
     const pool = inStockQuotes.length > 0 ? inStockQuotes : recalculatedQuotes;
     const maxEff = pool.length > 0 ? Math.max(...pool.map((q) => q.effective_unit_cost), picked.ptr_rate) : picked.ptr_rate;
     const savingsInr = round2(Math.max(0, (maxEff - picked.effective_unit_cost) * picked.total_received_units));
+    const itemMrp = round2(picked.mrp || item.mrp || 0);
+    const retailVal = itemMrp > 0 ? round2(itemMrp * picked.total_received_units) : 0;
+    const expectedProfit = retailVal > 0 ? round2(Math.max(0, retailVal - picked.estimated_line_cost)) : 0;
+    const profitMarginPct = retailVal > 0 ? round2((expectedProfit / retailVal) * 100) : 0;
 
     return {
       ...item,
@@ -1878,7 +1755,7 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
       selected_distributor_id: picked.distributor_id || item.selected_distributor_id,
       selected_distributor_name: picked.distributor_name || requestedDist,
       ptr_rate: picked.ptr_rate,
-      mrp: picked.mrp,
+      mrp: itemMrp,
       td_pct: picked.td_pct,
       cd_pct: picked.cd_pct,
       scheme: picked.scheme,
@@ -1892,6 +1769,9 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
       effective_unit_cost: picked.effective_unit_cost,
       gross_line_cost: picked.gross_line_cost,
       estimated_line_cost: picked.estimated_line_cost,
+      expected_retail_value_inr: retailVal,
+      expected_profit_inr: expectedProfit,
+      profit_margin_pct: profitMarginPct,
       savings_inr: savingsInr,
       quotes: recalculatedQuotes,
     };
@@ -2070,8 +1950,13 @@ function validateAndGenerateDraftFromParsed({ headers, rows, csvText }, sourceLa
   }
   fs.writeFileSync(LATEST_EXPORT_PATH, csvText || rowsToCsvText(rows), 'utf8');
   const distributors = db.prepare('SELECT * FROM distributor_master WHERE active = 1').all();
+  const inactiveDistributors = db.prepare('SELECT distributor_name FROM distributor_master WHERE active = 0').all();
   const offers = db.prepare('SELECT * FROM distributor_offers').all();
-  const plan = buildOptimizedPoPlan(rows, distributors, offers);
+  const profile = getProfile(true) || {};
+  const plan = buildOptimizedPoPlan(rows, distributors, offers, {
+    autoUnlockSchemes: Boolean(profile.auto_unlock_schemes),
+    inactiveDistributors,
+  });
   const draft = savePoDraft(plan, sourceLabel);
   return { draft, plan, rows };
 }
@@ -2143,400 +2028,135 @@ function importOffersFromParsed({ headers, rows }, fallbackDistributor = '') {
   return { imported };
 }
 
-async function extractPrescriptionFromPayload(body) {
-  const profile = getProfile(true);
-  let imageBase64 = body.image_base64 || '';
-  let imageMime = body.mimeType || '';
-  let ocrText = '';
+async function dispatchDraftToDistributors(draftId, { distributorName = '', triggeredBy = 'Admin Panel', autoMode = false } = {}) {
+  const row = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId);
+  if (!row) throw new GatewayError('Draft PO not found', 404, 'DRAFT_NOT_FOUND');
+  const plan = JSON.parse(row.plan_json || '{}');
+  const onlyDist = String(distributorName || '').trim().toLowerCase();
+  const candidates = (plan.distributors || []).filter((d) => !onlyDist || d.distributor_name.toLowerCase() === onlyDist);
+  if (candidates.length === 0) {
+    if (autoMode) return { ok: false, dispatched: [], skipped: [], reason: 'No distributor groups in draft' };
+    throw new GatewayError('No matching distributor group in draft', 400, 'NO_MATCHING_DISTRIBUTOR');
+  }
 
-  if (!imageBase64 && body.mediaId) {
-    const safe = safeFileName(body.mediaId);
-    if (safe) {
-      const mediaFile = path.join(MEDIA_DIR, safe);
-      if (fs.existsSync(mediaFile)) {
-        imageBase64 = fs.readFileSync(mediaFile).toString('base64');
-        imageMime = safe.endsWith('.png') ? 'image/png' : safe.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+  const eligible = [];
+  const skipped = [];
+  for (const dist of candidates) {
+    if (dist.distributor_name === 'Unassigned Distributor') {
+      skipped.push({ distributor_name: dist.distributor_name, reason: 'Unassigned items need a distributor quote' });
+      continue;
+    }
+    if (!dist.whatsapp_number) {
+      if (onlyDist && !autoMode) {
+        throw new GatewayError(`Distributor ${dist.distributor_name} has no WhatsApp number in Distributor Master`, 400, 'NO_WHATSAPP');
       }
+      skipped.push({ distributor_name: dist.distributor_name, reason: 'Missing WhatsApp number in Distributor Master' });
+      continue;
     }
+    eligible.push(dist);
   }
 
-  if (imageBase64) {
-    const prep = await prepareImageWithOcr(body.mediaId, imageBase64, imageMime);
-    imageBase64 = prep.base64;
-    imageMime = prep.mime;
-    ocrText = prep.ocrText;
-  }
-
-  const cleanHint = cleanCustomerName(body.senderName, body.senderPhone, body.chatId);
-  const cleanMsgText = stripInvisibleChars(body.text || '');
-  const catalogHint = getSamarthCatalogSummary();
-
-  let extracted = null;
-  let modelUsed = '';
-  const useGroqTwoStage = Boolean((profile.ai_provider || 'groq') === 'groq' && profile.groq_api_key && imageBase64);
-
-  if (useGroqTwoStage) {
-    let visionNotes = '';
-    try {
-      const stage1 = await callGroq({
-        apiKey: profile.groq_api_key,
-        model: profile.groq_vision_model || 'qwen/qwen3.8-27b',
-        jsonMode: false,
-        maxTokens: 750,
-        temperature: 0,
-        imageBase64,
-        imageMime,
-        userText: `Inspect this Indian pharmacy WhatsApp image carefully.
-customer_caption: "${cleanMsgText}"
-printed_ocr_hints:
-${ocrText ? ocrText.slice(0, 700) : '(none detected)'}
-
-RULES:
-1. IMAGE_TYPE: MEDICINE_PACK | PRINTED_RX | HANDWRITTEN_RX | NON_MEDICAL_IRRELEVANT. Random selfies, memes, baby stickers, screenshots without medicines = NON_MEDICAL_IRRELEVANT.
-2. Extract Doctor Clinic / Specialty & Patient Name ONLY if genuinely visible.
-3. Indian Rx layout grammar: numbered items (1 / Rx, 2)) are medicines; the regimen line directly BELOW a medicine (e.g. "0-0-1 Night x 20d", "1-0-0 x 20d", "BD x 5d") describes THAT medicine's dose and duration — NEVER invent a separate cream/ointment item out of "0-0-1" or "Night".
-4. Prefixes: T./Tab.=Tablet, C./Cap.=Capsule, Syp.=Syrup, Oint./Crm./Gel=Topical.
-5. For handwritten cursive text, read literal strokes first, rate each item certainty HIGH | MEDIUM | LOW, and list up to 2 plausible Indian brands matching doctor specialty when ambiguous.`,
-      });
-      visionNotes = stage1.text || '';
-    } catch (vErr) {
-      logActivity('AI-Vision', 'warn', `Stage 1 Vision error: ${vErr.message}`);
+  if (eligible.length === 0) {
+    if (autoMode) {
+      return { ok: false, dispatched: [], skipped, reason: skipped[0]?.reason || 'No eligible distributor with WhatsApp' };
     }
+    throw new GatewayError(skipped[0]?.reason || 'No distributor has a WhatsApp number configured', 400, 'NO_WHATSAPP');
+  }
 
-    if (visionNotes || (ocrText && ocrText.length >= 12) || cleanMsgText.length >= 3) {
-      try {
-        const stage2Prompt = `You are a senior Indian retail pharmacist converting Vision observation + OCR hints + Samarth catalog into strict JSON.
-Samarth store catalog: ${catalogHint || 'Standard Indian retail pharmacy stock'}
-
-STRICT RULES:
-1. Return ONLY a single valid JSON object matching the exact schema below.
-2. If NEITHER the image/OCR NOR whatsapp_message_text contains any medicine or medical request (e.g. non-medical baby sticker, meme, blank chat), set "intent_type": "unclear" and "medicines": []. If whatsapp_message_text clearly names medicines, ALWAYS extract them cleanly even if the image lacks detail.
-3. Set "intent_type": "stock_price_inquiry" ONLY when the customer explicitly asks price/MRP/availability/stock without placing an order; otherwise "order".
-4. Enforce Indian Rx form-to-unit grammar strictly:
-   - T. / Tab. => unit "tablets" (or "strip") — NEVER "tube" or "cream".
-   - C. / Cap. => unit "capsules" (or "strip").
-   - Oint. / Crm. / Gel / Lot. => unit "tube" / "bottle".
-   - Syp. / Susp. => unit "bottle".
-5. Compute exact tablet/capsule count whenever regimen + days are specified (e.g. "0-0-1 Night x 20 days" => quantity: 20, unit: "capsules", quantity_explicit: true; "1-0-1 x 5 days" => quantity: 10, unit: "tablets", quantity_explicit: true). If bare medicine pack/photo with no quantity specified, default quantity: 1, unit: "strip", quantity_explicit: false.
-6. Keep per-item "reading_confidence": "high" | "medium" | "low". If ANY item is "medium" or "low", populate "alt_candidates" and set "requires_pharmacist_review": true.
-7. Normalize chronic/maintenance medicines (BP, diabetes/sugar, thyroid, cholesterol/statin, cardiac, asthma inhaler) or explicit "monthly/regular" with "is_chronic": true and integer "refill_cycle_days": 30 (15 for 2-week); otherwise "is_chronic": false, "refill_cycle_days": 0.
-8. Set numeric "confidence" between 0.0 and 1.0. For "customer_name", use ONLY a real visible name or sender_name_hint; return "" if none (NEVER "Unknown", "N/A", "Customer", or "null").
-
-REQUIRED JSON SCHEMA:
-{
-  "intent_type": "order",
-  "image_category": "MEDICINE_PACK",
-  "customer_name": "string",
-  "customer_phone": "string",
-  "medicines": [
-    {
-      "name": "string",
-      "dosage_strength": "string",
-      "quantity": integer,
-      "unit": "string",
-      "frequency": "string",
-      "reading_confidence": "high",
-      "alt_candidates": ["string"]
+  if (!openwa.isLive()) {
+    if (autoMode) {
+      logActivity('DraftPO-Auto', 'warn', `Draft ${draftId} ready for lowest-cost PO, waiting for WhatsApp connection to auto-dispatch`);
+      return { ok: false, dispatched: [], skipped, reason: 'WA_NOT_CONNECTED' };
     }
-  ],
-  "quantity_explicit": boolean,
-  "is_chronic": boolean,
-  "refill_cycle_days": integer,
-  "requires_pharmacist_review": boolean,
-  "confidence": number,
-  "extraction_notes": "string"
-}`;
-
-        const stage2 = await callGroq({
-          apiKey: profile.groq_api_key,
-          model: profile.groq_model || 'openai/gpt-oss-120b',
-          systemPrompt: stage2Prompt,
-          jsonMode: true,
-          maxTokens: 1500,
-          temperature: 0,
-          userText: `sender_name_hint: "${cleanHint}"
-sender_phone_hint: "${body.senderPhone || ''}"
-whatsapp_message_text: "${cleanMsgText}"
-
-PRINTED_OCR:
-${ocrText || '(none)'}
-
-VISION_OBSERVATION:
-${visionNotes || '(Vision model unavailable; extract strictly from printed OCR + customer text above and flag review if unclear.)'}`,
-        });
-        extracted = stage2.parsed;
-        modelUsed = visionNotes
-          ? `groq:${profile.groq_vision_model || 'qwen/qwen3.8-27b'}+${profile.groq_model || 'openai/gpt-oss-120b'}`
-          : `groq:${profile.groq_model || 'openai/gpt-oss-120b'}-ocr-fallback`;
-      } catch (s2Err) {
-        logActivity('AI-Extract', 'warn', `Stage 2 Groq structurer failed: ${s2Err.message}`);
-      }
-    }
-  }
-
-  if (!extracted) {
-    const userPrompt = `sender_name_hint: "${cleanHint}"
-sender_phone_hint: "${body.senderPhone || ''}"
-whatsapp_message_text: "${cleanMsgText}"
-has_image_attached: ${Boolean(imageBase64)}
-${ocrText ? `printed_ocr_hints:\n${ocrText.slice(0, 700)}\n` : ''}${catalogHint ? `store_catalog: ${catalogHint}` : ''}`;
-
-    const resAi = await runStructuredAi({
-      profile,
-      systemPrompt: PRESCRIPTION_SYSTEM_PROMPT,
-      userText: userPrompt,
-      imageBase64,
-      imageMime,
-      logTag: 'AI-Extract',
-    });
-    extracted = resAi.parsed;
-    modelUsed = resAi.modelUsed;
-  }
-
-  if (extracted && typeof extracted === 'object') {
-    extracted.customer_name = cleanCustomerName(extracted.customer_name || cleanHint, body.senderPhone, body.chatId);
-    extracted.refill_cycle_days = extracted.is_chronic ? Math.max(1, Number(extracted.refill_cycle_days || 30)) : 0;
-    if (typeof extracted.confidence === 'string') {
-      extracted.confidence = extracted.confidence === 'high' ? 0.92 : extracted.confidence === 'medium' ? 0.72 : 0.45;
-    }
-  }
-
-  return { model_used: modelUsed, extracted };
-}
-
-function createOrderRecord(b) {
-  const phone = normalizePhone(b.customer_phone);
-  if (!phone) throw new GatewayError('customer_phone is required for every order', 400, 'MISSING_PHONE');
-
-  const allowedStatuses = new Set(['Pending', 'Verified', 'Dispatched', 'Completed', 'Cancelled']);
-  const status = allowedStatuses.has(String(b.status)) ? String(b.status) : 'Pending';
-
-  let medicines;
-  try {
-    medicines = typeof b.medicines_json === 'string' ? JSON.parse(b.medicines_json || '[]') : (b.medicines_json || []);
-  } catch {
-    throw new GatewayError('medicines_json must be valid JSON', 400, 'INVALID_MEDICINES_JSON');
-  }
-  if (!Array.isArray(medicines) || medicines.length === 0) {
-    throw new GatewayError('An order needs at least one medicine', 400, 'EMPTY_MEDICINES');
-  }
-
-  const orderId = String(b.order_id || `ORD-${istDateOffset(0).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`);
-  const isChronic = Boolean(b.is_chronic);
-  const cycle = isChronic ? Math.min(365, Math.max(1, Number(b.refill_cycle_days || 30))) : 0;
-  const nextRefillDate = isChronic ? (String(b.next_refill_date || '') || istDateOffset(cycle)) : '';
-  const cleanName = cleanCustomerName(b.customer_name, phone, b.whatsapp_chat_id) || 'Walk-in Customer';
-  const summary = String(b.medicines_summary || '').trim()
-    || medicines.map((m) => `${m.name || 'Item'}${m.dosage_strength ? ` ${m.dosage_strength}` : ''} (${m.quantity || 1} ${m.unit || 'unit'})`).join(', ');
-
-  try {
-    db.prepare(`
-      INSERT INTO customer_orders (
-        order_id, order_timestamp, customer_name, customer_phone, whatsapp_chat_id,
-        source_type, prescription_media_url, media_hash, raw_message_text, medicines_json, medicines_summary,
-        is_chronic, refill_cycle_days, next_refill_date, reminder_sent, reminder_sent_at,
-        requires_pharmacist_review, status, ai_model_used
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?)
-    `).run(
-      orderId,
-      b.order_timestamp || nowIstIso(),
-      cleanName,
-      phone,
-      String(b.whatsapp_chat_id || toChatId(phone)),
-      String(b.source_type || 'text'),
-      String(b.prescription_media_url || ''),
-      String(b.media_hash || ''),
-      String(b.raw_message_text || ''),
-      JSON.stringify(medicines),
-      summary,
-      isChronic ? 1 : 0,
-      cycle,
-      nextRefillDate,
-      b.requires_pharmacist_review ? 1 : 0,
-      status,
-      String(b.ai_model_used || '')
+    throw new GatewayError(
+      'WhatsApp is not connected. Scan the QR code on the WhatsApp page and retry once the session shows CONNECTED.',
+      503,
+      'WA_NOT_CONNECTED'
     );
-  } catch (err) {
-    if (/UNIQUE|PRIMARY KEY/i.test(err.message)) {
-      throw new GatewayError(`Order ${orderId} already exists`, 409, 'DUPLICATE_ORDER');
-    }
-    throw err;
   }
-  logActivity('Customer_Orders', 'success', `Logged order ${orderId} for ${cleanName}`, { orderId });
-  return db.prepare('SELECT * FROM customer_orders WHERE order_id = ?').get(orderId);
-}
 
-async function processDueRefillsNative() {
-  const profile = getProfile(true) || {};
-  const leadDays = Math.max(1, Number(profile.refill_reminder_lead_days || 2));
-  const targetDate = istDateOffset(leadDays);
-  const dueOrders = db.prepare(`
-    SELECT * FROM customer_orders
-    WHERE is_chronic = 1
-      AND reminder_sent = 0
-      AND status NOT IN ('Cancelled', 'Snoozed')
-      AND next_refill_date = ?
-    ORDER BY order_timestamp DESC
-  `).all(targetDate);
-
-  let sent = 0;
-  let failed = 0;
-  for (const ord of dueOrders) {
-    const store = profile.store_name || 'our pharmacy';
-    const text = [
-      `Hello ${ord.customer_name || ''},`,
-      `Your monthly refill from *${store}* is due on *${ord.next_refill_date}*:`,
-      `• ${ord.medicines_summary}`,
-      '',
-      'Reply *1* (or *Yes, Reorder*) to confirm refill, or *2* (*Not Now*) to remind in 7 days.',
-    ].join('\n');
-    try {
-      await openwa.sendText(ord.whatsapp_chat_id || ord.customer_phone, text);
-      db.prepare('UPDATE customer_orders SET reminder_sent = 1, reminder_sent_at = ? WHERE order_id = ?')
-        .run(nowIstIso(), ord.order_id);
-      sent += 1;
-    } catch (err) {
-      failed += 1;
-      logActivity('Refill-Native', 'warn', `Could not send refill reminder for ${ord.order_id}: ${err.message}`);
-    }
-  }
-  logActivity('Workflow1-Refill', 'info', `Native refill check (${targetDate}): ${dueOrders.length} due, ${sent} sent, ${failed} failed`);
-  return { target_date: targetDate, due: dueOrders.length, sent, failed };
-}
-
-async function processInboundCustomerMessage(payload) {
   const profile = getProfile(true) || {};
   const storeName = profile.store_name || 'Samarth Pharmacy';
-  const targetChat = payload.chatId || toChatId(payload.senderPhone);
-  const cleanText = String(payload.text || '').trim();
-  const lower = cleanText.toLowerCase();
+  const dispatched = [];
 
-  // 1. Check chronic refill quick-reply ("1" / "yes, reorder" vs "2" / "not now")
-  const hasRecentReminder = Boolean(db.prepare(`
-    SELECT 1 FROM customer_orders
-    WHERE is_chronic = 1 AND reminder_sent = 1
-      AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-    ORDER BY order_timestamp DESC LIMIT 1
-  `).get(payload.senderPhone, payload.senderPhone, targetChat, targetChat));
-
-  if (hasRecentReminder && /^(?:1|yes|yes,?\s*reorder|reorder|confirm)$/i.test(lower)) {
-    const prev = db.prepare(`
-      SELECT * FROM customer_orders
-      WHERE is_chronic = 1 AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-      ORDER BY order_timestamp DESC LIMIT 1
-    `).get(payload.senderPhone, payload.senderPhone, targetChat, targetChat);
-    if (prev) {
-      const created = createOrderRecord({
-        customer_name: prev.customer_name,
-        customer_phone: prev.customer_phone,
-        whatsapp_chat_id: targetChat,
-        source_type: 'reorder_button',
-        prescription_media_url: prev.prescription_media_url,
-        raw_message_text: `Refill confirmed for ${prev.order_id}`,
-        medicines_json: prev.medicines_json,
-        medicines_summary: prev.medicines_summary,
-        is_chronic: true,
-        refill_cycle_days: prev.refill_cycle_days || 30,
-        ai_model_used: 'native-quick-reply-reorder',
-      });
-      await openwa.sendText(targetChat, `Thank you! Your refill order *${created.order_id}* at *${storeName}* is confirmed:\n${created.medicines_summary}`).catch(() => {});
-      if (profile.owner_whatsapp) {
-        await openwa.sendText(profile.owner_whatsapp, `New Refill Order *${created.order_id}* from ${created.customer_name} (+${created.customer_phone}):\n${created.medicines_summary}`).catch(() => {});
-      }
-      return;
-    }
-  }
-
-  if (hasRecentReminder && /^(?:2|no|not\s*now|later|snooze)$/i.test(lower)) {
-    const snoozeDate = istDateOffset(7);
+  for (const dist of eligible) {
+    const poId = `PO-${istDateOffset(0).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const csvFilename = `${poId}.csv`;
+    const csvContent = buildPharmarackCsv(plan, dist.distributor_name);
+    fs.writeFileSync(path.join(PO_EXPORT_DIR, csvFilename), csvContent, 'utf8');
+    const poCsvUrl = `http://localhost:${PORT}/api/po-sheets/${csvFilename}`;
+    const lines = [
+      `*PURCHASE ORDER (${poId})*`,
+      `From: *${storeName}*${profile.drug_license_no ? ` (DL: ${profile.drug_license_no})` : ''}`,
+      `To: ${dist.distributor_name}`,
+      '',
+      ...(dist.items || []).map((it, idx) => `${idx + 1}. ${it.medicine_name} (${it.pack_size || '-'}) x *${it.order_qty}*${it.free_units ? ` (+${it.free_units} free)` : ''} | PTR Rs.${it.ptr_rate} | TD ${it.td_pct}% CD ${it.cd_pct}% | Sch: ${it.scheme}`),
+      '',
+      `Total Units: *${dist.total_units}*${dist.total_free_units ? ` (+${dist.total_free_units} free)` : ''}`,
+      `Est. Net Payable: *Rs.${dist.estimated_total_inr}*`,
+      'Please reply *CONFIRMED* / *DISPATCHED* with delivery ETA.',
+    ];
+    await openwa.sendText(dist.whatsapp_number, lines.join('\n'));
     db.prepare(`
-      UPDATE customer_orders SET next_refill_date = ?, reminder_sent = 0
-      WHERE order_id = (
-        SELECT order_id FROM customer_orders
-        WHERE is_chronic = 1 AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-        ORDER BY order_timestamp DESC LIMIT 1
-      )
-    `).run(snoozeDate, payload.senderPhone, payload.senderPhone, targetChat, targetChat);
-    await openwa.sendText(targetChat, `No problem! We will remind you again on *${snoozeDate}*.`).catch(() => {});
-    return;
+      INSERT INTO distributor_orders_log (
+        po_id, batch_run_id, created_at, approved_at, dispatched_at,
+        distributor_id, distributor_name, distributor_whatsapp, distributor_email,
+        items_json, total_items, total_units, estimated_total_inr,
+        dispatch_channel, po_csv_url, status, approved_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OpenWA', ?, 'Sent', ?)
+    `).run(
+      poId,
+      draftId,
+      nowIstIso(),
+      nowIstIso(),
+      nowIstIso(),
+      dist.distributor_id || 'UNMAPPED',
+      dist.distributor_name,
+      normalizePhone(dist.whatsapp_number),
+      dist.email || '',
+      JSON.stringify(dist.items || []),
+      (dist.items || []).length,
+      Number(dist.total_units || 0),
+      Number(dist.estimated_total_inr || 0),
+      poCsvUrl,
+      triggeredBy
+    );
+    dispatched.push({ po_id: poId, distributor_name: dist.distributor_name, estimated_total_inr: dist.estimated_total_inr });
   }
 
-  // 2. Quantity follow-up on recent Pending order
-  const qtyFollowup = !payload.hasMedia ? parseQuantityFollowup(cleanText) : null;
-  if (qtyFollowup) {
-    const pending = db.prepare(`
-      SELECT * FROM customer_orders
-      WHERE status = 'Pending' AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-      ORDER BY order_timestamp DESC LIMIT 1
-    `).get(payload.senderPhone, payload.senderPhone, targetChat, targetChat);
-    if (pending && Date.now() - new Date(pending.order_timestamp).getTime() <= 60 * 60 * 1000) {
-      let meds = [];
-      try { meds = JSON.parse(pending.medicines_json || '[]'); } catch { meds = []; }
-      if (meds.length > 0) {
-        meds[meds.length - 1] = { ...meds[meds.length - 1], quantity: qtyFollowup.quantity, unit: qtyFollowup.unit || meds[meds.length - 1].unit || 'strip' };
-        const summary = meds.map((m) => `${m.name}${m.dosage_strength ? ' ' + m.dosage_strength : ''} (${m.quantity} ${m.unit || 'unit'})`).join(', ');
-        db.prepare('UPDATE customer_orders SET medicines_json = ?, medicines_summary = ? WHERE order_id = ?')
-          .run(JSON.stringify(meds), summary, pending.order_id);
-        await openwa.sendText(targetChat, `Updated quantity on order *${pending.order_id}*:\n${summary}`).catch(() => {});
-        return;
-      }
-    }
-  }
+  const nextDraftStatus = skipped.length > 0 ? 'Partial_Dispatch' : 'Dispatched';
+  db.prepare('UPDATE po_drafts SET status = ?, updated_at = ? WHERE draft_id = ?').run(nextDraftStatus, nowIstIso(), draftId);
+  logActivity('DraftPO-Dispatch', 'success', `${triggeredBy}: Dispatched ${dispatched.length} lowest-cost PO(s) from ${draftId} (saved Rs.${plan.total_savings_inr}, est. profit Rs.${plan.expected_profit_inr || 0})`);
 
-  // 3. AI Prescription / Stock Inquiry extraction
-  if (!cleanText && !payload.hasMedia) return;
-  const { model_used, extracted } = await extractPrescriptionFromPayload(payload);
-  if (!extracted || extracted.intent_type === 'unclear' || !Array.isArray(extracted.medicines) || extracted.medicines.length === 0) {
-    if (cleanText && !payload.hasMedia) {
-      await openwa.sendText(targetChat, `Welcome to *${storeName}*! Please share your prescription photo or medicine name & quantity, and our pharmacist will assist you shortly.`).catch(() => {});
-    }
-    return;
-  }
-
-  if (extracted.intent_type === 'stock_price_inquiry') {
-    const lines = [`Stock & MRP check at *${storeName}*:`];
-    for (const m of extracted.medicines) {
-      const hits = lookupSamarthStock(m.name);
-      if (hits.length > 0) {
-        const h = hits[0];
-        lines.push(`• *${h.medicine_name}* (${h.pack_size || '-'}) — ${h.in_stock ? `In Stock (${h.current_stock})` : 'Out of Stock'} | MRP Rs.${h.mrp || '-'}`);
-      } else {
-        lines.push(`• *${m.name}* — Please allow our pharmacist to confirm availability.`);
-      }
-    }
-    await openwa.sendText(targetChat, lines.join('\n')).catch(() => {});
-    return;
-  }
-
-  const created = createOrderRecord({
-    customer_name: extracted.customer_name || payload.senderName,
-    customer_phone: extracted.customer_phone || payload.senderPhone,
-    whatsapp_chat_id: targetChat,
-    source_type: payload.type || 'text',
-    prescription_media_url: payload.publicMediaUrl || '',
-    media_hash: payload.mediaHash || '',
-    raw_message_text: cleanText,
-    medicines_json: extracted.medicines,
-    is_chronic: Boolean(extracted.is_chronic),
-    refill_cycle_days: extracted.refill_cycle_days || 30,
-    requires_pharmacist_review: Boolean(extracted.requires_pharmacist_review),
-    ai_model_used: model_used,
-  });
-
-  await openwa.sendText(
-    targetChat,
-    `Thank you! We received your request at *${storeName}* (Order *${created.order_id}*):\n${created.medicines_summary}\n\nOur pharmacist will verify stock & share your bill shortly.`
-  ).catch(() => {});
-
-  if (profile.owner_whatsapp) {
-    const alert = [
-      `*New Rx Order (${created.order_id})*`,
-      `Customer: ${created.customer_name} (+${created.customer_phone})`,
-      `Items: ${created.medicines_summary}`,
-      created.requires_pharmacist_review ? '⚠️ Marked for pharmacist review' : '',
-      created.prescription_media_url ? `Rx Image: ${created.prescription_media_url}` : '',
+  if (profile.owner_whatsapp && dispatched.length > 0) {
+    const ownerSummary = [
+      `*Auto-PO Dispatched (${draftId})*`,
+      `Orders sent to ${dispatched.length} lowest-cost distributor(s):`,
+      ...dispatched.map((d) => `• ${d.distributor_name} (${d.po_id}) — Rs.${d.estimated_total_inr}`),
+      `Savings (CD/TD/Schemes): *Rs.${plan.total_savings_inr || 0}*`,
+      plan.expected_profit_inr > 0 ? `Est. Retail Profit: *Rs.${plan.expected_profit_inr}* (${plan.profit_margin_pct}%)` : '',
+      skipped.length > 0 ? `Skipped: ${skipped.map((s) => `${s.distributor_name} (${s.reason})`).join('; ')}` : '',
     ].filter(Boolean).join('\n');
-    await openwa.sendText(profile.owner_whatsapp, alert).catch(() => {});
+    await openwa.sendText(profile.owner_whatsapp, ownerSummary).catch(() => {});
+  }
+
+  return { ok: true, status: nextDraftStatus, dispatched, skipped };
+}
+
+async function maybeAutoDispatchDraft(draft, plan, triggerSource = 'Auto-Procurement') {
+  const profile = getProfile(true) || {};
+  if (!profile.auto_dispatch_po) {
+    return { triggered: false, reason: 'AUTO_DISPATCH_DISABLED', dispatched: [], skipped: [] };
+  }
+  if (!plan || !Array.isArray(plan.distributors) || plan.distributors.length === 0) {
+    return { triggered: false, reason: 'NO_LOW_STOCK_ITEMS', dispatched: [], skipped: [] };
+  }
+  try {
+    const res = await dispatchDraftToDistributors(draft.draft_id, { triggeredBy: triggerSource, autoMode: true });
+    return { triggered: true, ...res };
+  } catch (err) {
+    logActivity('DraftPO-Auto', 'warn', `Auto-dispatch failed for ${draft.draft_id}: ${err.message}`);
+    return { triggered: true, ok: false, dispatched: [], skipped: [], reason: err.message };
   }
 }
 
@@ -2572,7 +2192,8 @@ async function scanSamarthExportFolder({ force = false } = {}) {
   db.prepare('UPDATE business_profile SET last_watched_export_key = ?, updated_at = ? WHERE id = 1')
     .run(fileKey, nowIstIso());
   logActivity('SamarthFolderWatch', 'success', `Auto-generated Draft ${draft.draft_id} from ${latest.name} (${plan.low_stock_items_count} low-stock items, saved Rs.${plan.total_savings_inr})`);
-  return { scanned: true, processed: true, file: latest.name, draft, plan };
+  const autoDispatch = await maybeAutoDispatchDraft(draft, plan, `Auto-Watch: ${latest.name}`);
+  return { scanned: true, processed: true, file: latest.name, draft, plan, auto_dispatch: autoDispatch };
 }
 
 function stripJsonFences(text) {
@@ -2632,87 +2253,6 @@ async function callGroq({ systemPrompt, userText, imageBase64, imageMime, apiKey
       continue;
     }
     throw new Error(errMsg);
-  }
-}
-
-function getSamarthCatalogSummary() {
-  if (!fs.existsSync(LATEST_EXPORT_PATH)) return '';
-  const csvPath = LATEST_EXPORT_PATH;
-  const rawLines = fs.readFileSync(csvPath, 'utf8').split(/\r?\n/).filter((l) => l.trim());
-  if (rawLines.length < 2) return '';
-  const headers = parseCsvLine(rawLines[0]).map((h) => h.toLowerCase());
-  const nameIdx = headers.indexOf('medicine_name');
-  const packIdx = headers.indexOf('pack_size');
-  if (nameIdx < 0) return '';
-  return rawLines
-    .slice(1, 45)
-    .map((line) => {
-      const cols = parseCsvLine(line);
-      const n = String(cols[nameIdx] || '').trim();
-      const p = packIdx >= 0 ? String(cols[packIdx] || '').trim() : '';
-      return p ? `${n} (${p})` : n;
-    })
-    .filter(Boolean)
-    .join(', ');
-}
-
-async function prepareImageWithOcr(mediaId, rawBase64, rawMime) {
-  const fallback = { base64: rawBase64 || '', mime: rawMime || 'image/jpeg', ocrText: '' };
-  if (!mediaId && !rawBase64) return fallback;
-
-  let targetFile = '';
-  let isTemp = false;
-  try {
-    const safe = mediaId ? safeFileName(mediaId) : null;
-    if (safe && fs.existsSync(path.join(MEDIA_DIR, safe))) {
-      targetFile = path.join(MEDIA_DIR, safe);
-    } else if (rawBase64) {
-      const ext = String(rawMime || '').includes('png') ? 'png' : String(rawMime || '').includes('webp') ? 'webp' : 'jpg';
-      targetFile = path.join(MEDIA_DIR, `_tmp_prep_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`);
-      fs.writeFileSync(targetFile, Buffer.from(rawBase64, 'base64'));
-      isTemp = true;
-    }
-    if (!targetFile) return fallback;
-
-    const scriptPath = path.join(ROOT_DIR, 'scripts', 'prepare_rx_image.py');
-    const res = await execCmd('python3', [scriptPath, targetFile]);
-    if (res.ok && res.stdout) {
-      const parsed = JSON.parse(res.stdout);
-      if (parsed.base64) {
-        return {
-          base64: parsed.base64,
-          mime: parsed.mime || 'image/jpeg',
-          ocrText: String(parsed.ocr_text || ''),
-        };
-      }
-    }
-  } catch (err) {
-    logActivity('Vision-Prep', 'warn', `Image preprocess fallback: ${err.message}`);
-  } finally {
-    if (isTemp && targetFile && fs.existsSync(targetFile)) {
-      try { fs.unlinkSync(targetFile); } catch { /* ignore */ }
-    }
-  }
-  return fallback;
-}
-
-async function transcribeAudioWithGroq(buffer, mimeType, apiKey) {
-  if (!apiKey || !buffer?.length) return '';
-  try {
-    const ext = String(mimeType || '').includes('mp4') ? 'm4a' : String(mimeType || '').includes('mpeg') ? 'mp3' : 'ogg';
-    const form = new FormData();
-    form.append('file', new Blob([buffer], { type: mimeType || 'audio/ogg' }), `voice.${ext}`);
-    form.append('model', 'whisper-large-v3-turbo');
-    const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: form,
-    });
-    if (!resp.ok) return '';
-    const data = await resp.json();
-    return stripInvisibleChars(data.text || '');
-  } catch {
-    return '';
   }
 }
 
@@ -2901,7 +2441,7 @@ async function handleRequest(req, res) {
 
   try {
     // 1. Admin Panel UI & SPA Client Routes
-    const spaRoutes = new Set(['/', '/index.html', '/overview', '/orders', '/po-automation', '/whatsapp', '/distributors', '/settings', '/logs']);
+    const spaRoutes = new Set(['/', '/index.html', '/overview', '/po-automation', '/whatsapp', '/distributors', '/settings', '/logs']);
     if (req.method === 'GET' && spaRoutes.has(pathname)) {
       const htmlPath = path.join(ROOT_DIR, 'index.html');
       if (!fs.existsSync(htmlPath)) return sendJson(res, 404, { error: 'index.html not found' });
@@ -2954,23 +2494,35 @@ async function handleRequest(req, res) {
         });
       }
 
+      const draftAgg = db.prepare(`
+        SELECT
+          COALESCE(SUM(total_savings_inr), 0) AS total_savings_inr,
+          COALESCE(SUM(net_total_inr), 0) AS total_net_inr
+        FROM po_drafts
+      `).get();
+      const draftRowsForProfit = db.prepare('SELECT plan_json FROM po_drafts ORDER BY created_at DESC LIMIT 30').all();
+      let totalProfitInr = 0;
+      for (const r of draftRowsForProfit) {
+        try {
+          const p = JSON.parse(r.plan_json || '{}');
+          totalProfitInr = round2(totalProfitInr + Number(p.expected_profit_inr || 0));
+        } catch { /* ignore */ }
+      }
+
       const counts = {
-        total_orders: db.prepare('SELECT COUNT(*) AS c FROM customer_orders').get().c,
-        pending_orders: db.prepare("SELECT COUNT(*) AS c FROM customer_orders WHERE status = 'Pending'").get().c,
-        chronic_orders: db.prepare('SELECT COUNT(*) AS c FROM customer_orders WHERE is_chronic = 1').get().c,
-        due_refills_2d: db.prepare("SELECT COUNT(*) AS c FROM customer_orders WHERE is_chronic = 1 AND reminder_sent = 0 AND next_refill_date = ?").get(istDateOffset(2)).c,
         distributors: db.prepare('SELECT COUNT(*) AS c FROM distributor_master WHERE active = 1').get().c,
         offers: db.prepare('SELECT COUNT(*) AS c FROM distributor_offers').get().c,
         draft_pos: db.prepare("SELECT COUNT(*) AS c FROM po_drafts WHERE status IN ('Draft', 'Saved')").get().c,
         pending_approvals: db.prepare("SELECT COUNT(*) AS c FROM pending_approvals WHERE status = 'Pending'").get().c,
         sent_pos: db.prepare("SELECT COUNT(*) AS c FROM distributor_orders_log WHERE status = 'Sent'").get().c,
+        total_savings_inr: round2(draftAgg?.total_savings_inr || 0),
+        total_profit_inr: totalProfitInr,
       };
 
       return sendJson(res, 200, {
         ok: true,
         ist_now: nowIstIso(),
         ist_today: istDateOffset(0),
-        refill_target_date_2d: istDateOffset(2),
         has_inventory_export: fs.existsSync(LATEST_EXPORT_PATH),
         n8n: { online: n8nOnline, url: N8N_BASE_URL, workflows: n8nWorkflows },
         openwa: openwa.getPublicState(),
@@ -2999,12 +2551,12 @@ async function handleRequest(req, res) {
       db.prepare(`
         UPDATE business_profile SET
           store_name = ?, owner_name = ?, owner_whatsapp = ?, drug_license_no = ?, gstin = ?, address = ?,
-          samarth_version = ?, samarth_export_dir = ?, default_refill_cycle_days = ?, refill_reminder_lead_days = ?,
+          samarth_version = ?, samarth_export_dir = ?,
           ai_provider = ?, groq_api_key = ?, groq_model = ?, groq_vision_model = ?,
           gemini_api_key = ?, openai_api_key = ?, n8n_base_url = ?,
-          workflow1_enabled = ?, refill_enabled = ?, workflow2_enabled = ?,
+          workflow2_enabled = ?, auto_dispatch_po = ?, auto_unlock_schemes = ?,
           wa_watchdog_enabled = ?, wa_cooldown_ms = ?, wa_per_recipient_cooldown_sec = ?,
-          wa_hourly_limit = ?, wa_daily_limit = ?, wa_inbound_spam_limit = ?, auto_notify_status = ?,
+          wa_hourly_limit = ?, wa_daily_limit = ?, wa_inbound_spam_limit = ?,
           updated_at = ?
         WHERE id = 1
       `).run(
@@ -3016,8 +2568,6 @@ async function handleRequest(req, res) {
         String(body.address ?? current.address),
         String(body.samarth_version ?? current.samarth_version),
         String(body.samarth_export_dir ?? current.samarth_export_dir),
-        Math.max(1, Number(body.default_refill_cycle_days ?? current.default_refill_cycle_days)),
-        Math.max(1, Number(body.refill_reminder_lead_days ?? current.refill_reminder_lead_days)),
         nextProvider,
         nextGroq,
         String(body.groq_model || current.groq_model || 'openai/gpt-oss-120b'),
@@ -3025,16 +2575,15 @@ async function handleRequest(req, res) {
         nextGemini,
         nextOpenai,
         String(body.n8n_base_url ?? current.n8n_base_url),
-        body.workflow1_enabled === false ? 0 : 1,
-        body.refill_enabled === false ? 0 : 1,
         body.workflow2_enabled === false ? 0 : 1,
+        body.auto_dispatch_po === false ? 0 : 1,
+        body.auto_unlock_schemes === true ? 1 : 0,
         body.wa_watchdog_enabled === false ? 0 : 1,
         Math.max(500, Number(body.wa_cooldown_ms ?? current.wa_cooldown_ms ?? 4000)),
         Math.max(1, Number(body.wa_per_recipient_cooldown_sec ?? current.wa_per_recipient_cooldown_sec ?? 15)),
         Math.max(5, Number(body.wa_hourly_limit ?? current.wa_hourly_limit ?? 40)),
         Math.max(10, Number(body.wa_daily_limit ?? current.wa_daily_limit ?? 250)),
         Math.max(2, Number(body.wa_inbound_spam_limit ?? current.wa_inbound_spam_limit ?? 6)),
-        body.auto_notify_status === false ? 0 : 1,
         nowIstIso()
       );
       logActivity('Admin', 'info', 'Business profile & automation settings updated');
@@ -3083,14 +2632,7 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, result);
     }
 
-    // 5. AI Extraction & PO Prep Proxy (called by n8n workflows)
-    if (req.method === 'POST' && pathname === '/api/ai/extract-prescription') {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const body = await readJsonBody(req);
-      const result = await extractPrescriptionFromPayload(body);
-      return sendJson(res, 200, { ok: true, ...result });
-    }
-
+    // 5. Lowest-Cost Distributor PO Prep Proxy (called by n8n Workflow 2)
     if (req.method === 'POST' && pathname === '/api/ai/prepare-po') {
       if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
       const body = await readJsonBody(req);
@@ -3100,297 +2642,14 @@ async function handleRequest(req, res) {
         return sendJson(res, 400, { error: 'No inventory rows were supplied for purchase-order planning' });
       }
       const distributors = Array.isArray(body.distributors) ? body.distributors : db.prepare('SELECT * FROM distributor_master WHERE active = 1').all();
+      const inactiveDistributors = db.prepare('SELECT distributor_name FROM distributor_master WHERE active = 0').all();
       const offers = Array.isArray(body.offers) ? body.offers : db.prepare('SELECT * FROM distributor_offers').all();
-      const baselinePlan = buildOptimizedPoPlan(inventoryRows, distributors, offers);
-
-      const hasAiKey = Boolean(profile.groq_api_key || profile.gemini_api_key || profile.openai_api_key);
-      if (!hasAiKey || body.mode === 'deterministic') {
-        return sendJson(res, 200, { ok: true, model_used: 'deterministic-cd-td-scheme', plan: baselinePlan });
-      }
-
-      const userPrompt = `CURRENT_IST_TIME: ${nowIstIso()}
-SAMARTH_INVENTORY_ROWS (${inventoryRows.length} items):
-${JSON.stringify(inventoryRows)}
-
-DISTRIBUTOR_MASTER:
-${JSON.stringify(distributors)}
-
-DISTRIBUTOR_OFFERS (PTR, TD%, CD%, SCHEMES):
-${JSON.stringify(offers)}
-
-PRECOMPUTED_BEST_DEAL_BASELINE:
-${JSON.stringify(baselinePlan)}`;
-
-      const { parsed: plan, modelUsed } = await runStructuredAi({
-        profile,
-        systemPrompt: PO_PREP_SYSTEM_PROMPT,
-        userText: userPrompt,
-        logTag: 'AI-PO',
+      // Always compute exact lowest-effective-cost plan deterministically so math/splits never hallucinate.
+      const plan = buildOptimizedPoPlan(inventoryRows, distributors, offers, {
+        autoUnlockSchemes: Boolean(profile?.auto_unlock_schemes),
+        inactiveDistributors,
       });
-
-      return sendJson(res, 200, { ok: true, model_used: modelUsed, plan });
-    }
-
-    // 6. Customer Orders Endpoints (Customer_Orders)
-    if (req.method === 'GET' && pathname === '/api/orders') {
-      const rows = db.prepare('SELECT * FROM customer_orders ORDER BY order_timestamp DESC LIMIT 100').all();
-      return sendJson(res, 200, { ok: true, orders: rows });
-    }
-
-    if (req.method === 'GET' && pathname === '/api/orders/due-refills') {
-      const daysAhead = Number(parsedUrl.searchParams.get('daysAhead') || 2);
-      const targetDate = istDateOffset(daysAhead);
-      const rows = db.prepare(`
-        SELECT * FROM customer_orders
-        WHERE is_chronic = 1
-          AND reminder_sent = 0
-          AND status NOT IN ('Cancelled', 'Snoozed')
-          AND next_refill_date = ?
-        ORDER BY order_timestamp DESC
-      `).all(targetDate);
-      return sendJson(res, 200, { ok: true, target_date: targetDate, count: rows.length, orders: rows });
-    }
-
-    if (req.method === 'GET' && pathname === '/api/samarth/check-stock') {
-      const q = String(parsedUrl.searchParams.get('q') || '').trim();
-      const matches = lookupSamarthStock(q);
-      return sendJson(res, 200, { ok: true, query: q, matches });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/orders/check-context') {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const b = await readJsonBody(req);
-      const phone = normalizePhone(b.senderPhone || '');
-      const chatId = String(b.chatId || '').trim();
-      const mediaHash = String(b.mediaHash || '').trim();
-      const text = stripInvisibleChars(b.text || '');
-      const nowMs = Date.now();
-
-      const recentRows = db.prepare(`
-        SELECT * FROM customer_orders
-        WHERE (customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != '')
-        ORDER BY order_timestamp DESC LIMIT 10
-      `).all(phone, phone, chatId, chatId);
-
-      const parseOrderAgeMs = (r) => {
-        const ts = new Date(r.order_timestamp).getTime();
-        return Number.isFinite(ts) ? (nowMs - ts) : Infinity;
-      };
-
-      const duplicateOrder = mediaHash
-        ? recentRows.find((r) => r.media_hash === mediaHash && r.status !== 'Cancelled' && parseOrderAgeMs(r) <= 120 * 60 * 1000) || null
-        : null;
-
-      const recentPendingOrder = recentRows.find((r) => r.status === 'Pending' && parseOrderAgeMs(r) <= 60 * 60 * 1000) || null;
-      const hasRecentReminder = recentRows.some((r) => r.is_chronic === 1 && r.reminder_sent === 1);
-      const qtyUpdate = (!b.hasMedia || Boolean(duplicateOrder)) ? parseQuantityFollowup(text) : null;
-
-      const stockInquiryMatch = /\b(price|rate|mrp|cost|available|availability|in\s+stock|stock|check\s+qty|check\s+quantity|kitne|milega)\b/i.test(text);
-      let stockMatches = [];
-      if (stockInquiryMatch) {
-        stockMatches = lookupSamarthStock(text);
-        if (stockMatches.length === 0 && (duplicateOrder || recentPendingOrder)) {
-          const refSummary = (duplicateOrder || recentPendingOrder).medicines_summary || '';
-          stockMatches = lookupSamarthStock(refSummary);
-        }
-      }
-
-      return sendJson(res, 200, {
-        ok: true,
-        known_name: cleanCustomerName(b.senderName || '', phone, chatId),
-        duplicate_order: duplicateOrder,
-        recent_pending_order: recentPendingOrder,
-        has_recent_reminder: hasRecentReminder,
-        qty_update: qtyUpdate,
-        stock_matches: stockMatches,
-      });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/orders/update-quantity') {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const b = await readJsonBody(req);
-      const phone = normalizePhone(b.senderPhone || '');
-      const chatId = String(b.chatId || '').trim();
-      const newQty = Math.max(1, Math.min(200, Number(b.quantity || 1)));
-      const newUnit = String(b.unit || '').trim().toLowerCase();
-
-      let target = b.order_id
-        ? db.prepare('SELECT * FROM customer_orders WHERE order_id = ?').get(String(b.order_id))
-        : null;
-      if (!target) {
-        target = db.prepare(`
-          SELECT * FROM customer_orders
-          WHERE status = 'Pending' AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-          ORDER BY order_timestamp DESC LIMIT 1
-        `).get(phone, phone, chatId, chatId);
-      }
-      if (!target) return sendJson(res, 404, { ok: false, error: 'No pending order found to update' });
-
-      let meds = [];
-      try { meds = JSON.parse(target.medicines_json || '[]'); } catch { meds = []; }
-      if (!Array.isArray(meds) || meds.length === 0) {
-        meds = [{ name: target.medicines_summary || 'Requested item', dosage_strength: '', quantity: newQty, unit: newUnit || 'strip', frequency: 'As prescribed' }];
-      } else {
-        const lastIdx = meds.length - 1;
-        meds[lastIdx] = {
-          ...meds[lastIdx],
-          quantity: newQty,
-          unit: newUnit || meds[lastIdx].unit || 'strip',
-        };
-      }
-      const summary = meds.map((m) => `${m.name}${m.dosage_strength ? ' ' + m.dosage_strength : ''} (${m.quantity || 1} ${m.unit || 'unit'})`).join(', ');
-      db.prepare('UPDATE customer_orders SET medicines_json = ?, medicines_summary = ? WHERE order_id = ?')
-        .run(JSON.stringify(meds), summary, target.order_id);
-      logActivity('Customer_Orders', 'info', `Updated quantity on ${target.order_id} -> ${summary}`);
-      const updated = db.prepare('SELECT * FROM customer_orders WHERE order_id = ?').get(target.order_id);
-      return sendJson(res, 200, { ok: true, order: updated, medicines: meds });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/orders') {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const b = await readJsonBody(req);
-      const created = createOrderRecord(b);
-      return sendJson(res, 201, { ok: true, order: created });
-    }
-
-    if (req.method === 'GET' && pathname === '/api/orders/latest-by-phone') {
-      const phone = normalizePhone(parsedUrl.searchParams.get('phone') || '');
-      const chatId = String(parsedUrl.searchParams.get('chatId') || '').trim();
-      const order = db.prepare(`
-        SELECT * FROM customer_orders
-        WHERE (customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != '')
-        ORDER BY order_timestamp DESC LIMIT 1
-      `).get(phone, phone, chatId, chatId);
-      return sendJson(res, 200, { ok: Boolean(order), order: order || null });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/orders/reorder') {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const b = await readJsonBody(req);
-      const phone = normalizePhone(b.senderPhone);
-      const chatId = String(b.chatId || '').trim();
-      const prev = db.prepare(`
-        SELECT * FROM customer_orders
-        WHERE is_chronic = 1 AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-        ORDER BY order_timestamp DESC LIMIT 1
-      `).get(phone, phone, chatId, chatId);
-      if (!prev) {
-        return sendJson(res, 404, { ok: false, message: 'No previous chronic prescription found for customer' });
-      }
-      const cycle = Number(prev.refill_cycle_days || 30);
-      const newOrderId = `ORD-${istDateOffset(0).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      db.prepare(`
-        INSERT INTO customer_orders (
-          order_id, order_timestamp, customer_name, customer_phone, whatsapp_chat_id,
-          source_type, prescription_media_url, raw_message_text, medicines_json, medicines_summary,
-          is_chronic, refill_cycle_days, next_refill_date, reminder_sent, reminder_sent_at,
-          requires_pharmacist_review, status, ai_model_used
-        ) VALUES (?, ?, ?, ?, ?, 'reorder_button', ?, ?, ?, ?, 1, ?, ?, 0, '', 0, 'Pending', 'quick-reply-reorder')
-      `).run(
-        newOrderId,
-        nowIstIso(),
-        prev.customer_name,
-        prev.customer_phone,
-        chatId || prev.whatsapp_chat_id,
-        prev.prescription_media_url,
-        `Refill confirmed for ${prev.order_id}`,
-        prev.medicines_json,
-        prev.medicines_summary,
-        cycle,
-        istDateOffset(cycle)
-      );
-      logActivity('Refill', 'success', `Created monthly reorder ${newOrderId} from ${prev.order_id}`);
-      return sendJson(res, 201, { ok: true, order: db.prepare('SELECT * FROM customer_orders WHERE order_id = ?').get(newOrderId) });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/orders/snooze') {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const b = await readJsonBody(req);
-      const phone = normalizePhone(b.senderPhone);
-      const chatId = String(b.chatId || '').trim();
-      const snoozeDate = istDateOffset(7);
-      db.prepare(`
-        UPDATE customer_orders SET next_refill_date = ?, reminder_sent = 0
-        WHERE order_id = (
-          SELECT order_id FROM customer_orders
-          WHERE is_chronic = 1 AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-          ORDER BY order_timestamp DESC LIMIT 1
-        )
-      `).run(snoozeDate, phone, phone, chatId, chatId);
-      logActivity('Refill', 'info', `Snoozed refill reminder for ${phone || chatId} until ${snoozeDate}`);
-      return sendJson(res, 200, { ok: true, snoozed_until: snoozeDate });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/orders/cancel-by-customer') {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const b = await readJsonBody(req);
-      const phone = normalizePhone(b.senderPhone);
-      const chatId = String(b.chatId || '').trim();
-      const target = db.prepare(`
-        SELECT * FROM customer_orders
-        WHERE status IN ('Pending', 'Verified') AND ((customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != ''))
-        ORDER BY order_timestamp DESC LIMIT 1
-      `).get(phone, phone, chatId, chatId);
-      if (target) {
-        db.prepare("UPDATE customer_orders SET status = 'Cancelled' WHERE order_id = ?").run(target.order_id);
-        logActivity('Customer_Orders', 'warn', `Customer cancelled order ${target.order_id}`);
-        return sendJson(res, 200, { ok: true, cancelled_order_id: target.order_id, order: target });
-      }
-      db.prepare(`
-        UPDATE customer_orders SET reminder_sent = 1
-        WHERE (customer_phone = ? AND ? != '') OR (whatsapp_chat_id = ? AND ? != '')
-      `).run(phone, phone, chatId, chatId);
-      return sendJson(res, 200, { ok: true, cancelled_order_id: null, reminders_paused: true });
-    }
-
-    if (req.method === 'POST' && pathname.startsWith('/api/orders/') && pathname.endsWith('/reminder-sent')) {
-      if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
-      const orderId = decodeURIComponent(pathname.slice('/api/orders/'.length, -'/reminder-sent'.length));
-      db.prepare('UPDATE customer_orders SET reminder_sent = 1, reminder_sent_at = ? WHERE order_id = ?').run(nowIstIso(), orderId);
-      return sendJson(res, 200, { ok: true, order_id: orderId });
-    }
-
-    if (req.method === 'POST' && pathname.startsWith('/api/orders/') && pathname.endsWith('/reply')) {
-      const orderId = decodeURIComponent(pathname.slice('/api/orders/'.length, -'/reply'.length));
-      const b = await readJsonBody(req);
-      const order = db.prepare('SELECT * FROM customer_orders WHERE order_id = ?').get(orderId);
-      if (!order) return sendJson(res, 404, { error: 'Order not found' });
-      const msgText = String(b.message || '').trim();
-      if (!msgText) return sendJson(res, 400, { error: 'Message text is required' });
-      const target = order.whatsapp_chat_id || order.customer_phone;
-      const sendRes = await openwa.sendText(target, msgText);
-      logActivity('Customer_Orders', 'success', `Pharmacist replied to ${order.customer_name} (${orderId})`);
-      return sendJson(res, 200, { ok: true, delivery: sendRes });
-    }
-
-    if (req.method === 'PATCH' && pathname.startsWith('/api/orders/')) {
-      const orderId = decodeURIComponent(pathname.slice('/api/orders/'.length));
-      const b = await readJsonBody(req);
-      const allowed = new Set(['Pending', 'Verified', 'Dispatched', 'Completed', 'Cancelled']);
-      if (!allowed.has(b.status)) return sendJson(res, 400, { error: 'Invalid status' });
-      const existing = db.prepare('SELECT * FROM customer_orders WHERE order_id = ?').get(orderId);
-      if (!existing) return sendJson(res, 404, { error: 'Order not found' });
-      db.prepare('UPDATE customer_orders SET status = ? WHERE order_id = ?').run(b.status, orderId);
-      logActivity('Customer_Orders', 'info', `Order ${orderId} updated to ${b.status}`);
-
-      const profile = getProfile(true);
-      const shouldNotify = (b.notify !== false) && profile?.auto_notify_status && existing.status !== b.status && b.status !== 'Pending';
-      if (shouldNotify && openwa.isLive()) {
-        const displayName = cleanCustomerName(existing.customer_name, existing.customer_phone, existing.whatsapp_chat_id);
-        const greeting = displayName ? `Hello ${displayName}` : 'Hello';
-        const statusNotes = {
-          Verified: `*Prescription Verified - Order ${orderId}*\n${greeting}, our pharmacist at *${profile.store_name}* has verified your medicines (${existing.medicines_summary}). Your order is now being packed.`,
-          Dispatched: `*Order Ready / Dispatched - Order ${orderId}*\n${greeting}, your medicines (${existing.medicines_summary}) from *${profile.store_name}* are ready for pickup / out for delivery.`,
-          Completed: `*Order Completed - Order ${orderId}*\nThank you for ordering with *${profile.store_name}*${displayName ? `, ${displayName}` : ''}. Reply *STATUS* anytime or message us when you need refills.`,
-          Cancelled: `*Order Cancelled - Order ${orderId}*\n${greeting}, your order at *${profile.store_name}* has been cancelled. Message us anytime to place a new order.`,
-        };
-        const notice = statusNotes[b.status];
-        const target = existing.whatsapp_chat_id || existing.customer_phone;
-        if (notice && target) {
-          openwa.sendText(target, notice).catch((err) => logActivity('OpenWA', 'warn', `Status notify failed: ${err.message}`));
-        }
-      }
-      return sendJson(res, 200, { ok: true, order: db.prepare('SELECT * FROM customer_orders WHERE order_id = ?').get(orderId) });
+      return sendJson(res, 200, { ok: true, model_used: 'lowest-cost-cd-td-scheme', plan });
     }
 
     // 7. Distributor Master Endpoints
@@ -3583,61 +2842,12 @@ ${JSON.stringify(baselinePlan)}`;
     if (req.method === 'POST' && pathname.startsWith('/api/po-drafts/') && pathname.endsWith('/dispatch-whatsapp')) {
       const draftId = decodeURIComponent(pathname.slice('/api/po-drafts/'.length, -'/dispatch-whatsapp'.length));
       const b = await readJsonBody(req);
-      const row = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId);
-      if (!row) return sendJson(res, 404, { error: 'Draft PO not found' });
-      const plan = JSON.parse(row.plan_json || '{}');
-      const onlyDist = String(b.distributor_name || '').trim().toLowerCase();
-      const dists = (plan.distributors || []).filter((d) => !onlyDist || d.distributor_name.toLowerCase() === onlyDist);
-      if (dists.length === 0) return sendJson(res, 400, { error: 'No matching distributor group in draft' });
-
-      const dispatched = [];
-      for (const dist of dists) {
-        if (!dist.whatsapp_number) {
-          throw new GatewayError(`Distributor ${dist.distributor_name} has no WhatsApp number in Distributor Master`, 400, 'NO_WHATSAPP');
-        }
-        const poId = `PO-${istDateOffset(0).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-        const csvFilename = `${poId}.csv`;
-        const csvContent = buildPharmarackCsv(plan, dist.distributor_name);
-        fs.writeFileSync(path.join(PO_EXPORT_DIR, csvFilename), csvContent, 'utf8');
-        const poCsvUrl = `http://localhost:${PORT}/api/po-sheets/${csvFilename}`;
-        const lines = [
-          `*PURCHASE ORDER (${poId})*`,
-          `From: ${getProfile(false)?.store_name || 'Samarth Pharmacy'}`,
-          `Distributor: ${dist.distributor_name}`,
-          '',
-          ...(dist.items || []).map((it) => `- ${it.medicine_name} (${it.pack_size || '-'}) x *${it.order_qty}* | PTR Rs.${it.ptr_rate} | TD ${it.td_pct}% CD ${it.cd_pct}% | Scheme: ${it.scheme}`),
-          '',
-          `Est. Net Total: *Rs.${dist.estimated_total_inr}*`,
-        ];
-        await openwa.sendText(dist.whatsapp_number, lines.join('\n'), { source: 'DraftPO-Dispatch' });
-        db.prepare(`
-          INSERT INTO distributor_orders_log (
-            po_id, batch_run_id, created_at, approved_at, dispatched_at,
-            distributor_id, distributor_name, distributor_whatsapp, distributor_email,
-            items_json, total_items, total_units, estimated_total_inr,
-            dispatch_channel, po_csv_url, status, approved_by
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OpenWA', ?, 'Sent', 'Admin Panel')
-        `).run(
-          poId,
-          draftId,
-          nowIstIso(),
-          nowIstIso(),
-          nowIstIso(),
-          dist.distributor_id || 'UNMAPPED',
-          dist.distributor_name,
-          normalizePhone(dist.whatsapp_number),
-          dist.email || '',
-          JSON.stringify(dist.items || []),
-          (dist.items || []).length,
-          Number(dist.total_units || 0),
-          Number(dist.estimated_total_inr || 0),
-          poCsvUrl
-        );
-        dispatched.push({ po_id: poId, distributor_name: dist.distributor_name });
-      }
-      db.prepare("UPDATE po_drafts SET status = 'Dispatched', updated_at = ? WHERE draft_id = ?").run(nowIstIso(), draftId);
-      logActivity('DraftPO-Dispatch', 'success', `Dispatched ${dispatched.length} PO(s) from ${draftId} via WhatsApp`);
-      return sendJson(res, 200, { ok: true, dispatched });
+      const result = await dispatchDraftToDistributors(draftId, {
+        distributorName: b.distributor_name || '',
+        triggeredBy: b.distributor_name ? 'Admin Panel' : 'Admin Auto-Order',
+        autoMode: false,
+      });
+      return sendJson(res, 200, result);
     }
 
     if (req.method === 'PATCH' && pathname.startsWith('/api/po-drafts/')) {
@@ -3799,19 +3009,6 @@ ${JSON.stringify(baselinePlan)}`;
       return fs.createReadStream(fileToSend).pipe(res);
     }
 
-    if (req.method === 'POST' && pathname === '/api/workflows/refill-run') {
-      let n8nResp = null;
-      let mode = 'native';
-      try {
-        n8nResp = await forwardToN8n('/webhook/refill-run', { triggered_at: nowIstIso(), source: 'admin-panel' });
-        mode = 'n8n';
-      } catch {
-        n8nResp = await processDueRefillsNative();
-      }
-      logActivity('Workflow1-Refill', 'info', `Refill Check executed (${mode})`);
-      return sendJson(res, 200, { ok: true, mode, result: n8nResp });
-    }
-
     if (req.method === 'POST' && pathname === '/api/workflows/po-upload') {
       const b = await readJsonBody(req);
       const filename = safeFileName(b.filename || '') || 'samarth_export.csv';
@@ -3822,8 +3019,10 @@ ${JSON.stringify(baselinePlan)}`;
       });
 
       const { draft, plan } = validateAndGenerateDraftFromParsed(parsedUpload, `Upload: ${filename}`);
+      const autoDispatch = await maybeAutoDispatchDraft(draft, plan, `Auto-Upload: ${filename}`);
+      const latestDraft = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draft.draft_id) || draft;
 
-      // Forward to n8n optionally without failing local Draft PO creation when Docker/n8n is offline
+      // Forward to n8n optionally without failing local PO processing when Docker/n8n is offline
       let n8nForwarded = false;
       let n8nResponse = null;
       try {
@@ -3842,8 +3041,8 @@ ${JSON.stringify(baselinePlan)}`;
         n8nResponse = err.message;
       }
 
-      logActivity('Workflow2', 'success', `Processed ${filename} -> Draft ${draft.draft_id} (${plan.low_stock_items_count} low-stock items, saved Rs.${plan.total_savings_inr}; n8n=${n8nForwarded ? 'forwarded' : 'offline'})`);
-      return sendJson(res, 200, { ok: true, filename, draft, plan, n8n_forwarded: n8nForwarded, n8n: n8nResponse });
+      logActivity('Workflow2', 'success', `Processed ${filename} -> ${latestDraft.draft_id} (${plan.low_stock_items_count} low-stock items, saved Rs.${plan.total_savings_inr}, auto_dispatched=${Boolean(autoDispatch.ok)}; n8n=${n8nForwarded ? 'forwarded' : 'offline'})`);
+      return sendJson(res, 200, { ok: true, filename, draft: latestDraft, plan, auto_dispatch: autoDispatch, n8n_forwarded: n8nForwarded, n8n: n8nResponse });
     }
 
     // 9. Owner Approval Gate & Distributor PO Log
@@ -3995,9 +3194,6 @@ server.listen(PORT, HOST, () => {
     console.warn('No Samarth inventory export uploaded yet. Upload one from PO Automation before running Workflow 2.');
   }
   const startupProfile = getProfile(true);
-  if (!startupProfile.groq_api_key && !startupProfile.gemini_api_key && !startupProfile.openai_api_key) {
-    console.warn('No AI provider key configured. Prescription extraction and PO planning stay disabled until a key is added in Settings.');
-  }
   if (startupProfile.needs_setup) {
     console.warn('Business profile is incomplete. Open the Admin Panel > Settings and enter the pharmacy details.');
   }
@@ -4009,7 +3205,6 @@ server.listen(PORT, HOST, () => {
   }, 30000);
   folderWatchTimer.unref();
 
-  let lastRefillScheduleDate = '';
   let lastEveningScanDate = '';
   const dailyScheduleTimer = setInterval(() => {
     try {
@@ -4017,10 +3212,6 @@ server.listen(PORT, HOST, () => {
       const today = istNow.toISOString().slice(0, 10);
       const hour = istNow.getUTCHours();
       const profile = getProfile(true) || {};
-      if (hour === 10 && profile.refill_enabled && lastRefillScheduleDate !== today) {
-        lastRefillScheduleDate = today;
-        processDueRefillsNative().catch((err) => logActivity('Workflow1-Refill', 'warn', err.message));
-      }
       if (hour === 20 && profile.workflow2_enabled && lastEveningScanDate !== today) {
         lastEveningScanDate = today;
         scanSamarthExportFolder({ force: false }).catch((err) => logActivity('SamarthFolderWatch', 'warn', err.message));

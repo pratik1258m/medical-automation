@@ -207,7 +207,7 @@
       "typeVersion": 2,
       "position": [2200, 280],
       "parameters": {
-        "jsCode": "const aiResp = $input.first().json;\nconst plan = aiResp.plan || {};\nconst profile = $('Fetch Business Config').first().json.profile || {};\nconst distributors = Array.isArray(plan.distributors) ? plan.distributors : [];\n\nconst ts = Date.now().toString(36).toUpperCase();\nconst rnd = Array.from({ length: 4 }, () => Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0')).join('');\nconst rawUid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') ? crypto.randomUUID().replace(/-/g, '') : (rnd + ts);\nconst batchRunId = `BATCH-${Date.now()}`;\nconst approvalId = `APR-${ts.slice(-4)}-${rawUid.slice(0, 4).toUpperCase()}`;\nconst approvalToken = (rawUid + rnd).slice(0, 24);\nconst resumeUrl = $execution.resumeUrl;\nconst sep = resumeUrl.includes('?') ? '&' : '?';\nconst approveUrl = `${resumeUrl}${sep}action=approve&token=${approvalToken}&by=OwnerWhatsApp`;\nconst cancelUrl = `${resumeUrl}${sep}action=cancel&token=${approvalToken}&by=OwnerWhatsApp`;\n\nconst lines = [\n  `*SAMARTH DAILY PO APPROVAL (${approvalId})*`,\n  `Store: ${profile.store_name || 'Samarth Pharmacy'}`,\n  `Scanned: ${plan.total_items_scanned || 0} | Low-stock: ${plan.low_stock_items_count || 0} | Skipped healthy: ${plan.skipped_above_threshold_count || 0}`,\n  ``\n];\n\nfor (const d of distributors) {\n  lines.push(`*${d.distributor_name}* (${d.total_units} units | Est. Rs.${d.estimated_total_inr})`);\n  for (const it of (d.items || [])) {\n    lines.push(`  - ${it.medicine_name}: Stock ${it.current_stock}/${it.min_reorder_level} -> Order *${it.order_qty}*`);\n  }\n}\n\nlines.push('');\nlines.push(`Approve & Send: ${approveUrl}`);\nlines.push(`Cancel/Edit: ${cancelUrl}`);\n\nreturn [{\n  json: {\n    approval_id: approvalId,\n    batch_run_id: batchRunId,\n    approval_token: approvalToken,\n    resume_url: resumeUrl,\n    approve_url: approveUrl,\n    cancel_url: cancelUrl,\n    distributors_count: distributors.length,\n    owner_whatsapp: profile.owner_whatsapp || $env.OWNER_WHATSAPP || '919800000001',\n    store_name: profile.store_name || 'Samarth Medical & General Store',\n    summary_text: lines.join('\\n'),\n    grouped_json: JSON.stringify(plan),\n    plan,\n    model_used: aiResp.model_used || 'gemini-2.5-flash'\n  }\n}];"
+        "jsCode": "const aiResp = $input.first().json;\nconst plan = aiResp.plan || {};\nconst profile = $('Fetch Business Config').first().json.profile || {};\nconst distributors = Array.isArray(plan.distributors) ? plan.distributors.filter((d) => d.distributor_name !== 'Unassigned Distributor') : [];\n\nconst ts = Date.now().toString(36).toUpperCase();\nconst rnd = Array.from({ length: 4 }, () => Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0')).join('');\nconst rawUid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') ? crypto.randomUUID().replace(/-/g, '') : (rnd + ts);\nconst batchRunId = `BATCH-${Date.now()}`;\nconst approvalId = `APR-${ts.slice(-4)}-${rawUid.slice(0, 4).toUpperCase()}`;\nconst approvalToken = (rawUid + rnd).slice(0, 24);\nconst resumeUrl = $execution.resumeUrl;\nconst sep = resumeUrl.includes('?') ? '&' : '?';\nconst approveUrl = `${resumeUrl}${sep}action=approve&token=${approvalToken}&by=OwnerWhatsApp`;\nconst cancelUrl = `${resumeUrl}${sep}action=cancel&token=${approvalToken}&by=OwnerWhatsApp`;\n\nconst lines = [\n  `*SAMARTH DAILY PO APPROVAL (${approvalId})*`,\n  `Store: ${profile.store_name || 'Samarth Pharmacy'}`,\n  `Scanned: ${plan.total_items_scanned || 0} | Low-stock: ${plan.low_stock_items_count || 0} | Savings: Rs.${plan.total_savings_inr || 0}`,\n  ``\n];\n\nfor (const d of distributors) {\n  lines.push(`*${d.distributor_name}* (${d.total_units} units | Est. Rs.${d.estimated_total_inr})`);\n  for (const it of (d.items || [])) {\n    lines.push(`  - ${it.medicine_name}: Stock ${it.current_stock}/${it.min_reorder_level} -> Order *${it.order_qty}*`);\n  }\n}\n\nlines.push('');\nlines.push(`Approve & Send: ${approveUrl}`);\nlines.push(`Cancel/Edit: ${cancelUrl}`);\n\nreturn [{\n  json: {\n    approval_id: approvalId,\n    batch_run_id: batchRunId,\n    approval_token: approvalToken,\n    resume_url: resumeUrl,\n    approve_url: approveUrl,\n    cancel_url: cancelUrl,\n    auto_dispatch_po: profile.auto_dispatch_po !== false,\n    distributors_count: distributors.length,\n    owner_whatsapp: profile.owner_whatsapp || $env.OWNER_WHATSAPP || '',\n    store_name: profile.store_name || 'Samarth Pharmacy',\n    summary_text: lines.join('\\n'),\n    grouped_json: JSON.stringify(plan),\n    plan,\n    model_used: aiResp.model_used || 'lowest-cost-cd-td-scheme'\n  }\n}];"
       }
     },
     {
@@ -230,6 +230,35 @@
               "operator": {
                 "type": "number",
                 "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-auto-dispatch-check",
+      "name": "Auto-Dispatch Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [2620, 200],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.auto_dispatch_po }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
               }
             }
           ],
@@ -406,7 +435,7 @@
       "typeVersion": 2,
       "position": [4140, 120],
       "parameters": {
-        "jsCode": "const ctx = $('Verify Token & Parse Decision').first().json;\nconst dists = ctx.plan?.distributors || [];\nconst nowIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().replace('Z', '+05:30');\nconst dateTag = nowIst.slice(0, 10).replace(/-/g, '');\n\nreturn dists.map((d, idx) => {\n  const poId = `PO-${dateTag}-${String(idx + 1).padStart(2, '0')}-${ctx.approval_id.replace(/^APR-/, '')}`;\n  const csvHeader = 'po_id,item_code,medicine_name,pack_size,current_stock,min_reorder_level,order_qty,ptr_rate,estimated_line_cost';\n  const csvRows = (d.items || []).map((it) => [\n    poId,\n    `\"${String(it.item_code || '').replace(/\"/g, '\"\"')}\"`,\n    `\"${String(it.medicine_name || '').replace(/\"/g, '\"\"')}\"`,\n    `\"${String(it.pack_size || '').replace(/\"/g, '\"\"')}\"`,\n    it.current_stock,\n    it.min_reorder_level,\n    it.order_qty,\n    it.ptr_rate,\n    it.estimated_line_cost\n  ].join(','));\n\n  const waMessage = [\n    `*PURCHASE ORDER: ${poId}*`,\n    `From: *${ctx.store_name}*`,\n    `To: ${d.distributor_name}`,\n    `Date: ${nowIst.slice(0, 10)}`,\n    ``,\n    ...(d.items || []).map((it, i) => `${i + 1}. ${it.medicine_name} (${it.pack_size}) — Qty: *${it.order_qty}*`),\n    ``,\n    `Total Units: *${d.total_units}* | Est. Value: *Rs.${d.estimated_total_inr}*`,\n    `Please confirm dispatch ETA.`\n  ].join('\\n');\n\n  return {\n    json: {\n      po_id: poId,\n      batch_run_id: ctx.batch_run_id,\n      created_at: nowIst,\n      approved_at: nowIst,\n      dispatched_at: nowIst,\n      distributor_id: d.distributor_id,\n      distributor_name: d.distributor_name,\n      distributor_whatsapp: d.whatsapp_number,\n      distributor_email: d.email,\n      items_json: JSON.stringify(d.items || []),\n      total_items: (d.items || []).length,\n      total_units: d.total_units,\n      estimated_total_inr: d.estimated_total_inr,\n      dispatch_channel: 'OpenWA',\n      status: 'Sent',\n      approved_by: ctx.decided_by,\n      csv_content: [csvHeader, ...csvRows].join('\\n'),\n      waMessage,\n      owner_whatsapp: ctx.owner_whatsapp,\n      approval_id: ctx.approval_id\n    }\n  };\n});"
+        "jsCode": "const ctx = $('Build Approval Links & Owner Summary').first().json;\nconst decidedBy = ctx.auto_dispatch_po ? 'Auto-Lowest-Cost' : 'Owner (1-Click)';\nconst dists = (ctx.plan?.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.whatsapp_number);\nconst nowIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().replace('Z', '+05:30');\nconst dateTag = nowIst.slice(0, 10).replace(/-/g, '');\n\nreturn dists.map((d, idx) => {\n  const poId = `PO-${dateTag}-${String(idx + 1).padStart(2, '0')}-${ctx.approval_id.replace(/^APR-/, '')}`;\n  const csvHeader = 'po_id,item_code,medicine_name,pack_size,current_stock,min_reorder_level,order_qty,free_units,ptr_rate,td_pct,cd_pct,scheme,effective_unit_cost,estimated_line_cost';\n  const csvRows = (d.items || []).map((it) => [\n    poId,\n    `\"${String(it.item_code || '').replace(/\"/g, '\"\"')}\"`,\n    `\"${String(it.medicine_name || '').replace(/\"/g, '\"\"')}\"`,\n    `\"${String(it.pack_size || '').replace(/\"/g, '\"\"')}\"`,\n    it.current_stock,\n    it.min_reorder_level,\n    it.order_qty,\n    it.free_units || 0,\n    it.ptr_rate,\n    it.td_pct || 0,\n    it.cd_pct || 0,\n    `\"${String(it.scheme || 'None').replace(/\"/g, '\"\"')}\"`,\n    it.effective_unit_cost || it.ptr_rate,\n    it.estimated_line_cost\n  ].join(','));\n\n  const waMessage = [\n    `*PURCHASE ORDER: ${poId}*`,\n    `From: *${ctx.store_name}*`,\n    `To: ${d.distributor_name}`,\n    `Date: ${nowIst.slice(0, 10)}`,\n    ``,\n    ...(d.items || []).map((it, i) => `${i + 1}. ${it.medicine_name} (${it.pack_size || '-'}) — Qty: *${it.order_qty}*${it.free_units ? ` (+${it.free_units} free)` : ''} | PTR Rs.${it.ptr_rate} | TD ${it.td_pct || 0}% CD ${it.cd_pct || 0}% | Sch: ${it.scheme || 'None'}`),\n    ``,\n    `Total Units: *${d.total_units}* | Est. Net Total: *Rs.${d.estimated_total_inr}*`,\n    `Please confirm dispatch ETA.`\n  ].join('\\n');\n\n  return {\n    json: {\n      po_id: poId,\n      batch_run_id: ctx.batch_run_id,\n      created_at: nowIst,\n      approved_at: nowIst,\n      dispatched_at: nowIst,\n      distributor_id: d.distributor_id,\n      distributor_name: d.distributor_name,\n      distributor_whatsapp: d.whatsapp_number,\n      distributor_email: d.email,\n      items_json: JSON.stringify(d.items || []),\n      total_items: (d.items || []).length,\n      total_units: d.total_units,\n      estimated_total_inr: d.estimated_total_inr,\n      dispatch_channel: 'OpenWA',\n      status: 'Sent',\n      approved_by: decidedBy,\n      csv_content: [csvHeader, ...csvRows].join('\\n'),\n      waMessage,\n      owner_whatsapp: ctx.owner_whatsapp,\n      approval_id: ctx.approval_id\n    }\n  };\n});"
       }
     },
     {
@@ -621,8 +650,14 @@
     },
     "Any Low-Stock POs Needed?": {
       "main": [
-        [{ "node": "Send Owner 1-Click Approval WhatsApp (OpenWA)", "type": "main", "index": 0 }],
+        [{ "node": "Auto-Dispatch Enabled?", "type": "main", "index": 0 }],
         []
+      ]
+    },
+    "Auto-Dispatch Enabled?": {
+      "main": [
+        [{ "node": "Expand Distributor Batches", "type": "main", "index": 0 }],
+        [{ "node": "Send Owner 1-Click Approval WhatsApp (OpenWA)", "type": "main", "index": 0 }]
       ]
     },
     "Send Owner 1-Click Approval WhatsApp (OpenWA)": {

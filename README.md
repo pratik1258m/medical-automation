@@ -1,12 +1,11 @@
-# Samarth Pharmacy WhatsApp Automation Gateway
+# Samarth Pharmacy Distributor Procurement Automation
 
-Production gateway + admin control panel that connects **Samarth Pharmacy Software** inventory exports and
-customer WhatsApp prescriptions to **n8n** workflows, **OpenWA** (`@open-wa/wa-automate`) and a cloud LLM.
+Production gateway + admin control panel that connects **Samarth Pharmacy Software** low-stock exports with **lowest-cost distributor selection**, **scheme/discount profit optimization**, **OpenWA** (`@open-wa/wa-automate`), and **n8n** workflows.
 
-- `server.js` — HTTP gateway, SQLite store (`node:sqlite`), OpenWA session manager, AI proxy, admin API.
+- `server.js` — HTTP gateway, SQLite store (`node:sqlite`), lowest-cost PO & profit engine, OpenWA session manager, admin API.
 - `index.html` — admin control panel (single page, served by the gateway).
-- `workflows/` — n8n workflow JSON (import into n8n).
-- `scripts/`, `bin/` — prescription image OCR preprocessing helpers.
+- `workflows/` — n8n workflow JSON (`workflow2_distributor_po.json`).
+- `pharmarack-extension/` — Chrome extension to sync live Pharmarack Web distributor quotes/schemes.
 
 See `ARCHITECTURE.md` for the full data flow.
 
@@ -14,9 +13,8 @@ See `ARCHITECTURE.md` for the full data flow.
 
 - Node.js **22.5+** (uses the built-in `node:sqlite` module; tested on Node 26).
 - Google Chrome (used by OpenWA for WhatsApp Web).
-- Docker + Colima/Docker Desktop for n8n (optional but expected).
-- A WhatsApp number dedicated to the pharmacy.
-- A Groq API key (or Gemini/OpenAI) — required for prescription reading and PO planning.
+- Docker + Colima/Docker Desktop for n8n (optional; native folder watch + auto-dispatch work standalone).
+- A WhatsApp number dedicated to the pharmacy for sending POs and receiving distributor rate sheets.
 
 ## 1. Configure
 
@@ -25,12 +23,11 @@ cp .env.example .env
 openssl rand -hex 32        # paste the output into GATEWAY_API_SECRET
 ```
 
-Then set `GROQ_API_KEY` and, if you want to skip the in-app setup step, the pharmacy details
-(`STORE_NAME`, `OWNER_WHATSAPP`, `DRUG_LICENSE_NO`, ...).
+Then set pharmacy details (`STORE_NAME`, `OWNER_WHATSAPP`, `DRUG_LICENSE_NO`, ...) if you want to skip the in-app setup step.
 
 The gateway **refuses to start** if `GATEWAY_API_SECRET` is missing, shorter than 24 characters,
 or a known default. The same value must reach n8n — `docker-compose.yml` passes it as
-`GATEWAY_API_SECRET`, and the workflows send it in the `x-samarth-secret` header.
+`GATEWAY_API_SECRET`, and the workflow sends it in the `x-samarth-secret` header.
 
 ## 2. Start
 
@@ -38,36 +35,28 @@ or a known default. The same value must reach n8n — `docker-compose.yml` passe
 npm install
 npm start            # gateway + admin panel on http://localhost:3001
 npm test             # self-contained smoke test (uses a throwaway data directory)
-docker compose up -d # n8n on http://localhost:5679
+docker compose up -d # optional n8n on http://localhost:5679
 ```
 
 ## 3. First run checklist
 
 1. Open <http://localhost:3001>. The amber banner stays until the pharmacy profile is saved.
-2. **Settings** → store name, owner WhatsApp, drug licence, GSTIN, address, Samarth export path → **Save**.
-3. **Settings → AI** → paste the Groq key. Without a key, prescription reading and PO planning return
-   `AI_NOT_CONFIGURED` instead of guessing.
-4. **WhatsApp** → *Start session* → scan the QR with the pharmacy phone. Wait for `CONNECTED`.
-5. **Distributors** → add the real distributor master (name, WhatsApp, GSTIN, payment terms).
-6. Import `workflows/workflow1_whatsapp_orders_refills.json` and
-   `workflows/workflow2_distributor_po.json` into n8n, then publish them.
-7. **Samarth PO** → upload a real Samarth low-stock CSV export (columns must include
-   `medicine_name`, `current_stock`, `min_reorder_level`). The file becomes the live catalog used for
-   stock/price answers and PO planning.
+2. **Settings** → store name, owner WhatsApp, drug licence, GSTIN, address, Samarth export path, and auto-dispatch preferences → **Save**.
+3. **WhatsApp** → *Start session* → scan the QR with the pharmacy phone. Wait for `CONNECTED`.
+4. **Distributors & Rates** → add the real distributor master (name, WhatsApp, GSTIN, payment terms) and competing PTR/TD%/CD%/scheme quotes (or import CSV/XLSX, or let distributors send rate sheets on WhatsApp).
+5. **Auto-PO & Comparison** → upload a Samarth low-stock CSV/XLSX export (columns must include `medicine_name`, `current_stock`, `min_reorder_level`) or point **Samarth Export Path** to your auto-export folder.
+   - The engine picks the **lowest effective landed cost** in-stock distributor per medicine, calculates **savings & expected retail profit**, and **auto-dispatches WhatsApp POs** (when `Auto-Dispatch POs` is enabled and WhatsApp is connected).
 
-A brand-new install starts **completely empty**: no demo customers, distributors, orders or inventory.
+A brand-new install starts **completely empty**: no demo distributors, quotes, or POs.
 
 ## Production behaviour
 
-- Messages are only ever sent through a live, connected WhatsApp session. If the session is down the API
-  returns HTTP 503 `WA_NOT_CONNECTED` — messages are never faked.
-- Anti-ban guardrails: global + per-recipient cooldowns with jitter, hourly/daily caps, duplicate
-  suppression, inbound spam limiting, watchdog auto-reconnect with backoff, circuit breaker.
-- Every mutation is validated: orders need a phone and at least one medicine, duplicate order ids return
-  `409`, unknown statuses return `400`, CSVs are checked for required columns.
-- API access requires either a loopback request from the admin panel origin or the
-  `x-samarth-secret` header. Sandboxed (`Origin: null`) and cross-site pages are refused.
-- All times are IST. Chronic orders get their `next_refill_date` computed server-side when missing.
+- Messages are only ever sent through a live, connected WhatsApp session. If the session is down, manual sends return HTTP 503 `WA_NOT_CONNECTED` and auto-dispatch pauses cleanly without faking sends.
+- Anti-ban guardrails: global + per-recipient cooldowns with jitter, hourly/daily caps, duplicate suppression, inbound spam limiting, watchdog auto-reconnect with backoff, circuit breaker.
+- Only registered active distributors' inbound WhatsApp messages (rate sheets & PO replies) are processed; customer online medicine booking is disabled.
+- Every mutation is validated: CSVs/XLSXs are checked for required columns, inactive distributors are excluded, and `available_qty` caps automatically split orders across the next-cheapest in-stock distributor.
+- API access requires either a loopback request from the admin panel origin or the `x-samarth-secret` header. Sandboxed (`Origin: null`) and cross-site pages are refused.
+- All times are IST.
 
 ## Backups
 

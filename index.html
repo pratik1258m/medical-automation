@@ -209,7 +209,7 @@
             <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-600 shrink-0"></i>
             <div>
               <div class="text-sm font-bold text-amber-900">Finish setting up this pharmacy</div>
-              <div class="text-xs text-amber-800">Add the store name, owner WhatsApp number and drug licence number so customer replies, refill reminders and distributor alerts carry real details.</div>
+              <div class="text-xs text-amber-800">Add the store name, owner WhatsApp number and drug licence number so automated distributor purchase orders and owner alerts carry real details.</div>
             </div>
           </div>
           <button
@@ -280,9 +280,9 @@
             <div class="flex items-start justify-between gap-3">
               <div>
                 <h2 class="text-sm font-bold text-slate-900">Go-live checklist</h2>
-                <p class="text-xs text-slate-500" x-text="goLiveDoneCount() + ' of 5 steps complete - finish these so real customers are handled correctly'" ></p>
+                <p class="text-xs text-slate-500" x-text="goLiveDoneCount() + ' of 4 steps complete - finish these so lowest-cost distributor POs dispatch automatically'" ></p>
               </div>
-              <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-tealbrand-50 text-tealbrand-700 shrink-0" x-text="goLiveDoneCount() + '/5'"></span>
+              <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-tealbrand-50 text-tealbrand-700 shrink-0" x-text="goLiveDoneCount() + '/4'"></span>
             </div>
             <ol class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-2.5">
               <template x-for="step in goLiveSteps()" :key="step.key">
@@ -311,42 +311,42 @@
             </ol>
           </div>
 
-          <!-- 4 Clean KPIs -->
+          <!-- 4 Clean Procurement & Profit KPIs -->
           <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <button type="button" @click="navigate('orders')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
+            <button type="button" @click="navigate('distributors')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
               <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Pending Rx Orders</span>
-                <span class="p-2 rounded-xl bg-amber-50 text-amber-600"><i data-lucide="pill" class="w-4 h-4"></i></span>
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Active Distributors</span>
+                <span class="p-2 rounded-xl bg-tealbrand-50 text-tealbrand-600"><i data-lucide="truck" class="w-4 h-4"></i></span>
               </div>
-              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.pending_orders ?? 0"></div>
-              <div class="mt-1 text-xs text-slate-500" x-text="(health.counts?.total_orders ?? 0) + ' total logged'"></div>
-            </button>
-
-            <button type="button" @click="navigate('orders')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Refills Due (2d)</span>
-                <span class="p-2 rounded-xl bg-sky-50 text-sky-600"><i data-lucide="calendar-clock" class="w-4 h-4"></i></span>
-              </div>
-              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.due_refills_2d ?? 0"></div>
-              <div class="mt-1 text-xs text-slate-500 font-mono" x-text="'Target: ' + (health.refill_target_date_2d || '-')"></div>
+              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.distributors ?? 0"></div>
+              <div class="mt-1 text-xs text-slate-500" x-text="(health.counts?.offers ?? 0) + ' rate & scheme quotes'"></div>
             </button>
 
             <button type="button" @click="navigate('po-automation')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
               <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">PO Approvals Waiting</span>
-                <span class="p-2 rounded-xl bg-rose-50 text-rose-600"><i data-lucide="clipboard-check" class="w-4 h-4"></i></span>
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Draft &amp; Queued POs</span>
+                <span class="p-2 rounded-xl bg-amber-50 text-amber-600"><i data-lucide="clipboard-check" class="w-4 h-4"></i></span>
               </div>
-              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.pending_approvals ?? 0"></div>
-              <div class="mt-1 text-xs text-slate-500">n8n 1-click Wait gate</div>
+              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.draft_pos ?? 0"></div>
+              <div class="mt-1 text-xs text-slate-500" x-text="(health.counts?.pending_approvals ?? 0) + ' n8n approvals waiting'"></div>
             </button>
 
             <button type="button" @click="navigate('po-automation')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
               <div class="flex items-center justify-between">
                 <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Distributor POs Sent</span>
-                <span class="p-2 rounded-xl bg-emerald-50 text-emerald-600"><i data-lucide="truck" class="w-4 h-4"></i></span>
+                <span class="p-2 rounded-xl bg-sky-50 text-sky-600"><i data-lucide="send" class="w-4 h-4"></i></span>
               </div>
               <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.sent_pos ?? 0"></div>
-              <div class="mt-1 text-xs text-slate-500" x-text="(health.counts?.distributors ?? 0) + ' active distributors'"></div>
+              <div class="mt-1 text-xs text-slate-500" x-text="profile.auto_dispatch_po ? 'Auto-order lowest cost: ON' : 'Manual dispatch mode'"></div>
+            </button>
+
+            <button type="button" @click="navigate('po-automation')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Purchase Savings</span>
+                <span class="p-2 rounded-xl bg-emerald-50 text-emerald-600"><i data-lucide="trending-up" class="w-4 h-4"></i></span>
+              </div>
+              <div class="mt-3 text-3xl font-bold tabular-nums text-emerald-700" x-text="'Rs. ' + (health.counts?.total_savings_inr ?? 0)"></div>
+              <div class="mt-1 text-xs text-slate-500" x-text="'Est. profit Rs. ' + (health.counts?.total_profit_inr ?? 0)"></div>
             </button>
           </div>
 
@@ -354,8 +354,8 @@
           <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
             <div class="flex items-center justify-between mb-4">
               <div>
-                <h2 class="text-base font-bold text-slate-900">Automation Pipelines</h2>
-                <p class="text-xs text-slate-500">Swipe or browse workflows to toggle state or run actions</p>
+                <h2 class="text-base font-bold text-slate-900">Distributor Automation Pipelines</h2>
+                <p class="text-xs text-slate-500">Automatic lowest-cost supplier selection, scheme profit optimization &amp; WhatsApp dispatch</p>
               </div>
               <div class="flex items-center gap-2">
                 <button type="button" class="wf-prev p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
@@ -365,84 +365,62 @@
 
             <div class="swiper" id="workflowSwiper">
               <div class="swiper-wrapper pb-10">
-                <!-- Slide 1: Workflow 1A -->
+                <!-- Slide 1: Lowest-Cost Auto Dispatch -->
                 <div class="swiper-slide h-auto">
                   <div class="h-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 flex flex-col justify-between gap-4">
                     <div>
                       <div class="flex items-center justify-between gap-2">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-tealbrand-100 text-tealbrand-800">Workflow 1A</span>
+                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Auto-Order Lowest Cost</span>
                         <label class="relative inline-flex items-center cursor-pointer">
-                          <input type="checkbox" class="sr-only peer" x-model="profile.workflow1_enabled" @change="saveConfig()" />
+                          <input type="checkbox" class="sr-only peer" x-model="profile.auto_dispatch_po" @change="saveConfig()" />
                           <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
                         </label>
                       </div>
-                      <h3 class="mt-3 font-bold text-slate-900">WhatsApp Rx Order Intake</h3>
+                      <h3 class="mt-3 font-bold text-slate-900">Automatic Distributor Dispatch</h3>
                       <p class="mt-1 text-xs text-slate-600 leading-relaxed">
-                        Receives OpenWA customer text/images, extracts medicines with AI Vision, logs to Customer_Orders &amp; notifies pharmacist.
+                        Compares PTR, TD%, CD%, free-strip schemes &amp; stock across distributors and automatically orders from the cheapest supplier.
                       </p>
                     </div>
                     <div class="flex gap-2">
-                      <button type="button" @click="navigate('orders')" class="flex-1 px-3 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Manage Rx Orders</button>
+                      <button type="button" @click="navigate('po-automation')" class="flex-1 px-3 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Open PO Comparison</button>
                     </div>
                   </div>
                 </div>
 
-                <!-- Slide 2: Workflow 1B -->
+                <!-- Slide 2: Samarth Export Watch & 8 PM Cron -->
                 <div class="swiper-slide h-auto">
                   <div class="h-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 flex flex-col justify-between gap-4">
                     <div>
                       <div class="flex items-center justify-between gap-2">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-800">Workflow 1B • 10:00 AM IST</span>
-                        <label class="relative inline-flex items-center cursor-pointer">
-                          <input type="checkbox" class="sr-only peer" x-model="profile.refill_enabled" @change="saveConfig()" />
-                          <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
-                        </label>
-                      </div>
-                      <h3 class="mt-3 font-bold text-slate-900">Monthly Refill Reminders</h3>
-                      <p class="mt-1 text-xs text-slate-600 leading-relaxed">
-                        Runs daily at 10:00 AM IST for chronic patients 2 days before refill date with "Yes, Reorder" / "Not Now" quick replies.
-                      </p>
-                    </div>
-                    <div class="flex gap-2">
-                      <button type="button" @click="runRefillNow()" class="flex-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">Run Check Now</button>
-                      <button type="button" @click="navigate('orders')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold">Queue</button>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Slide 3: Workflow 2 -->
-                <div class="swiper-slide h-auto">
-                  <div class="h-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 flex flex-col justify-between gap-4">
-                    <div>
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Workflow 2 • 8:00 PM IST</span>
+                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Folder Watch &amp; 8:00 PM IST</span>
                         <label class="relative inline-flex items-center cursor-pointer">
                           <input type="checkbox" class="sr-only peer" x-model="profile.workflow2_enabled" @change="saveConfig()" />
                           <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
                         </label>
                       </div>
-                      <h3 class="mt-3 font-bold text-slate-900">Samarth AI PO Automation</h3>
+                      <h3 class="mt-3 font-bold text-slate-900">Samarth Stock Sync &amp; 21-Day Planner</h3>
                       <p class="mt-1 text-xs text-slate-600 leading-relaxed">
-                        Parses Samarth CSV/XLSX, calculates 21-day velocity order quantities, pauses for 1-click Owner approval &amp; dispatches POs.
+                        Watches your Samarth export folder every 30s &amp; 8 PM IST, computes optimal reorder quantities, and saves Pharmarack/WhatsApp POs.
                       </p>
                     </div>
                     <div class="flex gap-2">
-                      <button type="button" @click="navigate('po-automation')" class="flex-1 px-3 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Upload Samarth CSV &amp; Approvals</button>
+                      <button type="button" @click="scanSamarthFolder()" class="flex-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">Scan Folder Now</button>
+                      <button type="button" @click="navigate('po-automation')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold">Upload CSV</button>
                     </div>
                   </div>
                 </div>
 
-                <!-- Slide 4: OpenWA Pairing -->
+                <!-- Slide 3: OpenWA Pairing -->
                 <div class="swiper-slide h-auto">
                   <div class="h-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 flex flex-col justify-between gap-4">
                     <div>
                       <div class="flex items-center justify-between gap-2">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">@open-wa/wa-automate</span>
+                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-800">@open-wa/wa-automate</span>
                         <span class="text-xs font-mono text-slate-500" x-text="health.openwa?.status || 'STOPPED'"></span>
                       </div>
-                      <h3 class="mt-3 font-bold text-slate-900">WhatsApp Web Bridge</h3>
+                      <h3 class="mt-3 font-bold text-slate-900">Distributor WhatsApp Bridge</h3>
                       <p class="mt-1 text-xs text-slate-600 leading-relaxed">
-                        Pair your store WhatsApp via QR code, stream live inbound prescriptions into n8n, and dispatch distributor CSVs.
+                        Ingests distributor CSV/XLSX rate sheets sent on WhatsApp and dispatches lowest-cost POs with anti-ban cooldown protection.
                       </p>
                     </div>
                     <div class="flex gap-2">
@@ -456,131 +434,6 @@
           </div>
         </section>
 
-        <!-- ==================== ROUTE: ORDERS & REFILLS (W1) ==================== -->
-        <section x-show="route === 'orders'" class="space-y-5">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-            <div class="flex flex-wrap items-center gap-2">
-              <input
-                type="search"
-                x-model="orderSearch"
-                placeholder="Search customer, phone, medicine..."
-                class="w-64 px-3.5 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-tealbrand-500"
-              />
-              <template x-for="st in ['All','Pending','Verified','Dispatched','Completed']" :key="st">
-                <button
-                  type="button"
-                  @click="orderFilter = st"
-                  :class="orderFilter === st ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
-                  class="px-3 py-1.5 rounded-lg text-xs font-semibold transition"
-                  x-text="st"
-                ></button>
-              </template>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <button type="button" @click="runRefillNow()" class="px-4 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">
-                Run 10:00 AM Refill Check
-              </button>
-            </div>
-          </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div class="overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead class="sticky-head bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th class="px-4 py-3.5">Order</th>
-                    <th class="px-4 py-3.5">Customer</th>
-                    <th class="px-4 py-3.5">Medicines Extracted</th>
-                    <th class="px-4 py-3.5 hidden lg:table-cell">Refill Cycle</th>
-                    <th class="px-4 py-3.5 hidden lg:table-cell">Reminder</th>
-                    <th class="px-4 py-3.5 hidden md:table-cell">Rx Image</th>
-                    <th class="px-4 py-3.5">Status</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                  <template x-for="o in filteredOrders()" :key="o.order_id">
-                    <tr class="hover:bg-slate-50/70">
-                      <td class="px-4 py-3.5 font-mono text-xs text-slate-700" x-text="o.order_id"></td>
-                      <td class="px-4 py-3.5">
-                        <div class="font-semibold text-slate-900" x-text="o.customer_name"></div>
-                        <div class="font-mono text-xs text-slate-500" x-text="o.customer_phone"></div>
-                      </td>
-                      <td class="px-4 py-3.5 max-w-md">
-                        <div class="text-slate-800 text-xs leading-relaxed" x-text="o.medicines_summary"></div>
-                        <span x-show="o.requires_pharmacist_review" class="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">Verify Rx</span>
-                      </td>
-                      <td class="px-4 py-3.5 text-xs hidden lg:table-cell">
-                        <template x-if="o.is_chronic">
-                          <div>
-                            <span class="inline-block whitespace-nowrap px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 font-semibold" x-text="'Chronic ' + o.refill_cycle_days + 'd'"></span>
-                            <div class="mt-1 font-mono text-slate-500" x-text="o.next_refill_date"></div>
-                          </div>
-                        </template>
-                        <template x-if="!o.is_chronic">
-                          <span class="text-slate-400">One-time</span>
-                        </template>
-                      </td>
-                      <td class="px-4 py-3.5 text-xs hidden lg:table-cell">
-                        <span
-                          :class="o.reminder_sent ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'"
-                          class="px-2 py-0.5 rounded-full font-semibold"
-                          x-text="o.reminder_sent ? 'Sent' : 'Queued'"
-                        ></span>
-                      </td>
-                      <td class="px-4 py-3.5 text-xs hidden md:table-cell">
-                        <template x-if="o.prescription_media_url">
-                          <a
-                            :href="o.prescription_media_url.replace('host.docker.internal', 'localhost')"
-                            target="_blank"
-                            rel="noopener"
-                            class="text-tealbrand-700 font-semibold hover:underline"
-                          >View Rx</a>
-                        </template>
-                        <template x-if="!o.prescription_media_url"><span class="text-slate-300">-</span></template>
-                      </td>
-                      <td class="px-4 py-3.5 flex items-center gap-2">
-                        <select
-                          :value="o.status"
-                          @change="updateOrderStatus(o.order_id, $event.target.value)"
-                          class="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold bg-white"
-                        >
-                          <option value="Pending">Pending</option>
-                          <option value="Verified">Verified</option>
-                          <option value="Dispatched">Dispatched</option>
-                          <option value="Completed">Completed</option>
-                          <option value="Cancelled">Cancelled</option>
-                        </select>
-                        <button
-                          type="button"
-                          @click="openOrderDetail(o)"
-                          class="px-2.5 py-1 rounded-lg border border-tealbrand-200 bg-tealbrand-50 hover:bg-tealbrand-100 text-tealbrand-800 text-xs font-semibold whitespace-nowrap"
-                        >Inspect / Reply</button>
-                      </td>
-                    </tr>
-                  </template>
-                  <tr x-show="filteredOrders().length === 0">
-                    <td colspan="7" class="px-4 py-14 text-center">
-                      <div x-show="isLoading" class="text-sm text-slate-500">Loading orders...</div>
-                      <div x-show="!isLoading && orders.length === 0" class="space-y-2">
-                        <div class="w-12 h-12 mx-auto rounded-full bg-slate-100 grid place-items-center text-slate-400">
-                          <i data-lucide="inbox" class="w-6 h-6"></i>
-                        </div>
-                        <div class="text-sm font-semibold text-slate-800">No prescriptions yet</div>
-                        <p class="text-xs text-slate-500 max-w-sm mx-auto">Orders appear here by themselves when a customer sends a prescription or medicine request to the pharmacy WhatsApp number.</p>
-                        <button type="button" @click="navigate('whatsapp')" class="px-3.5 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Connect WhatsApp</button>
-                      </div>
-                      <div x-show="!isLoading && orders.length > 0" class="space-y-2">
-                        <div class="text-sm font-semibold text-slate-800">No orders match these filters</div>
-                        <button type="button" @click="orderSearch = ''; orderFilter = 'All'" class="text-xs font-semibold text-tealbrand-700 hover:underline">Clear search and filters</button>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
         <!-- ==================== ROUTE: PO AUTOMATION & APPROVALS (W2) ==================== -->
         <section x-show="route === 'po-automation'" class="space-y-6">
           <!-- Samarth CSV Trigger + Folder Scan + Client Demo Card -->
@@ -589,10 +442,14 @@
               <div class="space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="px-2.5 py-0.5 rounded-full bg-tealbrand-100 text-tealbrand-800 text-xs font-semibold">Samarth CSV + Best-Deal CD/TD/Scheme Engine</span>
-                  <span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">Draft-First (Never Auto-Places)</span>
+                  <span
+                    :class="profile.auto_dispatch_po ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'"
+                    class="px-2.5 py-0.5 rounded-full text-xs font-semibold"
+                    x-text="profile.auto_dispatch_po ? 'Auto-Order Lowest Cost: ON' : 'Draft Review Mode'"
+                  ></span>
                 </div>
-                <h2 class="text-lg font-bold text-slate-900">Automated Order Prep &amp; Pharmarack Comparison</h2>
-                <p class="text-xs text-slate-500">Upload a Samarth stock/sales CSV or auto-scan your configured export folder. Compares PTR, TD%, CD%, and free-strip schemes across in-stock distributors and saves Draft POs.</p>
+                <h2 class="text-lg font-bold text-slate-900">Automated Lowest-Cost Distributor Ordering</h2>
+                <p class="text-xs text-slate-500">Upload a Samarth stock/sales CSV or auto-scan your export folder. Picks the lowest effective landed cost (PTR, TD%, CD%, schemes) across in-stock distributors to maximize profit and dispatch POs automatically.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <button
@@ -668,7 +525,7 @@
             <template x-if="activeDraft()">
               <div class="space-y-5">
                 <!-- Draft KPI Strip -->
-                <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
                   <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
                     <div class="text-[11px] font-semibold text-slate-500 uppercase">Low-Stock Items</div>
                     <div class="text-lg font-extrabold text-slate-900 mt-0.5" x-text="activeDraftPlan().low_stock_items_count + ' / ' + activeDraftPlan().total_items_scanned"></div>
@@ -680,20 +537,32 @@
                     <div class="text-[11px] text-emerald-700 font-semibold" x-text="'+' + totalFreeUnits(activeDraftPlan()) + ' free scheme units'"></div>
                   </div>
                   <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Est. Net Total</div>
+                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Est. Net Cost</div>
                     <div class="text-lg font-extrabold text-tealbrand-700 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().net_total_inr || 0)"></div>
                     <div class="text-[11px] text-slate-500 line-through" x-text="'Gross Rs. ' + (activeDraftPlan().gross_total_inr || 0)"></div>
                   </div>
                   <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-                    <div class="text-[11px] font-semibold text-emerald-700 uppercase">Savings (CD/TD + Schemes)</div>
+                    <div class="text-[11px] font-semibold text-emerald-700 uppercase">Purchase Savings</div>
                     <div class="text-lg font-extrabold text-emerald-700 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().total_savings_inr || 0)"></div>
                     <div class="text-[11px] text-emerald-700" x-text="'Status: ' + activeDraft().status"></div>
+                  </div>
+                  <div class="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
+                    <div class="text-[11px] font-semibold text-sky-700 uppercase">Est. Retail Profit</div>
+                    <div class="text-lg font-extrabold text-sky-800 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().expected_profit_inr || 0)"></div>
+                    <div class="text-[11px] text-sky-700 font-semibold" x-text="(activeDraftPlan().profit_margin_pct || 0) + '% margin on MRP'"></div>
                   </div>
                 </div>
 
                 <!-- Action Toolbar -->
                 <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                   <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      :disabled="health.openwa?.status !== 'CONNECTED'"
+                      :title="health.openwa?.status !== 'CONNECTED' ? 'Connect WhatsApp first to auto-dispatch all POs' : 'Send POs to all winning lowest-cost distributors'"
+                      @click="dispatchAllDraftWhatsapp(activeDraft().draft_id)"
+                      class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold"
+                    >Auto-Order All Lowest-Cost</button>
                     <button
                       type="button"
                       :disabled="savingDraft"
@@ -705,7 +574,7 @@
                       :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/export-xlsx'"
                       target="_blank"
                       rel="noopener"
-                      class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-block"
+                      class="px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-block"
                     >Download Excel (.xlsx)</a>
                     <a
                       :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/pharmarack-csv'"
@@ -794,7 +663,10 @@
                           <div class="font-bold text-sm text-slate-900" x-text="dist.distributor_name"></div>
                           <div class="text-[11px] text-slate-500" x-text="dist.items.length + ' items • ' + dist.total_units + ' units (+' + (dist.total_free_units || 0) + ' free)'"></div>
                         </div>
-                        <span class="font-mono text-xs font-bold text-tealbrand-700" x-text="'Rs. ' + dist.estimated_total_inr"></span>
+                        <div class="text-right">
+                          <span class="font-mono text-xs font-bold text-tealbrand-700 block" x-text="'Rs. ' + dist.estimated_total_inr"></span>
+                          <span x-show="dist.expected_profit_inr > 0" class="text-[11px] font-semibold text-sky-700" x-text="'+Rs.' + dist.expected_profit_inr + ' profit'"></span>
+                        </div>
                       </div>
                       <ul class="space-y-1 pt-2 border-t border-slate-200 text-xs">
                         <template x-for="it in dist.items" :key="it.line_id">
@@ -992,7 +864,7 @@
                   Open WhatsApp on your pharmacy phone &rarr; <strong>Linked Devices</strong> &rarr; <strong>Link a Device</strong> and scan the QR code. If a device was already paired, OpenWA restores it automatically without needing a new QR.
                 </p>
                 <p class="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3 font-medium" x-show="health.openwa?.status === 'CONNECTED'">
-                  Device paired and active. Incoming customer prescriptions and automated distributor POs are routed live via OpenWA.
+                  Device paired and active. Incoming distributor rate sheets and automated lowest-cost POs are routed live via OpenWA.
                 </p>
                 <div class="text-xs font-mono text-slate-500">
                   Paired Number: <span x-text="health.openwa?.hostNumber ? '+' + health.openwa.hostNumber : 'Not paired yet'"></span>
@@ -1219,7 +1091,7 @@
         <!-- ==================== ROUTE: SETTINGS (DECLUTTERED SEGMENTED VIEW) ==================== -->
         <section x-show="route === 'settings'" class="space-y-6">
           <div class="flex flex-wrap gap-2">
-            <template x-for="sec in [{id:'store', label:'Store Identity'},{id:'samarth', label:'Samarth & Refills'},{id:'ai', label:'Groq AI & Keys'},{id:'watchdog', label:'WA Watchdog & Cooldown'},{id:'n8n', label:'Colima n8n Control'}]" :key="sec.id">
+            <template x-for="sec in [{id:'store', label:'Store Identity'},{id:'samarth', label:'Procurement & Auto-Order'},{id:'ai', label:'Optional AI Keys'},{id:'watchdog', label:'WA Watchdog & Cooldown'},{id:'n8n', label:'Colima n8n & Extension'}]" :key="sec.id">
               <button
                 type="button"
                 @click="settingsTab = sec.id"
@@ -1259,7 +1131,7 @@
               </div>
             </div>
 
-            <!-- Section: Samarth & Refills -->
+            <!-- Section: Procurement & Auto-Order -->
             <div x-show="settingsTab === 'samarth'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1.5">Samarth Software Edition</label>
@@ -1269,21 +1141,23 @@
                 <label class="block text-xs font-semibold text-slate-600 mb-1.5">Samarth Export Path / Drive</label>
                 <input x-model="profile.samarth_export_dir" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
               </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Default Refill Cycle (Days)</label>
-                <input type="number" min="1" max="180" x-model.number="profile.default_refill_cycle_days" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Reminder Lead Days Before Refill</label>
-                <input type="number" min="1" max="14" x-model.number="profile.refill_reminder_lead_days" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+              <div class="sm:col-span-2 flex items-center justify-between p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
+                <div>
+                  <div class="text-xs font-bold text-slate-900">Auto-Dispatch POs to Lowest-Cost Distributor</div>
+                  <div class="text-xs text-slate-600">Automatically sends WhatsApp POs to the cheapest in-stock distributor whenever Samarth CSV/XLSX is uploaded or detected in your export folder</div>
+                </div>
+                <label class="relative inline-flex items-center cursor-pointer">
+                  <input type="checkbox" class="sr-only peer" x-model="profile.auto_dispatch_po" />
+                  <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
+                </label>
               </div>
               <div class="sm:col-span-2 flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div>
-                  <div class="text-xs font-bold text-slate-900">Auto-Notify Customer on Order Status Changes</div>
-                  <div class="text-xs text-slate-500">Sends polite WhatsApp updates when status moves to Verified, Dispatched, Completed, or Cancelled</div>
+                  <div class="text-xs font-bold text-slate-900">Auto-Unlock Nearby Free Schemes (e.g. 10+1)</div>
+                  <div class="text-xs text-slate-500">Automatically bumps order qty up slightly (within 30%) when doing so unlocks a free-strip scheme and lowers unit cost</div>
                 </div>
                 <label class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" class="sr-only peer" x-model="profile.auto_notify_status" />
+                  <input type="checkbox" class="sr-only peer" x-model="profile.auto_unlock_schemes" />
                   <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
                 </label>
               </div>
@@ -1302,9 +1176,9 @@
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1.5">AI Status</label>
                 <div class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
-                  <span class="font-semibold text-slate-800">Live AI only.</span>
-                  <span x-show="!profile.has_groq_key && !profile.has_gemini_key && !profile.has_openai_key" class="text-rose-600"> No key configured - prescription reading and PO planning stay disabled.</span>
-                  <span x-show="profile.has_groq_key || profile.has_gemini_key || profile.has_openai_key" class="text-emerald-700"> Provider key configured.</span>
+                  <span class="font-semibold text-slate-800">Deterministic PO engine active.</span>
+                  <span x-show="!profile.has_groq_key && !profile.has_gemini_key && !profile.has_openai_key" class="text-slate-500"> Optional AI key not set (lowest-cost PO engine runs natively).</span>
+                  <span x-show="profile.has_groq_key || profile.has_gemini_key || profile.has_openai_key" class="text-emerald-700"> Optional AI key configured.</span>
                 </div>
               </div>
               <div>
@@ -1414,7 +1288,7 @@
           <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
             <div class="space-y-2">
               <div class="flex flex-wrap gap-2">
-                <template x-for="src in ['All','Watchdog','OpenWA','Customer_Orders','Refill','Workflow2','ApprovalGate','Distributor_Orders_Log']" :key="src">
+                <template x-for="src in ['All','Watchdog','OpenWA','Distributor_Offers','DraftPO','DraftPO-Dispatch','SamarthFolderWatch','Workflow2','Distributor_Reply','Distributor_Orders_Log']" :key="src">
                   <button
                     type="button"
                     @click="logFilter = src"
@@ -1466,7 +1340,7 @@
                 </template>
                 <tr x-show="filteredLogs().length === 0">
                   <td colspan="4" class="px-4 py-12 text-center text-sm text-slate-500">
-                    <span x-show="logs.length === 0">No activity recorded yet. Events appear here as WhatsApp messages, AI extractions and POs are processed.</span>
+                    <span x-show="logs.length === 0">No activity recorded yet. Events appear here as distributor rate sheets, lowest-cost POs and WhatsApp dispatches run.</span>
                     <span x-show="logs.length > 0">No log entries match these filters.</span>
                   </td>
                 </tr>
@@ -1525,110 +1399,6 @@
     </div>
   </div>
 
-  <!-- Slide-Over Modal: Order Detail & Direct Pharmacist Reply -->
-  <div
-    x-show="selectedOrder"
-    x-cloak
-    @keydown.escape.window="selectedOrder = null"
-    @click.self="selectedOrder = null"
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
-  >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="orderModalTitle"
-      class="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
-    >
-      <div class="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
-        <div class="min-w-0">
-          <div class="flex items-center gap-2 flex-wrap">
-            <span class="font-mono text-xs text-tealbrand-700 font-bold" x-text="selectedOrder?.order_id"></span>
-            <span
-              :class="statusClass(selectedOrder?.status)"
-              class="px-2 py-0.5 rounded-full text-[11px] font-bold"
-              x-text="selectedOrder?.status"
-            ></span>
-            <span x-show="selectedOrder?.requires_pharmacist_review" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">Verify Rx</span>
-          </div>
-          <h3 id="orderModalTitle" class="font-bold text-lg text-slate-900 truncate" x-text="selectedOrder?.customer_name"></h3>
-          <p class="text-[11px] text-slate-500 font-mono" x-text="'+' + (selectedOrder?.customer_phone || '') + ' • ' + (selectedOrder?.ai_model_used || 'manual entry')"></p>
-          <p class="text-[11px] text-slate-500 mt-0.5" x-text="'Placed ' + formatDateTime(selectedOrder?.order_timestamp) + (selectedOrder?.is_chronic ? ' • Chronic ' + selectedOrder.refill_cycle_days + 'd cycle, due ' + (selectedOrder.next_refill_date || '-') : ' • One-time order')"></p>
-        </div>
-        <button type="button" @click="selectedOrder = null" aria-label="Close order dialog" class="text-slate-400 hover:text-slate-700 shrink-0"><i data-lucide="x" class="w-5 h-5"></i></button>
-      </div>
-
-      <template x-if="selectedOrder?.prescription_media_url">
-        <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
-          <div class="text-xs font-semibold text-slate-600 mb-2">Prescription Image Attachment</div>
-          <img :src="selectedOrder.prescription_media_url.replace('host.docker.internal', 'localhost')" alt="Prescription" class="max-h-56 rounded-lg border border-slate-200 mx-auto" />
-        </div>
-      </template>
-
-      <div class="rounded-xl border border-slate-200 overflow-hidden">
-        <div class="px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">Extracted Medicines</div>
-        <div class="divide-y divide-slate-100">
-          <template x-for="(m, idx) in parseMedicines(selectedOrder?.medicines_json)" :key="idx">
-            <div class="px-3.5 py-2 text-xs flex items-center justify-between gap-2">
-              <div>
-                <span class="font-semibold text-slate-900" x-text="m.name"></span>
-                <span class="text-slate-500 ml-1" x-text="m.dosage_strength"></span>
-              </div>
-              <span class="font-mono font-semibold text-tealbrand-700" x-text="(m.quantity || 1) + ' ' + (m.unit || 'unit')"></span>
-            </div>
-          </template>
-        </div>
-      </div>
-
-      <div class="space-y-2">
-        <div class="text-xs font-semibold text-slate-600">1-Click Status Pipeline (Auto-notifies Customer on WhatsApp)</div>
-        <div class="flex flex-wrap gap-2">
-          <template x-for="st in ['Verified','Dispatched','Completed','Cancelled']" :key="st">
-            <button
-              type="button"
-              @click="updateOrderStatus(selectedOrder.order_id, st); selectedOrder.status = st;"
-              :class="selectedOrder?.status === st ? 'bg-tealbrand-600 text-white border-tealbrand-600' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'"
-              class="px-3 py-1.5 rounded-xl border text-xs font-semibold transition"
-              x-text="'Mark ' + st"
-            ></button>
-          </template>
-        </div>
-      </div>
-
-      <div class="space-y-2 pt-2 border-t border-slate-200">
-        <div
-          x-show="health.openwa?.status !== 'CONNECTED'"
-          x-cloak
-          class="flex items-start gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900"
-        >
-          <i data-lucide="plug-zap" class="w-3.5 h-3.5 mt-0.5 shrink-0"></i>
-          <span>
-            WhatsApp is not connected, so replies and status updates cannot be delivered.
-            <button type="button" @click="navigate('whatsapp'); selectedOrder = null" class="underline font-semibold">Connect now</button>
-          </span>
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-slate-600">Send Direct WhatsApp Message / Bill Quote</span>
-          <div class="flex flex-wrap gap-1.5">
-            <button type="button" @click="applyReplyPreset('bill')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Bill Ready</button>
-            <button type="button" @click="applyReplyPreset('pickup')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Ready for Pickup</button>
-            <button type="button" @click="applyReplyPreset('alt')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold">Substitute Query</button>
-          </div>
-        </div>
-        <textarea x-model="orderReplyText" rows="3" placeholder="Type message or bill total to send on WhatsApp..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"></textarea>
-        <div class="flex justify-end gap-2">
-          <button type="button" @click="selectedOrder = null" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold">Close</button>
-          <button
-            type="button"
-            :disabled="health.openwa?.status !== 'CONNECTED'"
-            :title="health.openwa?.status !== 'CONNECTED' ? 'Connect WhatsApp before sending a reply' : 'Send on WhatsApp'"
-            @click="sendOrderReply()"
-            class="px-4 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 disabled:opacity-50 disabled:hover:bg-tealbrand-600 text-white text-xs font-semibold"
-          >Send WhatsApp Reply</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <!-- Toast Notification: announces itself to screen readers and colour-codes the outcome -->
   <div
     x-show="toastMsg"
@@ -1655,12 +1425,8 @@
         mobileNavOpen: false,
         settingsTab: 'store',
         openDistModal: false,
-        selectedOrder: null,
-        orderReplyText: '',
         toastMsg: '',
         toastTimer: null,
-        orderSearch: '',
-        orderFilter: 'All',
         logFilter: 'All',
         logLevel: 'All',
         isLoading: true,
@@ -1679,7 +1445,6 @@
         aprSwiper: null,
         profile: {},
         health: { counts: {}, openwa: {}, n8n: { workflows: [] } },
-        orders: [],
         approvals: [],
         poLogs: [],
         poDrafts: [],
@@ -1704,13 +1469,12 @@
           payment_terms: 'Net 30 Days',
         },
         navItems: [
-          { route: 'overview', label: 'Overview', icon: 'layout-dashboard', title: 'Store & Automation Overview', subtitle: 'At-a-glance store profile, KPIs, and interactive workflow pipelines' },
-          { route: 'orders', label: 'Rx Orders & Refills', icon: 'pill', title: 'Workflow 1: Customer Rx Orders & Refills', subtitle: 'Inbound WhatsApp prescriptions, AI extraction, and 10:00 AM IST refill reminders' },
-          { route: 'po-automation', label: 'Samarth PO & Approvals', icon: 'clipboard-check', title: 'Workflow 2: Samarth PO & Approvals', subtitle: 'CSV/XLSX inventory analysis, 1-click Wait approval gate, and distributor dispatch' },
-          { route: 'whatsapp', label: 'OpenWA WhatsApp', icon: 'qr-code', title: 'OpenWA WhatsApp Gateway', subtitle: 'Live QR device pairing and session management via @open-wa/wa-automate' },
-          { route: 'distributors', label: 'Distributors', icon: 'truck', title: 'Distributor Master', subtitle: 'Suppliers mapped to Samarth low-stock CSV exports' },
-          { route: 'settings', label: 'Business & AI Setup', icon: 'settings', title: 'Business Profile & AI Settings', subtitle: 'Manage store details, Samarth paths, LLM keys, and Colima n8n controls' },
-          { route: 'logs', label: 'Activity Logs', icon: 'activity', title: 'Automation Activity & Outbox Feed', subtitle: 'Real-time stream of OpenWA, AI, and n8n execution events' },
+          { route: 'overview', label: 'Overview', icon: 'layout-dashboard', title: 'Store & Procurement Overview', subtitle: 'At-a-glance store profile, distributor savings, and automated PO pipelines' },
+          { route: 'po-automation', label: 'Auto-PO & Comparison', icon: 'clipboard-check', title: 'Automated Lowest-Cost Distributor POs', subtitle: 'Compare PTR/TD/CD/schemes, maximize profit, and dispatch POs automatically' },
+          { route: 'distributors', label: 'Distributors & Rates', icon: 'truck', title: 'Distributor Master & Rate Quotes', subtitle: 'Suppliers, WhatsApp numbers, and competing PTR/TD/CD/scheme quotes' },
+          { route: 'whatsapp', label: 'OpenWA WhatsApp', icon: 'qr-code', title: 'OpenWA WhatsApp Gateway', subtitle: 'Live QR device pairing for automated distributor PO dispatch and rate sheets' },
+          { route: 'settings', label: 'Business & Auto-PO', icon: 'settings', title: 'Business Profile & Procurement Settings', subtitle: 'Manage store details, Samarth folder watch, auto-dispatch rules, and n8n' },
+          { route: 'logs', label: 'Activity Logs', icon: 'activity', title: 'Automation Activity & Outbox Feed', subtitle: 'Real-time stream of OpenWA, lowest-cost PO engine, and dispatch events' },
         ],
 
         async init() {
@@ -1771,8 +1535,7 @@
         },
 
         badgeCount(r) {
-          if (r === 'orders') return Number(this.health.counts?.pending_orders || 0);
-          if (r === 'po-automation') return Number(this.health.counts?.pending_approvals || 0);
+          if (r === 'po-automation') return Number(this.health.counts?.pending_approvals || this.health.counts?.draft_pos || 0);
           return 0;
         },
 
@@ -1789,22 +1552,12 @@
           return clean.slice(0, 16);
         },
 
-        statusClass(status) {
-          if (status === 'Completed') return 'bg-emerald-100 text-emerald-700';
-          if (status === 'Dispatched') return 'bg-sky-100 text-sky-700';
-          if (status === 'Verified') return 'bg-tealbrand-100 text-tealbrand-800';
-          if (status === 'Cancelled') return 'bg-rose-100 text-rose-700';
-          return 'bg-amber-100 text-amber-800';
-        },
-
         goLiveSteps() {
-          const hasKey = Boolean(this.profile.has_groq_key || this.profile.has_gemini_key || this.profile.has_openai_key);
           return [
             { key: 'profile', n: 1, done: !this.profile.needs_setup, title: 'Pharmacy profile', hint: 'Store name, owner WhatsApp and drug licence', cta: 'Open settings', action: () => this.navigate('settings') },
-            { key: 'ai', n: 2, done: hasKey, title: 'AI provider key', hint: 'Needed to read prescriptions and plan POs', cta: 'Add key', action: () => { this.settingsTab = 'ai'; this.navigate('settings'); } },
-            { key: 'wa', n: 3, done: this.health.openwa?.status === 'CONNECTED', title: 'WhatsApp paired', hint: 'Scan the QR with the pharmacy phone', cta: 'Pair device', action: () => this.navigate('whatsapp') },
-            { key: 'inventory', n: 4, done: Boolean(this.health.has_inventory_export), title: 'Samarth inventory export', hint: 'Latest CSV powers stock answers and POs', cta: 'Upload CSV', action: () => this.navigate('po-automation') },
-            { key: 'distributors', n: 5, done: this.distributors.length > 0, title: 'Distributors added', hint: 'Names must match the Samarth export', cta: 'Add distributor', action: () => { this.openDistModal = true; this.navigate('distributors'); } },
+            { key: 'wa', n: 2, done: this.health.openwa?.status === 'CONNECTED', title: 'WhatsApp paired', hint: 'Scan the QR to auto-dispatch lowest-cost POs', cta: 'Pair device', action: () => this.navigate('whatsapp') },
+            { key: 'distributors', n: 3, done: this.distributors.length > 0, title: 'Distributors & quotes', hint: 'Add suppliers and rates/CD/TD/schemes', cta: 'Add distributor', action: () => { this.openDistModal = true; this.navigate('distributors'); } },
+            { key: 'inventory', n: 4, done: Boolean(this.health.has_inventory_export), title: 'Samarth inventory export', hint: 'Upload or watch folder for low-stock CSV/XLSX', cta: 'Upload CSV', action: () => this.navigate('po-automation') },
           ];
         },
 
@@ -1813,7 +1566,7 @@
         },
 
         goLiveComplete() {
-          return this.goLiveDoneCount() === 5;
+          return this.goLiveDoneCount() === 4;
         },
 
         async api(path, options = {}) {
@@ -1832,7 +1585,6 @@
             const results = await Promise.allSettled([
               this.loadConfig(),
               this.loadHealth(),
-              this.loadOrders(),
               this.loadApprovals(),
               this.loadPoDrafts(),
               this.loadDistributors(),
@@ -1867,11 +1619,6 @@
 
         async loadHealth() {
           this.health = await this.api('/api/health');
-        },
-
-        async loadOrders() {
-          const { orders } = await this.api('/api/orders');
-          this.orders = orders || [];
         },
 
         async loadApprovals() {
@@ -1940,20 +1687,6 @@
           return trimmed;
         },
 
-        filteredOrders() {
-          const q = this.orderSearch.trim().toLowerCase();
-          return this.orders.filter((o) => {
-            if (this.orderFilter !== 'All' && o.status !== this.orderFilter) return false;
-            if (!q) return true;
-            return (
-              String(o.customer_name || '').toLowerCase().includes(q) ||
-              String(o.customer_phone || '').toLowerCase().includes(q) ||
-              String(o.medicines_summary || '').toLowerCase().includes(q) ||
-              String(o.order_id || '').toLowerCase().includes(q)
-            );
-          });
-        },
-
         pendingApprovals() {
           return this.approvals.filter((a) => a.status === 'Pending');
         },
@@ -2002,61 +1735,6 @@
           await this.loadHealth();
         },
 
-        async runRefillNow() {
-          await this.api('/api/workflows/refill-run', { method: 'POST', body: '{}' });
-          this.notify('Refill check executed', 'success');
-          await this.refreshAll(false);
-        },
-
-        async updateOrderStatus(orderId, status) {
-          await this.api(`/api/orders/${encodeURIComponent(orderId)}`, { method: 'PATCH', body: JSON.stringify({ status }) });
-          this.notify(`Order ${orderId} marked ${status}`, 'success');
-          await Promise.all([this.loadOrders(), this.loadHealth()]);
-        },
-
-        openOrderDetail(order) {
-          this.selectedOrder = { ...order };
-          this.orderReplyText = `Hello ${order.customer_name}, regarding your order *${order.order_id}* at *${this.profile.store_name || 'our pharmacy'}*: `;
-          this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
-        },
-
-        parseMedicines(jsonStr) {
-          try {
-            const arr = JSON.parse(jsonStr || '[]');
-            return Array.isArray(arr) ? arr : [];
-          } catch { return []; }
-        },
-
-        applyReplyPreset(kind) {
-          const o = this.selectedOrder;
-          if (!o) return;
-          const store = this.profile.store_name || 'our pharmacy';
-          const badName = /^(?:unknown|walk-?in customer|customer|valued customer)$/i.test(String(o.customer_name || '').trim());
-          const greet = (!badName && o.customer_name) ? `Hello ${o.customer_name},` : 'Hello,';
-          if (kind === 'bill') {
-            this.orderReplyText = `*Bill Ready - ${o.order_id}*\n${greet} your medicines (${o.medicines_summary}) are packed at *${store}*.\nTotal Bill: Rs. ___\nReply *CONFIRM* for home delivery or visit our counter.`;
-          } else if (kind === 'pickup') {
-            this.orderReplyText = `*Ready for Pickup - ${o.order_id}*\n${greet} your medicines are verified and ready for pickup at *${store}*.`;
-          } else {
-            this.orderReplyText = `*Pharmacist Clarification - ${o.order_id}*\n${greet} one item in your prescription requires confirmation on brand/substitute. Please reply here or call us.`;
-          }
-        },
-
-        async sendOrderReply() {
-          if (!this.selectedOrder) return;
-          if (!this.orderReplyText.trim()) {
-            this.notify('Type a reply message first');
-            return;
-          }
-          await this.api(`/api/orders/${encodeURIComponent(this.selectedOrder.order_id)}/reply`, {
-            method: 'POST',
-            body: JSON.stringify({ message: this.orderReplyText }),
-          });
-          this.notify('WhatsApp reply sent', 'success');
-          this.selectedOrder = null;
-          await this.loadLogs();
-        },
-
         async readFilePayload(file) {
           const filename = file.name;
           if (/\.(xlsx|xlsm)$/i.test(filename)) {
@@ -2084,7 +1762,10 @@
               body: JSON.stringify(payload),
             });
             if (res.draft && res.draft.draft_id) this.activeDraftId = res.draft.draft_id;
-            this.notify(`Draft ${res.draft?.draft_id || ''} created (${res.plan?.low_stock_items_count || 0} items, saved Rs.${res.plan?.total_savings_inr || 0})`, 'success');
+            const autoMsg = res.auto_dispatch?.ok
+              ? ` • Auto-ordered ${res.auto_dispatch.dispatched.length} lowest-cost distributor(s)!`
+              : (res.auto_dispatch?.reason === 'WA_NOT_CONNECTED' ? ' (connect WhatsApp for auto-dispatch)' : '');
+            this.notify(`PO ${res.draft?.draft_id || ''} ready (${res.plan?.low_stock_items_count || 0} items, saved Rs.${res.plan?.total_savings_inr || 0})${autoMsg}`, 'success');
             fileEl.value = '';
             this.csvFileName = '';
             await this.refreshAll(false);
@@ -2163,6 +1844,16 @@
           await this.refreshAll(false);
         },
 
+        async dispatchAllDraftWhatsapp(draftId) {
+          const res = await this.api(`/api/po-drafts/${encodeURIComponent(draftId)}/dispatch-whatsapp`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          const skippedNote = res.skipped?.length ? ` (${res.skipped.length} skipped)` : '';
+          this.notify(`Auto-ordered ${res.dispatched?.length || 0} lowest-cost distributor(s) on WhatsApp${skippedNote}`, 'success');
+          await this.refreshAll(false);
+        },
+
         async scanSamarthFolder() {
           const res = await this.api('/api/samarth/scan-folder', {
             method: 'POST',
@@ -2170,7 +1861,10 @@
           });
           if (res.processed && res.draft) {
             this.activeDraftId = res.draft.draft_id;
-            this.notify(`Auto-imported ${res.file} -> Draft ${res.draft.draft_id}`, 'success');
+            const autoMsg = res.auto_dispatch?.ok
+              ? ` & auto-dispatched ${res.auto_dispatch.dispatched.length} PO(s)!`
+              : '';
+            this.notify(`Imported ${res.file} -> ${res.draft.draft_id}${autoMsg}`, 'success');
             await this.refreshAll(false);
           } else {
             this.notify(res.reason || 'No new Samarth CSV found in export folder', 'info');
