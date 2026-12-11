@@ -95,13 +95,14 @@ document.getElementById('refreshDraftBtn').addEventListener('click', loadLatestD
 
 document.getElementById('syncMappedBtn').addEventListener('click', async () => {
   try {
-    setStatus('Fetching mapped distributors from Pharmarack...');
+    setStatus('Fetching store profile & mapped distributors from Pharmarack...');
     const res = await runInPharmarackTab(() => window.__pharmarackSyncMappedStores());
     const syncRes = await apiFetch('/api/pharmarack/sync-stores', {
       method: 'POST',
-      body: JSON.stringify({ stores: res.stores || [] }),
+      body: JSON.stringify({ stores: res.stores || [], retailer_profile: res.profile || null }),
     });
-    setStatus(`Synced ${syncRes.mapped_synced} mapped distributors (${syncRes.skipped_non_mapped} non-mapped blocked)!`);
+    const profMsg = syncRes.profile_synced ? 'profile + ' : '';
+    setStatus(`Synced ${profMsg}${syncRes.mapped_synced} mapped distributors (${syncRes.skipped_non_mapped} non-mapped blocked)!`);
   } catch (err) {
     setStatus(err.message, true);
   }

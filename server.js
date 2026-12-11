@@ -3001,7 +3001,7 @@ async function handleRequest(req, res) {
           party_code = excluded.party_code,
           priority = excluded.priority
       `);
-      const mappedIds = [];
+      const mappedMap = new Map();
       let skippedNonMapped = 0;
       for (const s of stores) {
         const rawMapped = s.IsMapped ?? s.Ismapped ?? s.is_mapped ?? 0;
@@ -3014,23 +3014,34 @@ async function handleRequest(req, res) {
           continue;
         }
         const distId = `PR-${storeId}`;
-        mappedIds.push(distId);
         const phone = normalizePhone(s.MobileNumber || s.whatsapp_number || '');
         const partyCode = String(s.PartyCode || '').trim();
         const priority = Number(s.Priority || 999);
+        const prev = mappedMap.get(distId);
+        if (prev) {
+          if (partyCode && !prev.partyCodes.includes(partyCode)) prev.partyCodes.push(partyCode);
+          if (priority < prev.priority) prev.priority = priority;
+          if (!prev.phone && phone) prev.phone = phone;
+        } else {
+          mappedMap.set(distId, { distId, name, storeId, phone, partyCodes: partyCode ? [partyCode] : [], priority });
+        }
+      }
+      const mappedIds = Array.from(mappedMap.keys());
+      for (const item of mappedMap.values()) {
+        const mergedPartyCode = item.partyCodes.join(' / ');
         // Merge by exact name if an existing manual row has the same distributor_name
-        const existingByName = db.prepare('SELECT distributor_id, whatsapp_number FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(name);
-        if (existingByName && existingByName.distributor_id !== distId) {
+        const existingByName = db.prepare('SELECT distributor_id, whatsapp_number FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(item.name);
+        if (existingByName && existingByName.distributor_id !== item.distId) {
           db.prepare("UPDATE distributor_master SET pharmarack_store_id = ?, party_code = ?, priority = ?, whatsapp_number = CASE WHEN ? != '' THEN ? ELSE whatsapp_number END, active = 1 WHERE distributor_id = ?")
-            .run(storeId, partyCode, priority, phone, phone, existingByName.distributor_id);
+            .run(item.storeId, mergedPartyCode, item.priority, item.phone, item.phone, existingByName.distributor_id);
         } else {
           upsertDist.run(
-            distId,
-            name,
-            phone,
-            storeId,
-            partyCode,
-            priority
+            item.distId,
+            item.name,
+            item.phone,
+            item.storeId,
+            mergedPartyCode,
+            item.priority
           );
         }
       }
@@ -3044,8 +3055,30 @@ async function handleRequest(req, res) {
           }
         }
       }
-      logActivity('Pharmarack_Sync', 'success', `Synced ${mappedIds.length} mapped Pharmarack distributor(s) (blocked ${skippedNonMapped} non-mapped)`);
-      return sendJson(res, 200, { ok: true, mapped_synced: mappedIds.length, skipped_non_mapped: skippedNonMapped });
+      let profileSynced = false;
+      const rp = b.retailer_profile && typeof b.retailer_profile === 'object' ? b.retailer_profile : null;
+      if (rp && String(rp.store_name || '').trim()) {
+        const cur = getProfile(true) || {};
+        db.prepare(`
+          UPDATE business_profile SET
+            store_name = ?, owner_name = ?, owner_whatsapp = ?, pharmarack_login_phone = ?,
+            drug_license_no = ?, gstin = ?, address = ?,
+            only_mapped_distributors = 1, auto_dispatch_po = 0, updated_at = ?
+          WHERE id = 1
+        `).run(
+          String(rp.store_name || cur.store_name).trim(),
+          String(rp.owner_name || cur.owner_name).trim(),
+          normalizePhone(rp.owner_whatsapp || cur.owner_whatsapp || ''),
+          normalizePhone(rp.pharmarack_login_phone || cur.pharmarack_login_phone || ''),
+          String(rp.drug_license_no || cur.drug_license_no || '').trim(),
+          String(rp.gstin || cur.gstin || '').trim(),
+          String(rp.address || cur.address || '').trim(),
+          nowIstIso()
+        );
+        profileSynced = true;
+      }
+      logActivity('Pharmarack_Sync', 'success', `Synced ${profileSynced ? 'store profile + ' : ''}${mappedIds.length} mapped Pharmarack distributor(s) (blocked ${skippedNonMapped} non-mapped)`);
+      return sendJson(res, 200, { ok: true, profile_synced: profileSynced, mapped_synced: mappedIds.length, skipped_non_mapped: skippedNonMapped });
     }
 
     if (req.method === 'POST' && pathname === '/api/pharmarack/sync-offers') {

@@ -22,11 +22,59 @@
 
   window.__pharmarackSyncMappedStores = async () => {
     const headers = getAuthHeaders();
-    const resp = await fetch(`${PR_API}/user/api/v2/store-list`, { method: 'GET', headers });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.Message || `Pharmarack store-list HTTP ${resp.status}`);
-    const stores = (data.data && Array.isArray(data.data.Stores)) ? data.data.Stores : (Array.isArray(data.Stores) ? data.Stores : []);
-    return { ok: true, total: stores.length, stores };
+    const [storeResp, prioResp, infoResp, basicResp] = await Promise.all([
+      fetch(`${PR_API}/user/api/v2/store-list`, { method: 'GET', headers }),
+      fetch(`${PR_API}/order/api/v1/GetSetDistributorPriorities`, { method: 'GET', headers }).catch(() => null),
+      fetch(`${PR_API}/user/api/v3/retailer-info`, { method: 'GET', headers }).catch(() => null),
+      fetch(`${PR_API}/user/api/v3/retailer-basic-info`, { method: 'GET', headers }).catch(() => null),
+    ]);
+
+    const storeJson = await storeResp.json().catch(() => ({}));
+    if (!storeResp.ok) throw new Error(storeJson.Message || `Pharmarack store-list HTTP ${storeResp.status}`);
+    const rawStores = (storeJson.data && Array.isArray(storeJson.data.Stores))
+      ? storeJson.data.Stores
+      : (Array.isArray(storeJson.Stores) ? storeJson.Stores : []);
+
+    const prioMap = new Map();
+    if (prioResp && prioResp.ok) {
+      const prioJson = await prioResp.json().catch(() => ({}));
+      const prioList = (prioJson.data && Array.isArray(prioJson.data)) ? prioJson.data : (Array.isArray(prioJson.Stores) ? prioJson.Stores : []);
+      for (const p of prioList) {
+        const sid = String(p.StoreId ?? p.storeId ?? '').trim();
+        const pr = Number(p.Priority ?? p.StorePriority ?? p.priority ?? 0);
+        if (sid && pr > 0) prioMap.set(sid, pr);
+      }
+    }
+
+    const stores = rawStores.map((s) => {
+      const sid = String(s.StoreId ?? '').trim();
+      const livePrio = prioMap.get(sid) || Number(s.Priority ?? s.StorePriority ?? 0) || 999;
+      return { ...s, Priority: livePrio };
+    });
+
+    let profile = null;
+    const infoJson = infoResp && infoResp.ok ? await infoResp.json().catch(() => ({})) : {};
+    const basicJson = basicResp && basicResp.ok ? await basicResp.json().catch(() => ({})) : {};
+    const d1 = infoJson.data || infoJson || {};
+    const d2 = basicJson.data || basicJson || {};
+    const r = { ...d2, ...d1 };
+    const storeName = String(r.StoreName || r.RetailerName || r.Name || '').trim();
+    if (storeName) {
+      const dl = [r.DLNo1, r.DLNo2, r.DrugLicenseNo, r.DLNo].filter(Boolean).join(',');
+      const addr = [r.Address1 || r.Address, r.Area, r.City, r.State, r.Pincode].filter(Boolean).join(', ');
+      const ownerName = [r.Firstname, r.Lastname].filter(Boolean).join(' ').trim() || storeName;
+      profile = {
+        store_name: storeName,
+        owner_name: ownerName,
+        owner_whatsapp: String(r.MobileNumber || r.Phone || '').trim(),
+        pharmarack_login_phone: String(r.Username || r.MobileNumber || '').trim(),
+        drug_license_no: dl,
+        gstin: String(r.GSTIN || r.GSTNo || '').trim(),
+        address: addr,
+      };
+    }
+
+    return { ok: true, total: stores.length, stores, profile };
   };
 
   window.__pharmarackSearchQuotes = async (keywords = []) => {

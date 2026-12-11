@@ -268,15 +268,18 @@ async function run() {
   const prStores = await request('/api/pharmarack/sync-stores', {
     method: 'POST',
     body: {
+      retailer_profile: { store_name: 'Dynamic Pharmarack Store', owner_whatsapp: '9326553051', pharmarack_login_phone: '9967669194' },
       stores: [
         { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', PartyCode: '18290', Priority: 1, Ismapped: 1 },
         { StoreId: 61841, StoreName: 'Innlife Distributors', PartyCode: '61841', Priority: 2, IsMapped: 1 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', PartyCode: 'ALT2', Priority: 2, IsMapped: 1 },
         { StoreId: 99999, StoreName: '7 Star NonMapped', PartyCode: '99999', Priority: 99, IsMapped: 0 },
       ],
     },
   });
   assert.equal(prStores.status, 200);
-  assert.equal(prStores.data.mapped_synced, 2, 'syncs only mapped Pharmarack stores');
+  assert.equal(prStores.data.profile_synced, true, 'syncs retailer profile dynamically from Pharmarack API');
+  assert.equal(prStores.data.mapped_synced, 2, 'syncs only mapped Pharmarack stores and deduplicates StoreId');
   assert.equal(prStores.data.skipped_non_mapped, 1, 'blocks non-mapped Pharmarack store');
 
   const prOffers = await request('/api/pharmarack/sync-offers', {

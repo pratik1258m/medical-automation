@@ -398,7 +398,12 @@
               x-text="busy.save ? 'Saving…' : 'Save'"></button>
             <a :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(draft()?.draft_id || '') + '/export-xlsx'"
               target="_blank" rel="noopener" class="btn b-line !py-2">Excel</a>
-            <button type="button" class="btn b-coral !py-2" :disabled="!waOk()"
+            <a href="https://retailers.pharmarack.com/cart" target="_blank" rel="noopener"
+              class="btn b-line !py-2">Pharmarack Cart</a>
+            <button type="button" x-show="!profile.auto_dispatch_po" class="btn b-main !py-2" :disabled="!waOk() || busy.wa"
+              :title="waOk() ? '' : 'Connect WhatsApp first'" @click="notifyCartReady()"
+              x-text="busy.wa ? 'Sending…' : 'Send Cart Summary'"></button>
+            <button type="button" x-show="profile.auto_dispatch_po" class="btn b-coral !py-2" :disabled="!waOk()"
               :title="waOk() ? '' : 'Connect WhatsApp first'" @click="sendAll()">Send on WhatsApp</button>
           </div>
         </div>
@@ -515,7 +520,7 @@
           </template>
         </div>
         <div class="space-y-4 flex-1">
-          <p class="text-ink/70">Orders go to your suppliers from your pharmacy’s WhatsApp number.</p>
+          <p class="text-ink/70">Sends Pharmarack Cart-Ready summaries to your pharmacy’s WhatsApp and receives distributor rate sheets.</p>
           <ol class="space-y-1.5 font-medium" x-show="!waOk()">
             <li>1. Open WhatsApp on the pharmacy phone</li>
             <li>2. Tap Linked devices, then Link a device</li>
@@ -730,6 +735,14 @@
           const d = this.draft(); if (!d || this.busy.save) return; this.busy.save = true;
           try { const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id), { method: 'PATCH', body: JSON.stringify({ status: 'Saved' }) }); this.poDrafts = this.poDrafts.map(x => x.draft_id === d.draft_id ? r.draft : x); this.say('Order saved. Nothing was sent.', 'success'); }
           finally { this.busy.save = false; }
+        },
+        async notifyCartReady() {
+          const d = this.draft(); if (!d || this.busy.wa) return; this.busy.wa = true;
+          try {
+            const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id) + '/notify-cart-ready', { method: 'POST', body: '{}' });
+            this.say(r.whatsapp_sent ? 'Cart summary sent on WhatsApp.' : 'Marked Cart Ready (WhatsApp preview only).', 'success');
+            await this.refresh();
+          } finally { this.busy.wa = false; }
         },
         async sendAll() {
           const d = this.draft(); if (!d) return;
