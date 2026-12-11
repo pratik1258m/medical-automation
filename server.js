@@ -501,6 +501,19 @@ class OpenWAManager {
 
   cleanStaleChromeLocks() {
     const dir = this.getSessionDir();
+    const lockPath = path.join(dir, 'SingletonLock');
+    try {
+      const target = fs.readlinkSync(lockPath);
+      const pidMatch = /-(\d+)$/.exec(target);
+      if (pidMatch) {
+        const oldPid = Number(pidMatch[1]);
+        if (oldPid && oldPid !== process.pid) {
+          try {
+            process.kill(oldPid, 'SIGTERM');
+          } catch { /* already dead */ }
+        }
+      }
+    } catch { /* no SingletonLock symlink */ }
     for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort']) {
       const target = path.join(dir, lockName);
       try {
@@ -694,7 +707,7 @@ class OpenWAManager {
   }
 
   async killPendingBrowser() {
-    const browser = this.pendingBrowser;
+    const browser = this.pendingBrowser || this.rawClient?.pupBrowser || null;
     this.pendingBrowser = null;
     if (!browser) return;
     let pid = null;
