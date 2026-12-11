@@ -266,9 +266,12 @@ function ensureProfileColumns() {
   db.exec('CREATE INDEX IF NOT EXISTS idx_offers_medicine ON distributor_offers(medicine_name, item_code)');
   const offerCols = new Set(db.prepare('PRAGMA table_info(distributor_offers)').all().map((c) => c.name));
   if (!offerCols.has('available_qty')) db.exec('ALTER TABLE distributor_offers ADD COLUMN available_qty INTEGER NOT NULL DEFAULT -1');
+  if (!offerCols.has('is_mapped')) db.exec('ALTER TABLE distributor_offers ADD COLUMN is_mapped INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('last_watched_export_key')) db.exec("ALTER TABLE business_profile ADD COLUMN last_watched_export_key TEXT NOT NULL DEFAULT ''");
   if (!cols.has('auto_dispatch_po')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_dispatch_po INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('auto_unlock_schemes')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_unlock_schemes INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('only_mapped_distributors')) db.exec('ALTER TABLE business_profile ADD COLUMN only_mapped_distributors INTEGER NOT NULL DEFAULT 1');
+  if (!cols.has('pharmarack_login_phone')) db.exec("ALTER TABLE business_profile ADD COLUMN pharmarack_login_phone TEXT NOT NULL DEFAULT ''");
 }
 
 // Deletes rows written by the retired demo seeders. Safe to run on every boot:
@@ -356,6 +359,8 @@ function getProfile(includeSecrets = false) {
     workflow2_enabled: Boolean(row.workflow2_enabled),
     auto_dispatch_po: row.auto_dispatch_po !== 0,
     auto_unlock_schemes: Boolean(row.auto_unlock_schemes),
+    only_mapped_distributors: row.only_mapped_distributors !== 0,
+    pharmarack_login_phone: String(row.pharmarack_login_phone || ''),
     wa_watchdog_enabled: row.wa_watchdog_enabled !== 0,
     auto_notify_status: false,
     has_groq_key: Boolean(row.groq_api_key),
@@ -1583,11 +1588,13 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         : -1;
       const availQty = Number.isFinite(rawAvail) ? Math.floor(rawAvail) : -1;
       const inStock = Number(cand.in_stock ?? 1) !== 0 && availQty !== 0;
+      const isMapped = Boolean(distInfo) && Number(cand.is_mapped ?? 1) !== 0;
       return {
         offer_id: cand.offer_id || '',
         distributor_id: distInfo ? distInfo.distributor_id : (cand.distributor_id || 'UNMAPPED'),
         distributor_name: distInfo ? distInfo.distributor_name : String(cand.distributor_name).trim(),
         lead_time_days: distInfo ? Number(distInfo.lead_time_days || 1) : 1,
+        is_mapped: isMapped,
         in_stock: inStock,
         available_qty: availQty,
         ...calc,
@@ -1595,10 +1602,32 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       };
     });
 
-    const inStockQuotes = evaluatedQuotes.filter((q) => q.in_stock);
-    const pool = inStockQuotes.length > 0 ? inStockQuotes : evaluatedQuotes;
-    if (inStockQuotes.length === 0) {
-      warnings.push(`${medicineName}: All known distributors reported out-of-stock; kept lowest rate as fallback.`);
+    const onlyMapped = opts.onlyMappedDistributors !== false;
+    const eligibleQuotes = onlyMapped
+      ? evaluatedQuotes.filter((q) => q.is_mapped)
+      : evaluatedQuotes;
+
+    if (onlyMapped && eligibleQuotes.length === 0) {
+      const hadNonMapped = evaluatedQuotes.some((q) => q.distributor_name !== 'Unassigned Distributor');
+      if (hadNonMapped) {
+        warnings.push(`${medicineName}: Skipped non-mapped distributor quote(s); only mapped distributors are allowed.`);
+      }
+      eligibleQuotes.push({
+        offer_id: `UNMAPPED-${itemCode || medKey}`,
+        distributor_id: 'UNMAPPED',
+        distributor_name: 'Unassigned Distributor',
+        lead_time_days: 1,
+        is_mapped: false,
+        in_stock: true,
+        available_qty: -1,
+        ...computeOfferEffectiveCost({ ptr_rate: Number(row.ptr_rate || 0), mrp: Number(row.mrp || 0) }, orderQty),
+      });
+    }
+
+    const inStockQuotes = eligibleQuotes.filter((q) => q.in_stock);
+    const pool = inStockQuotes.length > 0 ? inStockQuotes : eligibleQuotes;
+    if (inStockQuotes.length === 0 && pool.length > 0 && pool[0].distributor_name !== 'Unassigned Distributor') {
+      warnings.push(`${medicineName}: All mapped distributors reported out-of-stock; kept lowest mapped rate as fallback.`);
     }
 
     pool.sort((a, b) => {
@@ -1955,6 +1984,7 @@ function validateAndGenerateDraftFromParsed({ headers, rows, csvText }, sourceLa
   const profile = getProfile(true) || {};
   const plan = buildOptimizedPoPlan(rows, distributors, offers, {
     autoUnlockSchemes: Boolean(profile.auto_unlock_schemes),
+    onlyMappedDistributors: profile.only_mapped_distributors !== false,
     inactiveDistributors,
   });
   const draft = savePoDraft(plan, sourceLabel);
@@ -2039,11 +2069,13 @@ async function dispatchDraftToDistributors(draftId, { distributorName = '', trig
     throw new GatewayError('No matching distributor group in draft', 400, 'NO_MATCHING_DISTRIBUTOR');
   }
 
+  const profile = getProfile(true) || {};
+  const onlyMapped = profile.only_mapped_distributors !== false;
   const eligible = [];
   const skipped = [];
   for (const dist of candidates) {
-    if (dist.distributor_name === 'Unassigned Distributor') {
-      skipped.push({ distributor_name: dist.distributor_name, reason: 'Unassigned items need a distributor quote' });
+    if (dist.distributor_name === 'Unassigned Distributor' || (onlyMapped && dist.distributor_id === 'UNMAPPED')) {
+      skipped.push({ distributor_name: dist.distributor_name, reason: 'Non-mapped or unassigned distributor blocked' });
       continue;
     }
     if (!dist.whatsapp_number) {
@@ -2075,7 +2107,6 @@ async function dispatchDraftToDistributors(draftId, { distributorName = '', trig
     );
   }
 
-  const profile = getProfile(true) || {};
   const storeName = profile.store_name || 'Samarth Pharmacy';
   const dispatched = [];
 
@@ -2555,6 +2586,7 @@ async function handleRequest(req, res) {
           ai_provider = ?, groq_api_key = ?, groq_model = ?, groq_vision_model = ?,
           gemini_api_key = ?, openai_api_key = ?, n8n_base_url = ?,
           workflow2_enabled = ?, auto_dispatch_po = ?, auto_unlock_schemes = ?,
+          only_mapped_distributors = ?, pharmarack_login_phone = ?,
           wa_watchdog_enabled = ?, wa_cooldown_ms = ?, wa_per_recipient_cooldown_sec = ?,
           wa_hourly_limit = ?, wa_daily_limit = ?, wa_inbound_spam_limit = ?,
           updated_at = ?
@@ -2578,6 +2610,8 @@ async function handleRequest(req, res) {
         body.workflow2_enabled === false ? 0 : 1,
         body.auto_dispatch_po === false ? 0 : 1,
         body.auto_unlock_schemes === true ? 1 : 0,
+        body.only_mapped_distributors === false ? 0 : 1,
+        normalizePhone(body.pharmarack_login_phone ?? current.pharmarack_login_phone),
         body.wa_watchdog_enabled === false ? 0 : 1,
         Math.max(500, Number(body.wa_cooldown_ms ?? current.wa_cooldown_ms ?? 4000)),
         Math.max(1, Number(body.wa_per_recipient_cooldown_sec ?? current.wa_per_recipient_cooldown_sec ?? 15)),
@@ -2647,6 +2681,7 @@ async function handleRequest(req, res) {
       // Always compute exact lowest-effective-cost plan deterministically so math/splits never hallucinate.
       const plan = buildOptimizedPoPlan(inventoryRows, distributors, offers, {
         autoUnlockSchemes: Boolean(profile?.auto_unlock_schemes),
+        onlyMappedDistributors: profile?.only_mapped_distributors !== false,
         inactiveDistributors,
       });
       return sendJson(res, 200, { ok: true, model_used: 'lowest-cost-cd-td-scheme', plan });
@@ -2711,15 +2746,17 @@ async function handleRequest(req, res) {
       }
       const scheme = parseSchemeSpec(b.scheme, b.scheme_buy, b.scheme_free, b.scheme_pct);
       const distRow = db.prepare('SELECT distributor_id FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(distributorName);
-      const offerId = b.offer_id || `OFF-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const keyHash = crypto.createHash('sha1').update(`${distributorName.toLowerCase()}|${normalizeMedKey(medicineName)}`).digest('hex').slice(0, 10).toUpperCase();
+      const offerId = b.offer_id || `OFF-${keyHash}`;
       const rawAvail = b.available_qty !== undefined && b.available_qty !== '' && b.available_qty !== null ? Number(b.available_qty) : -1;
       const availQty = Number.isFinite(rawAvail) ? Math.floor(rawAvail) : -1;
       const inStock = (b.in_stock === false || b.in_stock === 0 || b.in_stock === '0' || availQty === 0) ? 0 : 1;
+      const isMapped = (b.is_mapped === false || b.is_mapped === 0 || b.is_mapped === '0') ? 0 : 1;
       db.prepare(`
         INSERT INTO distributor_offers (
           offer_id, distributor_id, distributor_name, item_code, medicine_name, pack_size,
-          mrp, ptr_rate, td_pct, cd_pct, scheme_buy, scheme_free, scheme_pct, in_stock, available_qty, notes, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          mrp, ptr_rate, td_pct, cd_pct, scheme_buy, scheme_free, scheme_pct, in_stock, available_qty, is_mapped, notes, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(offer_id) DO UPDATE SET
           distributor_id = excluded.distributor_id,
           distributor_name = excluded.distributor_name,
@@ -2735,6 +2772,7 @@ async function handleRequest(req, res) {
           scheme_pct = excluded.scheme_pct,
           in_stock = excluded.in_stock,
           available_qty = excluded.available_qty,
+          is_mapped = excluded.is_mapped,
           notes = excluded.notes,
           updated_at = excluded.updated_at
       `).run(
@@ -2753,6 +2791,7 @@ async function handleRequest(req, res) {
         round2(scheme.scheme_pct),
         inStock,
         availQty,
+        isMapped,
         String(b.notes || '').trim(),
         nowIstIso()
       );

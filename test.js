@@ -98,6 +98,7 @@ async function run() {
   assert.equal(cfg.data.profile.store_name, '', 'no fake store name is prefilled');
   assert.equal(cfg.data.profile.owner_whatsapp, '', 'no fake owner number is prefilled');
   assert.equal(cfg.data.profile.auto_dispatch_po, true, 'lowest-cost auto-dispatch is enabled by default');
+  assert.equal(cfg.data.profile.only_mapped_distributors, true, 'only mapped distributors are allowed by default');
 
   // --- 3. Profile save clears the setup flag ------------------------------
   const saved = await request('/api/config', {
@@ -239,6 +240,29 @@ async function run() {
   assert.equal(pharmarackCsv.status, 200);
   assert.ok(String(pharmarackCsv.data).includes('Scheme Winner Dist'), 'Pharmarack CSV exports winning distributor');
   assert.ok(String(pharmarackCsv.data).includes('Effective_Unit_Cost'), 'Pharmarack CSV includes effective cost column');
+
+  // --- 9b-5. Non-mapped distributors are NEVER selected even if cheaper ---
+  const nonMappedUpsert1 = await request('/api/offers', {
+    method: 'POST',
+    body: { distributor_name: 'Non Mapped Ultra Cheap', item_code: 'P1', medicine_name: 'Dolo 650', ptr_rate: 5.0, in_stock: 1 },
+  });
+  assert.equal(nonMappedUpsert1.status, 201);
+  const nonMappedUpsert2 = await request('/api/offers', {
+    method: 'POST',
+    body: { distributor_name: 'Non Mapped Ultra Cheap', item_code: 'P1', medicine_name: 'Dolo 650', ptr_rate: 4.5, in_stock: 1 },
+  });
+  assert.equal(nonMappedUpsert2.data.offer.offer_id, nonMappedUpsert1.data.offer.offer_id, 'POST /api/offers upserts deterministically without duplicates');
+
+  const mappedOnlyDraft = await request('/api/po-drafts/generate', {
+    method: 'POST',
+    body: {
+      filename: 'mapped_only.csv',
+      csv_text: 'item_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,ptr_rate,distributor_name\nP1,Dolo 650,1x15,3,5,60,2,24,Real Distributor\n',
+    },
+  });
+  assert.equal(mappedOnlyDraft.status, 201);
+  assert.equal(mappedOnlyDraft.data.plan.items[0].selected_distributor_name, 'Scheme Winner Dist', 'never selects non-mapped distributor even when cheaper');
+  await request(`/api/offers/${encodeURIComponent(nonMappedUpsert1.data.offer.offer_id)}`, { method: 'DELETE' });
 
   // --- 9c. Automatic folder watcher scan ---------------------------------
   const watchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'samarth-watch-'));

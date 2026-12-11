@@ -30,6 +30,18 @@
     };
   }
 
+  function isInNonMappedSection(el) {
+    let cur = el;
+    for (let depth = 0; cur && depth < 6; depth += 1) {
+      const cls = String(cur.className || '').toLowerCase();
+      if (cls.includes('non-mapped') || cls.includes('nonmapped') || cls.includes('unmapped')) return true;
+      const prev = cur.previousElementSibling;
+      if (prev && /non[\s-]*mapped\s+distributors?/i.test(prev.textContent || '')) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   window.__extractPharmarackVisibleQuotes = () => {
     const searchInput = document.querySelector('input[type="search"], input[placeholder*="Search" i], input[placeholder*="Product" i]');
     const heading = document.querySelector('h1, h2, [class*="product-name" i], [class*="medicine" i]');
@@ -40,8 +52,10 @@
     const seen = new Set();
 
     for (const el of rows) {
+      if (isInNonMappedSection(el)) continue;
       const txt = (el.innerText || '').trim();
       if (txt.length < 10 || txt.length > 500) continue;
+      if (/non[\s-]*mapped/i.test(txt)) continue;
       const distEl = el.querySelector('[class*="name" i], [class*="title" i], td:first-child, strong, h3, h4');
       const distName = distEl ? distEl.textContent.trim().split('\n')[0] : txt.split('\n')[0].trim();
       if (!distName || distName.length < 3 || distName.length > 70) continue;
@@ -58,6 +72,7 @@
 
       quotes.push({
         distributor_name: distName,
+        is_mapped: 1,
         ...parsed,
         notes: 'Synced from Pharmarack Web',
       });
