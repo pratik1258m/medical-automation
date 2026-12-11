@@ -818,7 +818,6 @@ class OpenWAManager {
           });
           wwebClient.on('authenticated', () => {
             if (self.startGeneration !== myGen) return;
-            self.clearStartupWatch();
             logActivity('OpenWA', 'info', 'WhatsApp Web authenticated (persistent profile saved on disk)');
           });
           wwebClient.on('auth_failure', (msg) => {
