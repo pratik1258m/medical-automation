@@ -264,6 +264,66 @@ async function run() {
   assert.equal(mappedOnlyDraft.data.plan.items[0].selected_distributor_name, 'Scheme Winner Dist', 'never selects non-mapped distributor even when cheaper');
   await request(`/api/offers/${encodeURIComponent(nonMappedUpsert1.data.offer.offer_id)}`, { method: 'DELETE' });
 
+  // --- 9b-6. Pharmarack store sync, 6+16.67% scheme, live offers & Option A cart notify ---
+  const prStores = await request('/api/pharmarack/sync-stores', {
+    method: 'POST',
+    body: {
+      stores: [
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', PartyCode: '18290', Priority: 1, Ismapped: 1 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', PartyCode: '61841', Priority: 2, IsMapped: 1 },
+        { StoreId: 99999, StoreName: '7 Star NonMapped', PartyCode: '99999', Priority: 99, IsMapped: 0 },
+      ],
+    },
+  });
+  assert.equal(prStores.status, 200);
+  assert.equal(prStores.data.mapped_synced, 2, 'syncs only mapped Pharmarack stores');
+  assert.equal(prStores.data.skipped_non_mapped, 1, 'blocks non-mapped Pharmarack store');
+
+  const prOffers = await request('/api/pharmarack/sync-offers', {
+    method: 'POST',
+    body: {
+      regenerate_draft: true,
+      offers: [
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'DOLO650', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 32.28, PTR: 24.59, HiddenPTR: 24.59, StoreProductGST: 12, Scheme: '5+1,10+2', Stock: 14048, _priority: 1 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'DOLO650-IN', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 32.28, PTR: 23.00, HiddenPTR: 23.00, StoreProductGST: 12, Scheme: '6+16.67%', Stock: 8202, _priority: 2 },
+        { StoreId: 99999, StoreName: '7 Star NonMapped', IsMapped: 0, ProductCode: 'DOLO650-NM', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 32.28, PTR: 10.00, StoreProductGST: 12, Scheme: '10+5', Stock: 500, _priority: 99 },
+      ],
+    },
+  });
+  assert.equal(prOffers.status, 200);
+  assert.equal(prOffers.data.synced_mapped, 2);
+  assert.equal(prOffers.data.synced_non_mapped, 1);
+  const prWinner = prOffers.data.plan.items.find((i) => i.medicine_name === 'Dolo 650');
+  assert.ok(prWinner, 'regenerated draft includes Dolo 650');
+  assert.equal(prWinner.selected_distributor_name, 'Innlife Distributors', 'picks cheapest mapped Pharmarack distributor');
+  assert.equal(prWinner.pharmarack_store_id, '61841');
+  assert.equal(prWinner.pharmarack_product_code, 'DOLO650-IN');
+
+  // Verify 6+16.67% scheme is treated as 16.67% min-qty discount (0 free units, not 16 free units!)
+  const innlifeQuote = prWinner.quotes.find((q) => q.distributor_name === 'Innlife Distributors');
+  assert.equal(innlifeQuote.free_units, 0, '6+16.67% must not award 16 free units');
+  assert.equal(innlifeQuote.scheme_pct, 16.67, '6+16.67% parses as 16.67% discount');
+
+  // Verify distributor-level Cash Discount (default_cd_pct) & Priority tie-breaker
+  await request('/api/distributors', {
+    method: 'POST',
+    body: { distributor_id: 'PR-18290', distributor_name: 'Chimanlal Sons Medicare', priority: 1, default_cd_pct: 20 },
+  });
+  const cdTiePlan = await request('/api/ai/prepare-po', {
+    method: 'POST',
+    body: { inventory: [{ item_code: 'DOLO650', medicine_name: 'Dolo 650', pack_size: '1*15TAB', current_stock: 1, min_reorder_level: 5, avg_daily_sales: 1, ptr_rate: 25 }] },
+  });
+  assert.equal(cdTiePlan.data.plan.items[0].selected_distributor_name, 'Chimanlal Sons Medicare', 'distributor default_cd_pct + priority shifts lowest-cost winner');
+
+  const cartReady = await request(`/api/po-drafts/${prOffers.data.draft.draft_id}/notify-cart-ready`, {
+    method: 'POST',
+    body: { added_count: 1, skipped_count: 0 },
+  });
+  assert.equal(cartReady.status, 200);
+  assert.equal(cartReady.data.draft.status, 'Pharmarack_Cart_Ready');
+  assert.ok(cartReady.data.summary_text.includes('No order has been placed automatically'), 'Option A summary confirms no order was placed');
+  assert.ok(cartReady.data.summary_text.includes('\n\n') && cartReady.data.summary_text.includes('₹'), 'Option A summary keeps readable spacing and INR formatting');
+
   // --- 9c. Automatic folder watcher scan ---------------------------------
   const watchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'samarth-watch-'));
   fs.writeFileSync(
@@ -328,6 +388,19 @@ async function run() {
 
   const unknown = await request('/api/does-not-exist');
   assert.equal(unknown.status, 404);
+
+  // --- 11. Persistent LocalAuth session detection --------------------------
+  const waBeforeSaved = await request('/api/wa/status');
+  const sid = waBeforeSaved.data.sessionId;
+  const fakeSessionDir = path.join(DATA_DIR, 'wa-sessions', `session-${sid}`, 'Default');
+  fs.mkdirSync(fakeSessionDir, { recursive: true });
+  fs.writeFileSync(path.join(fakeSessionDir, 'Cookies'), 'persisted', 'utf8');
+  const waWithSaved = await request('/api/wa/status');
+  assert.equal(waWithSaved.status, 200);
+  assert.equal(waWithSaved.data.hasSavedSession, true, 'detects persisted LocalAuth WhatsApp profile directory');
+  fs.rmSync(path.join(DATA_DIR, 'wa-sessions', `session-${sid}`), { recursive: true, force: true });
+  const waWithoutSaved = await request('/api/wa/status');
+  assert.equal(waWithoutSaved.data.hasSavedSession, false);
 
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');

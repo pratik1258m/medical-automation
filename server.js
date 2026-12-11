@@ -5,7 +5,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
-const { createRequire } = require('node:module');
 const { DatabaseSync } = require('node:sqlite');
 const ExcelJS = require('exceljs');
 
@@ -267,6 +266,17 @@ function ensureProfileColumns() {
   const offerCols = new Set(db.prepare('PRAGMA table_info(distributor_offers)').all().map((c) => c.name));
   if (!offerCols.has('available_qty')) db.exec('ALTER TABLE distributor_offers ADD COLUMN available_qty INTEGER NOT NULL DEFAULT -1');
   if (!offerCols.has('is_mapped')) db.exec('ALTER TABLE distributor_offers ADD COLUMN is_mapped INTEGER NOT NULL DEFAULT 1');
+  if (!offerCols.has('pharmarack_store_id')) db.exec("ALTER TABLE distributor_offers ADD COLUMN pharmarack_store_id TEXT NOT NULL DEFAULT ''");
+  if (!offerCols.has('pharmarack_product_code')) db.exec("ALTER TABLE distributor_offers ADD COLUMN pharmarack_product_code TEXT NOT NULL DEFAULT ''");
+  if (!offerCols.has('gst_pct')) db.exec('ALTER TABLE distributor_offers ADD COLUMN gst_pct REAL NOT NULL DEFAULT 0');
+  if (!offerCols.has('hidden_ptr')) db.exec('ALTER TABLE distributor_offers ADD COLUMN hidden_ptr REAL NOT NULL DEFAULT 0');
+  if (!offerCols.has('priority_id')) db.exec('ALTER TABLE distributor_offers ADD COLUMN priority_id INTEGER NOT NULL DEFAULT 0');
+  if (!offerCols.has('net_rate')) db.exec('ALTER TABLE distributor_offers ADD COLUMN net_rate REAL NOT NULL DEFAULT 0');
+  const distCols = new Set(db.prepare('PRAGMA table_info(distributor_master)').all().map((c) => c.name));
+  if (!distCols.has('pharmarack_store_id')) db.exec("ALTER TABLE distributor_master ADD COLUMN pharmarack_store_id TEXT NOT NULL DEFAULT ''");
+  if (!distCols.has('party_code')) db.exec("ALTER TABLE distributor_master ADD COLUMN party_code TEXT NOT NULL DEFAULT ''");
+  if (!distCols.has('priority')) db.exec('ALTER TABLE distributor_master ADD COLUMN priority INTEGER NOT NULL DEFAULT 999');
+  if (!distCols.has('default_cd_pct')) db.exec('ALTER TABLE distributor_master ADD COLUMN default_cd_pct REAL NOT NULL DEFAULT 0');
   if (!cols.has('last_watched_export_key')) db.exec("ALTER TABLE business_profile ADD COLUMN last_watched_export_key TEXT NOT NULL DEFAULT ''");
   if (!cols.has('auto_dispatch_po')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_dispatch_po INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('auto_unlock_schemes')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_unlock_schemes INTEGER NOT NULL DEFAULT 0');
@@ -431,6 +441,7 @@ function findChromeExecutable() {
 class OpenWAManager {
   constructor() {
     this.client = null;
+    this.rawClient = null;
     this.pendingBrowser = null;
     this.startPromise = null;
     this.startGeneration = 0;
@@ -476,7 +487,54 @@ class OpenWAManager {
     };
   }
 
+  getSessionDir() {
+    return path.join(WA_SESSION_DIR, `session-${SESSION_ID}`);
+  }
+
+  hasPersistedSession() {
+    const dir = this.getSessionDir();
+    try {
+      if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0) return true;
+    } catch { /* ignore */ }
+    return fs.existsSync(path.join(WA_SESSION_DIR, `${SESSION_ID}.data.json`));
+  }
+
+  cleanStaleChromeLocks() {
+    const dir = this.getSessionDir();
+    for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort']) {
+      const target = path.join(dir, lockName);
+      try {
+        if (fs.lstatSync(target)) fs.unlinkSync(target);
+      } catch { /* absent or cannot remove */ }
+    }
+  }
+
+  clearSessionStorage() {
+    let cleared = false;
+    const dir = this.getSessionDir();
+    if (fs.existsSync(dir)) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        cleared = true;
+      } catch { /* best effort cleanup */ }
+    }
+    for (const suffix of ['.data.json', '.data.json.lock', '.data.json.tmp']) {
+      const f = path.join(WA_SESSION_DIR, `${SESSION_ID}${suffix}`);
+      if (fs.existsSync(f)) {
+        try {
+          fs.unlinkSync(f);
+          if (suffix === '.data.json') cleared = true;
+        } catch { /* best effort cleanup */ }
+      }
+    }
+    return cleared;
+  }
+
   async resetSessionForFreshQr() {
+    const prevRaw = this.rawClient;
+    if (prevRaw && typeof prevRaw.logout === 'function') {
+      await prevRaw.logout().catch(() => {});
+    }
     await this.stop(true);
     this.state.hostNumber = null;
     this.state.qrRaw = null;
@@ -484,20 +542,8 @@ class OpenWAManager {
     this.state.qrDataUrl = null;
     this.state.qrUpdatedAt = null;
     this.state.lastError = null;
-    let cleared = false;
-    for (const suffix of ['.data.json', '.data.json.lock', '.data.json.tmp']) {
-      const f = path.join(WA_SESSION_DIR, `${SESSION_ID}${suffix}`);
-      if (fs.existsSync(f)) {
-        try {
-          fs.unlinkSync(f);
-          if (suffix === '.data.json') cleared = true;
-        } catch {
-          // Best effort cleanup
-        }
-      }
-    }
-    if (cleared) {
-      logActivity('OpenWA', 'info', 'Cleared saved WhatsApp session file to generate fresh QR code');
+    if (this.clearSessionStorage()) {
+      logActivity('OpenWA', 'info', 'Logged out and cleared saved WhatsApp session for fresh QR code');
     }
     this.start().catch(() => { /* tracked in openwa.state */ });
     return this.getPublicState();
@@ -505,10 +551,9 @@ class OpenWAManager {
 
   getPublicState() {
     this.refreshMetrics();
-    const sessionFile = path.join(WA_SESSION_DIR, `${SESSION_ID}.data.json`);
     return {
       ...this.state,
-      hasSavedSession: fs.existsSync(sessionFile),
+      hasSavedSession: this.hasPersistedSession(),
     };
   }
 
@@ -717,15 +762,15 @@ class OpenWAManager {
     this.state.qrDataUrl = null;
     this.state.qrUpdatedAt = null;
     this.startWatchdog();
-    logActivity('OpenWA', 'info', `Starting @open-wa/wa-automate session "${SESSION_ID}"`);
+    logActivity('OpenWA', 'info', `Starting persistent WhatsApp session "${SESSION_ID}" (${this.hasPersistedSession() ? 'restoring saved profile' : 'waiting for QR scan'})`);
 
-    const startupTimeoutMs = Math.max(30_000, Number(process.env.OPENWA_STARTUP_TIMEOUT_MS || 75_000));
+    const startupTimeoutMs = Math.max(45_000, Number(process.env.OPENWA_STARTUP_TIMEOUT_MS || 90_000));
     this.startupWatchTimer = setTimeout(() => {
       if (this.startGeneration !== myGen || this.state.status !== 'STARTING') return;
       this.startGeneration += 1;
       this.startPromise = null;
       this.state.status = 'ERROR';
-      this.state.lastError = 'Timed out waiting for WhatsApp Web QR code. Click Start / Generate QR to retry.';
+      this.state.lastError = 'Timed out waiting for WhatsApp Web startup. Click Start / Generate QR to retry.';
       this.state.watchdog.health = 'IDLE';
       logActivity('OpenWA', 'error', this.state.lastError);
       this.killPendingBrowser().catch(() => {});
@@ -733,87 +778,137 @@ class OpenWAManager {
     if (typeof this.startupWatchTimer.unref === 'function') this.startupWatchTimer.unref();
 
     this.startPromise = (async () => {
+      let wwebClient = null;
       try {
-        const wa = require('@open-wa/wa-automate');
-        const waRequire = createRequire(require.resolve('@open-wa/wa-automate'));
-        const { PuppeteerDriver } = waRequire('@open-wa/driver-puppeteer');
+        const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
         const self = this;
+        this.cleanStaleChromeLocks();
 
-        const driver = new PuppeteerDriver();
-        const origLaunch = driver.launch.bind(driver);
-        driver.launch = async (launchOpts) => {
-          const browser = await origLaunch(launchOpts);
-          if (self.startGeneration !== myGen || !self.desiredActive) {
-            await browser.close().catch(() => {});
-            throw new Error('OpenWA startup cancelled');
+        wwebClient = new Client({
+          authStrategy: new LocalAuth({ clientId: SESSION_ID, dataPath: WA_SESSION_DIR }),
+          authTimeoutMs: 0,
+          qrMaxRetries: 0,
+          puppeteer: {
+            headless: process.env.OPENWA_HEADLESS !== 'false',
+            executablePath: findChromeExecutable(),
+            args: [
+              '--no-sandbox',
+              '--disable-setuid-sandbox',
+              '--disable-dev-shm-usage',
+              '--disable-gpu',
+            ],
+          },
+        });
+        this.rawClient = wwebClient;
+
+        const resolveTargetChatId = async (chatId) => {
+          if (!String(chatId).endsWith('@c.us')) return chatId;
+          try {
+            const digits = String(chatId).replace(/@c\.us$/i, '');
+            const registered = await wwebClient.getNumberId(digits);
+            return registered?._serialized || chatId;
+          } catch {
+            return chatId;
           }
-          self.pendingBrowser = browser;
-          return browser;
         };
 
-        if (typeof wa.setCliOutputSink === 'function') {
-          wa.setCliOutputSink({
-            write(entry) {
-              if (self.startGeneration !== myGen) return;
-              if (entry?.level === 'error') {
-                self.state.lastError = entry.message;
-                logActivity('OpenWA', 'error', entry.message || 'OpenWA error');
-              }
-            },
-            status(update) {
-              if (self.startGeneration !== myGen) return;
-              if (update?.phase === 'auth.qr' && update.detail) self.captureQr(update.detail, myGen);
-              if (update?.phase === 'client.ready') {
-                self.clearStartupWatch();
-                self.state.status = 'CONNECTED';
-                self.state.watchdog.health = 'HEALTHY';
-                self.state.qrRaw = null;
-                self.state.qrSvg = null;
-                self.state.qrDataUrl = null;
-              }
-            },
-            qr(payload) {
-              if (self.startGeneration !== myGen) return;
-              if (payload?.qr) self.captureQr(payload.qr, myGen);
-            },
+        const readyPromise = new Promise((resolve, reject) => {
+          wwebClient.on('qr', (qr) => {
+            self.captureQr(qr, myGen);
           });
-        }
+          wwebClient.on('authenticated', () => {
+            if (self.startGeneration !== myGen) return;
+            self.clearStartupWatch();
+            logActivity('OpenWA', 'info', 'WhatsApp Web authenticated (persistent profile saved on disk)');
+          });
+          wwebClient.on('auth_failure', (msg) => {
+            if (self.startGeneration !== myGen) return;
+            reject(new Error(`WhatsApp authentication failed: ${msg || 'session rejected'}`));
+          });
+          wwebClient.on('ready', () => {
+            if (self.startGeneration !== myGen) return;
+            resolve();
+          });
+          wwebClient.on('disconnected', (reason) => {
+            if (self.startGeneration !== myGen) return;
+            const reasonStr = String(reason || '');
+            logActivity('OpenWA', 'warn', `WhatsApp session disconnected: ${reasonStr || 'unknown'}`);
+            self.client = null;
+            self.rawClient = null;
+            if (/logout|conflict|unpaired/i.test(reasonStr)) {
+              self.clearSessionStorage();
+              self.desiredActive = false;
+              self.state.status = 'DISCONNECTED';
+              self.state.hostNumber = null;
+              self.state.watchdog.health = 'IDLE';
+              self.stopWatchdog();
+            } else if (self.desiredActive) {
+              self.state.status = 'DISCONNECTED';
+              self.attemptRecovery(`Disconnected (${reasonStr || 'connection drop'})`);
+            }
+          });
+        });
 
-        if (wa.ev && typeof wa.ev.on === 'function') {
-          wa.ev.removeAllListeners(`qr.${SESSION_ID}`);
-          wa.ev.removeAllListeners('qr.**');
-          wa.ev.on(`qr.${SESSION_ID}`, (qr) => self.captureQr(qr, myGen));
-          wa.ev.on('qr.**', (qr) => self.captureQr(qr, myGen));
-        }
+        await Promise.race([
+          (async () => {
+            await wwebClient.initialize();
+            await readyPromise;
+          })(),
+          new Promise((_, reject) => {
+            const checkCancel = setInterval(() => {
+              if (self.startGeneration !== myGen || !self.desiredActive) {
+                clearInterval(checkCancel);
+                reject(new Error('OpenWA startup cancelled'));
+              }
+            }, 300);
+            if (typeof checkCancel.unref === 'function') checkCancel.unref();
+          }),
+        ]);
 
-        const createOpts = {
-          sessionId: SESSION_ID,
-          sessionDataPath: WA_SESSION_DIR,
-          multiDevice: true,
-          headless: process.env.OPENWA_HEADLESS !== 'false',
-          driver,
-          useChrome: true,
-          executablePath: findChromeExecutable(),
-          qrTimeout: 0,
-          authTimeout: 0,
-          disableSpins: true,
-          popup: false,
-          logConsole: false,
-          qrLogSkip: false,
-          killProcessOnBrowserClose: true,
-          chromiumArgs: ['--no-sandbox', '--disable-setuid-sandbox'],
-        };
-
-        const client = await wa.create(createOpts);
         this.clearStartupWatch();
         if (this.startGeneration !== myGen || !this.desiredActive) {
-          await client.kill().catch(() => {});
+          await wwebClient.destroy().catch(() => {});
           await this.killPendingBrowser();
           if (this.startGeneration === myGen) this.state.status = 'STOPPED';
           return this.state;
         }
-        this.pendingBrowser = null;
-        this.client = client;
+
+        this.pendingBrowser = wwebClient.pupBrowser || null;
+        const adapter = {
+          async getHostNumber() {
+            const state = await wwebClient.getState().catch(() => null);
+            if (state && state !== 'CONNECTED') throw new Error(`WhatsApp socket state: ${state}`);
+            return wwebClient.info?.wid?.user || null;
+          },
+          async sendText(chatId, body) {
+            const target = await resolveTargetChatId(chatId);
+            const sent = await wwebClient.sendMessage(target, body, { sendSeen: false });
+            return sent?.id?._serialized || null;
+          },
+          async sendFile(chatId, localPath, filename, opts = {}) {
+            const target = await resolveTargetChatId(chatId);
+            const media = MessageMedia.fromFilePath(localPath);
+            if (filename) media.filename = filename;
+            const sent = await wwebClient.sendMessage(target, media, {
+              sendMediaAsDocument: true,
+              caption: opts.caption || '',
+              sendSeen: false,
+            });
+            return sent?.id?._serialized || null;
+          },
+          async decryptMedia(wrappedMsg) {
+            const raw = wrappedMsg?._raw;
+            if (!raw || typeof raw.downloadMedia !== 'function') return null;
+            const media = await raw.downloadMedia();
+            if (!media || !media.data) return null;
+            return `data:${media.mimetype || 'application/octet-stream'};base64,${media.data}`;
+          },
+          async kill() {
+            await wwebClient.destroy();
+          },
+        };
+
+        this.client = adapter;
         this.state.status = 'CONNECTED';
         this.state.watchdog.health = 'HEALTHY';
         this.state.watchdog.lastHeartbeatAt = nowIstIso();
@@ -821,16 +916,10 @@ class OpenWAManager {
         this.state.qrRaw = null;
         this.state.qrSvg = null;
         this.state.qrDataUrl = null;
-        try {
-          if (typeof client.getHostNumber === 'function') {
-            this.state.hostNumber = await client.getHostNumber();
-          }
-        } catch {
-          // Optional metadata
-        }
-        logActivity('OpenWA', 'success', 'WhatsApp Web session connected', { hostNumber: this.state.hostNumber });
+        this.state.hostNumber = wwebClient.info?.wid?.user || null;
+        logActivity('OpenWA', 'success', 'WhatsApp Web session connected (persistent LocalAuth active)', { hostNumber: this.state.hostNumber });
 
-        client.onStateChanged((nextState) => {
+        wwebClient.on('change_state', (nextState) => {
           if (this.startGeneration !== myGen) return;
           logActivity('OpenWA', 'info', `Session state changed: ${nextState}`);
           if (nextState === 'UNPAIRED' || nextState === 'UNLAUNCHED' || nextState === 'CONFLICT') {
@@ -842,21 +931,34 @@ class OpenWAManager {
           }
         });
 
-        client.onMessage(async (msg) => {
-          await this.handleIncomingMessage(msg);
+        wwebClient.on('message', async (m) => {
+          const wrapped = {
+            from: m.from,
+            fromMe: Boolean(m.fromMe),
+            isGroupMsg: String(m.from || '').endsWith('@g.us'),
+            type: m.type,
+            filename: m._data?.filename || '',
+            caption: m._data?.caption || '',
+            body: m.body || '',
+            sender: { id: m.author || m.from },
+            _raw: m,
+          };
+          await this.handleIncomingMessage(wrapped);
         });
 
         return this.state;
       } catch (err) {
         this.clearStartupWatch();
+        if (wwebClient) await wwebClient.destroy().catch(() => {});
         await this.killPendingBrowser();
+        this.rawClient = null;
         if (this.startGeneration !== myGen || !this.desiredActive) {
           return this.state;
         }
         this.state.status = 'ERROR';
         this.state.lastError = err.message;
         this.state.watchdog.health = 'RECOVERING';
-        logActivity('OpenWA', 'error', `OpenWA startup failed: ${err.message}`);
+        logActivity('OpenWA', 'error', `WhatsApp startup failed: ${err.message}`);
         throw err;
       } finally {
         if (this.startGeneration === myGen) {
@@ -880,17 +982,20 @@ class OpenWAManager {
       try {
         await this.client.kill();
       } catch (err) {
-        logActivity('OpenWA', 'warn', `Error closing OpenWA client: ${err.message}`);
+        logActivity('OpenWA', 'warn', `Error closing WhatsApp client: ${err.message}`);
       }
+    } else if (this.rawClient && typeof this.rawClient.destroy === 'function') {
+      await this.rawClient.destroy().catch(() => {});
     }
     this.client = null;
+    this.rawClient = null;
     await this.killPendingBrowser();
     this.state.status = 'STOPPED';
     this.state.qrRaw = null;
     this.state.qrSvg = null;
     this.state.qrDataUrl = null;
     this.state.qrUpdatedAt = null;
-    logActivity('OpenWA', 'info', 'OpenWA session stopped');
+    logActivity('OpenWA', 'info', 'WhatsApp session stopped (saved profile preserved on disk)');
     return this.state;
   }
 
@@ -1317,16 +1422,28 @@ function parseSchemeSpec(rawScheme, explicitBuy = 0, explicitFree = 0, explicitP
   let pct = clampPct(explicitPct);
   const text = String(rawScheme || '').trim();
   if (text && buy === 0 && free === 0 && pct === 0) {
-    const plusMatch = text.match(/(\d+)\s*\+\s*(\d+)/);
-    if (plusMatch) {
-      buy = Math.max(0, Number(plusMatch[1]));
-      free = Math.max(0, Number(plusMatch[2]));
+    // Pharmarack formats include "6+16.67%" (min qty 6 for 16.67% off), "5+1,10+2", or "16.67%".
+    const firstTier = text.split(',')[0].trim();
+    const minPlusPct = firstTier.match(/^(\d+)\s*\+\s*(\d+(?:\.\d+)?)\s*%$/);
+    if (minPlusPct) {
+      buy = Math.max(0, Number(minPlusPct[1]));
+      pct = clampPct(minPlusPct[2]);
     } else {
-      const pctMatch = text.match(/(\d+(?:\.\d+)?)\s*%/);
-      if (pctMatch) pct = clampPct(pctMatch[1]);
+      const pctMatch = firstTier.match(/(\d+(?:\.\d+)?)\s*%/);
+      if (pctMatch) {
+        pct = clampPct(pctMatch[1]);
+      } else {
+        const plusMatch = firstTier.match(/(\d+)\s*\+\s*(\d+)/);
+        if (plusMatch) {
+          buy = Math.max(0, Number(plusMatch[1]));
+          free = Math.max(0, Number(plusMatch[2]));
+        }
+      }
     }
   }
-  const label = buy > 0 && free > 0 ? `${buy}+${free}` : (pct > 0 ? `${pct}%` : 'None');
+  const label = buy > 0 && free > 0
+    ? `${buy}+${free}`
+    : (buy > 0 && pct > 0 ? `${buy}+${pct}%` : (pct > 0 ? `${pct}%` : 'None'));
   return { scheme_buy: buy, scheme_free: free, scheme_pct: pct, scheme_label: label };
 }
 
@@ -1349,6 +1466,7 @@ function computeOfferEffectiveCost(offer, orderQty) {
   let effectiveUnitCost = netRateBeforeScheme;
   let schemeApplied = false;
   let schemeNudge = '';
+  let billedLineOverride = null;
 
   if (scheme.scheme_buy > 0 && scheme.scheme_free > 0) {
     if (qty >= scheme.scheme_buy) {
@@ -1363,11 +1481,20 @@ function computeOfferEffectiveCost(offer, orderQty) {
       }
     }
   } else if (scheme.scheme_pct > 0) {
-    effectiveUnitCost = netRateBeforeScheme * (1 - scheme.scheme_pct / 100);
-    schemeApplied = true;
+    if (scheme.scheme_buy <= 0 || qty >= scheme.scheme_buy) {
+      effectiveUnitCost = netRateBeforeScheme * (1 - scheme.scheme_pct / 100);
+      billedLineOverride = round2(qty * effectiveUnitCost);
+      schemeApplied = true;
+    } else {
+      const gap = scheme.scheme_buy - qty;
+      if (gap <= Math.max(3, Math.ceil(scheme.scheme_buy * 0.3))) {
+        const potentialUnit = netRateBeforeScheme * (1 - scheme.scheme_pct / 100);
+        schemeNudge = `Order ${scheme.scheme_buy} (+${gap}) to unlock ${scheme.scheme_label} discount (Rs.${round2(potentialUnit)}/unit)`;
+      }
+    }
   }
 
-  const billedTotal = round2(qty * netRateBeforeScheme);
+  const billedTotal = billedLineOverride !== null ? billedLineOverride : round2(qty * netRateBeforeScheme);
   const grossTotal = round2(qty * ptr);
 
   return {
@@ -1582,7 +1709,8 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
 
     const evaluatedQuotes = rawCandidates.map((cand) => {
       const distInfo = matchDistributorRecord(lookup, cand.distributor_name, cand.distributor_id);
-      const calc = computeOfferEffectiveCost(cand, orderQty);
+      const effectiveCd = Math.max(Number(cand.cd_pct || 0), Number(distInfo?.default_cd_pct || 0));
+      const calc = computeOfferEffectiveCost({ ...cand, cd_pct: effectiveCd }, orderQty);
       const rawAvail = cand.available_qty !== undefined && cand.available_qty !== '' && cand.available_qty !== null
         ? Number(cand.available_qty)
         : -1;
@@ -1593,6 +1721,11 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         offer_id: cand.offer_id || '',
         distributor_id: distInfo ? distInfo.distributor_id : (cand.distributor_id || 'UNMAPPED'),
         distributor_name: distInfo ? distInfo.distributor_name : String(cand.distributor_name).trim(),
+        pharmarack_store_id: String(cand.pharmarack_store_id || distInfo?.pharmarack_store_id || ''),
+        pharmarack_product_code: String(cand.pharmarack_product_code || ''),
+        gst_pct: Number(cand.gst_pct || 0),
+        hidden_ptr: Number(cand.hidden_ptr || 0),
+        priority_id: Number(cand.priority_id || distInfo?.priority || 999),
         lead_time_days: distInfo ? Number(distInfo.lead_time_days || 1) : 1,
         is_mapped: isMapped,
         in_stock: inStock,
@@ -1635,6 +1768,9 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       const discA = a.td_pct + a.cd_pct;
       const discB = b.td_pct + b.cd_pct;
       if (discA !== discB) return discB - discA;
+      const prioA = a.priority_id > 0 ? a.priority_id : 999;
+      const prioB = b.priority_id > 0 ? b.priority_id : 999;
+      if (prioA !== prioB) return prioA - prioB;
       return a.lead_time_days - b.lead_time_days;
     });
 
@@ -1710,6 +1846,12 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         split_note: splitTag,
         selected_distributor_id: cand.distributor_id,
         selected_distributor_name: cand.distributor_name,
+        pharmarack_store_id: cand.pharmarack_store_id || '',
+        pharmarack_product_code: cand.pharmarack_product_code || '',
+        gst_pct: Number(cand.gst_pct || 0),
+        hidden_ptr: Number(cand.hidden_ptr || 0),
+        priority_id: Number(cand.priority_id || 0),
+        is_mapped: cand.is_mapped !== false,
         ptr_rate: allocCalc.ptr_rate,
         mrp: itemMrp,
         td_pct: allocCalc.td_pct,
@@ -1783,6 +1925,12 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
       order_qty: nextQty,
       selected_distributor_id: picked.distributor_id || item.selected_distributor_id,
       selected_distributor_name: picked.distributor_name || requestedDist,
+      pharmarack_store_id: picked.pharmarack_store_id || item.pharmarack_store_id || '',
+      pharmarack_product_code: picked.pharmarack_product_code || item.pharmarack_product_code || '',
+      gst_pct: Number(picked.gst_pct ?? item.gst_pct ?? 0),
+      hidden_ptr: Number(picked.hidden_ptr ?? item.hidden_ptr ?? 0),
+      priority_id: Number(picked.priority_id ?? item.priority_id ?? 0),
+      is_mapped: picked.is_mapped !== undefined ? picked.is_mapped : item.is_mapped,
       ptr_rate: picked.ptr_rate,
       mrp: itemMrp,
       td_pct: picked.td_pct,
@@ -2056,6 +2204,92 @@ function importOffersFromParsed({ headers, rows }, fallbackDistributor = '') {
     imported += 1;
   }
   return { imported };
+}
+
+function upsertOfferRecord(b, distMap = null) {
+  const distributorName = String(b.distributor_name || b.StoreName || '').trim();
+  const medicineName = String(b.medicine_name || b.ProductName || '').trim();
+  if (!distributorName || !medicineName) {
+    throw new GatewayError('distributor_name and medicine_name are required', 400, 'MISSING_OFFER_FIELDS');
+  }
+  const scheme = parseSchemeSpec(b.scheme ?? b.Scheme, b.scheme_buy, b.scheme_free, b.scheme_pct ?? b.DiscountPercentScheme);
+  let distId = String(b.distributor_id || '').trim();
+  if (!distId) {
+    if (distMap && distMap.has(distributorName.toLowerCase())) {
+      distId = distMap.get(distributorName.toLowerCase());
+    } else {
+      const distRow = db.prepare('SELECT distributor_id FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(distributorName);
+      distId = distRow ? distRow.distributor_id : '';
+    }
+  }
+  const keyHash = crypto.createHash('sha1').update(`${distributorName.toLowerCase()}|${normalizeMedKey(medicineName)}`).digest('hex').slice(0, 10).toUpperCase();
+  const offerId = b.offer_id || `OFF-${keyHash}`;
+  const rawAvail = b.available_qty !== undefined && b.available_qty !== '' && b.available_qty !== null
+    ? Number(b.available_qty)
+    : (b.Stock !== undefined && b.Stock !== '' && b.Stock !== null ? Number(b.Stock) : -1);
+  const availQty = Number.isFinite(rawAvail) ? Math.floor(rawAvail) : -1;
+  const inStock = (b.in_stock === false || b.in_stock === 0 || b.in_stock === '0' || availQty === 0) ? 0 : 1;
+  const rawMapped = b.is_mapped !== undefined ? b.is_mapped : b.IsMapped;
+  const isMapped = (rawMapped === false || rawMapped === 0 || rawMapped === '0') ? 0 : 1;
+
+  db.prepare(`
+    INSERT INTO distributor_offers (
+      offer_id, distributor_id, distributor_name, item_code, medicine_name, pack_size,
+      mrp, ptr_rate, td_pct, cd_pct, scheme_buy, scheme_free, scheme_pct, in_stock, available_qty,
+      is_mapped, pharmarack_store_id, pharmarack_product_code, gst_pct, hidden_ptr, priority_id, net_rate,
+      notes, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(offer_id) DO UPDATE SET
+      distributor_id = excluded.distributor_id,
+      distributor_name = excluded.distributor_name,
+      item_code = excluded.item_code,
+      medicine_name = excluded.medicine_name,
+      pack_size = excluded.pack_size,
+      mrp = excluded.mrp,
+      ptr_rate = excluded.ptr_rate,
+      td_pct = excluded.td_pct,
+      cd_pct = excluded.cd_pct,
+      scheme_buy = excluded.scheme_buy,
+      scheme_free = excluded.scheme_free,
+      scheme_pct = excluded.scheme_pct,
+      in_stock = excluded.in_stock,
+      available_qty = excluded.available_qty,
+      is_mapped = excluded.is_mapped,
+      pharmarack_store_id = excluded.pharmarack_store_id,
+      pharmarack_product_code = excluded.pharmarack_product_code,
+      gst_pct = excluded.gst_pct,
+      hidden_ptr = excluded.hidden_ptr,
+      priority_id = excluded.priority_id,
+      net_rate = excluded.net_rate,
+      notes = excluded.notes,
+      updated_at = excluded.updated_at
+  `).run(
+    offerId,
+    distId,
+    distributorName,
+    String(b.item_code || b.ProductCode || '').trim(),
+    medicineName,
+    String(b.pack_size || b.Packing || '').trim(),
+    round2(b.mrp ?? b.MRP ?? 0),
+    round2(b.ptr_rate ?? b.PTR ?? 0),
+    clampPct(b.td_pct),
+    clampPct(b.cd_pct),
+    scheme.scheme_buy,
+    scheme.scheme_free,
+    round2(scheme.scheme_pct),
+    inStock,
+    availQty,
+    isMapped,
+    String(b.pharmarack_store_id || b.StoreId || '').trim(),
+    String(b.pharmarack_product_code || b.ProductCode || '').trim(),
+    round2(b.gst_pct ?? b.StoreProductGST ?? 0),
+    round2(b.hidden_ptr ?? b.HiddenPTR ?? 0),
+    Math.floor(Number(b.priority_id ?? b._priority ?? 0) || 0),
+    round2(b.net_rate ?? b.NetRate ?? 0),
+    String(b.notes || '').trim(),
+    nowIstIso()
+  );
+  return offerId;
 }
 
 async function dispatchDraftToDistributors(draftId, { distributorName = '', triggeredBy = 'Admin Panel', autoMode = false } = {}) {
@@ -2689,7 +2923,7 @@ async function handleRequest(req, res) {
 
     // 7. Distributor Master Endpoints
     if (req.method === 'GET' && pathname === '/api/distributors') {
-      const rows = db.prepare('SELECT * FROM distributor_master ORDER BY distributor_id ASC').all();
+      const rows = db.prepare('SELECT * FROM distributor_master ORDER BY priority ASC, distributor_name ASC').all();
       return sendJson(res, 200, { ok: true, distributors: rows });
     }
 
@@ -2697,8 +2931,8 @@ async function handleRequest(req, res) {
       const b = await readJsonBody(req);
       const id = b.distributor_id || `DIST-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
       db.prepare(`
-        INSERT INTO distributor_master (distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms, lead_time_days, active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        INSERT INTO distributor_master (distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms, lead_time_days, priority, default_cd_pct, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         ON CONFLICT(distributor_id) DO UPDATE SET
           distributor_name = excluded.distributor_name,
           whatsapp_number = excluded.whatsapp_number,
@@ -2706,6 +2940,8 @@ async function handleRequest(req, res) {
           gstin = excluded.gstin,
           payment_terms = excluded.payment_terms,
           lead_time_days = excluded.lead_time_days,
+          priority = excluded.priority,
+          default_cd_pct = excluded.default_cd_pct,
           active = excluded.active
       `).run(
         id,
@@ -2714,7 +2950,9 @@ async function handleRequest(req, res) {
         String(b.email || '').trim(),
         String(b.gstin || '').trim(),
         String(b.payment_terms || 'Net 30 Days'),
-        Number(b.lead_time_days || 1)
+        Number(b.lead_time_days || 1),
+        Number(b.priority || 999),
+        Math.max(0, Number(b.default_cd_pct || 0))
       );
       logActivity('Distributor_Master', 'info', `Saved distributor ${b.distributor_name}`);
       return sendJson(res, 201, { ok: true, distributor: db.prepare('SELECT * FROM distributor_master WHERE distributor_id = ?').get(id) });
@@ -2739,64 +2977,111 @@ async function handleRequest(req, res) {
 
     if (req.method === 'POST' && pathname === '/api/offers') {
       const b = await readJsonBody(req);
-      const distributorName = String(b.distributor_name || '').trim();
-      const medicineName = String(b.medicine_name || '').trim();
-      if (!distributorName || !medicineName) {
-        return sendJson(res, 400, { error: 'distributor_name and medicine_name are required' });
-      }
-      const scheme = parseSchemeSpec(b.scheme, b.scheme_buy, b.scheme_free, b.scheme_pct);
-      const distRow = db.prepare('SELECT distributor_id FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(distributorName);
-      const keyHash = crypto.createHash('sha1').update(`${distributorName.toLowerCase()}|${normalizeMedKey(medicineName)}`).digest('hex').slice(0, 10).toUpperCase();
-      const offerId = b.offer_id || `OFF-${keyHash}`;
-      const rawAvail = b.available_qty !== undefined && b.available_qty !== '' && b.available_qty !== null ? Number(b.available_qty) : -1;
-      const availQty = Number.isFinite(rawAvail) ? Math.floor(rawAvail) : -1;
-      const inStock = (b.in_stock === false || b.in_stock === 0 || b.in_stock === '0' || availQty === 0) ? 0 : 1;
-      const isMapped = (b.is_mapped === false || b.is_mapped === 0 || b.is_mapped === '0') ? 0 : 1;
-      db.prepare(`
-        INSERT INTO distributor_offers (
-          offer_id, distributor_id, distributor_name, item_code, medicine_name, pack_size,
-          mrp, ptr_rate, td_pct, cd_pct, scheme_buy, scheme_free, scheme_pct, in_stock, available_qty, is_mapped, notes, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(offer_id) DO UPDATE SET
-          distributor_id = excluded.distributor_id,
-          distributor_name = excluded.distributor_name,
-          item_code = excluded.item_code,
-          medicine_name = excluded.medicine_name,
-          pack_size = excluded.pack_size,
-          mrp = excluded.mrp,
-          ptr_rate = excluded.ptr_rate,
-          td_pct = excluded.td_pct,
-          cd_pct = excluded.cd_pct,
-          scheme_buy = excluded.scheme_buy,
-          scheme_free = excluded.scheme_free,
-          scheme_pct = excluded.scheme_pct,
-          in_stock = excluded.in_stock,
-          available_qty = excluded.available_qty,
-          is_mapped = excluded.is_mapped,
-          notes = excluded.notes,
-          updated_at = excluded.updated_at
-      `).run(
-        offerId,
-        distRow ? distRow.distributor_id : String(b.distributor_id || ''),
-        distributorName,
-        String(b.item_code || '').trim(),
-        medicineName,
-        String(b.pack_size || '').trim(),
-        round2(b.mrp || 0),
-        round2(b.ptr_rate || 0),
-        clampPct(b.td_pct),
-        clampPct(b.cd_pct),
-        scheme.scheme_buy,
-        scheme.scheme_free,
-        round2(scheme.scheme_pct),
-        inStock,
-        availQty,
-        isMapped,
-        String(b.notes || '').trim(),
-        nowIstIso()
-      );
-      logActivity('Distributor_Offers', 'info', `Saved quote for ${medicineName} from ${distributorName}`);
+      const offerId = upsertOfferRecord(b);
+      logActivity('Distributor_Offers', 'info', `Saved quote for ${b.medicine_name} from ${b.distributor_name}`);
       return sendJson(res, 201, { ok: true, offer: db.prepare('SELECT * FROM distributor_offers WHERE offer_id = ?').get(offerId) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pharmarack/sync-stores') {
+      const b = await readJsonBody(req);
+      const stores = Array.isArray(b.stores) ? b.stores : [];
+      if (stores.length === 0) {
+        return sendJson(res, 400, { error: 'stores array is required' });
+      }
+      const upsertDist = db.prepare(`
+        INSERT INTO distributor_master (
+          distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms,
+          lead_time_days, active, pharmarack_store_id, party_code, priority
+        ) VALUES (?, ?, ?, '', '', 'Pharmarack Mapped', 1, 1, ?, ?, ?)
+        ON CONFLICT(distributor_id) DO UPDATE SET
+          distributor_name = excluded.distributor_name,
+          whatsapp_number = CASE WHEN excluded.whatsapp_number != '' THEN excluded.whatsapp_number ELSE distributor_master.whatsapp_number END,
+          active = 1,
+          pharmarack_store_id = excluded.pharmarack_store_id,
+          party_code = excluded.party_code,
+          priority = excluded.priority
+      `);
+      const mappedIds = [];
+      let skippedNonMapped = 0;
+      for (const s of stores) {
+        const rawMapped = s.IsMapped ?? s.Ismapped ?? s.is_mapped ?? 0;
+        const isMapped = rawMapped === true || Number(rawMapped) === 1;
+        const name = String(s.StoreName || s.distributor_name || '').trim();
+        const storeId = String(s.StoreId ?? s.pharmarack_store_id ?? '').trim();
+        if (!name || !storeId) continue;
+        if (!isMapped) {
+          skippedNonMapped += 1;
+          continue;
+        }
+        const distId = `PR-${storeId}`;
+        mappedIds.push(distId);
+        const phone = normalizePhone(s.MobileNumber || s.whatsapp_number || '');
+        const partyCode = String(s.PartyCode || '').trim();
+        const priority = Number(s.Priority || 999);
+        // Merge by exact name if an existing manual row has the same distributor_name
+        const existingByName = db.prepare('SELECT distributor_id, whatsapp_number FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(name);
+        if (existingByName && existingByName.distributor_id !== distId) {
+          db.prepare("UPDATE distributor_master SET pharmarack_store_id = ?, party_code = ?, priority = ?, whatsapp_number = CASE WHEN ? != '' THEN ? ELSE whatsapp_number END, active = 1 WHERE distributor_id = ?")
+            .run(storeId, partyCode, priority, phone, phone, existingByName.distributor_id);
+        } else {
+          upsertDist.run(
+            distId,
+            name,
+            phone,
+            storeId,
+            partyCode,
+            priority
+          );
+        }
+      }
+      // Deactivate any previously synced Pharmarack store that is no longer mapped
+      if (mappedIds.length > 0) {
+        const existingPr = db.prepare("SELECT distributor_id FROM distributor_master WHERE distributor_id LIKE 'PR-%'").all();
+        const mappedSet = new Set(mappedIds);
+        for (const r of existingPr) {
+          if (!mappedSet.has(r.distributor_id)) {
+            db.prepare('UPDATE distributor_master SET active = 0 WHERE distributor_id = ?').run(r.distributor_id);
+          }
+        }
+      }
+      logActivity('Pharmarack_Sync', 'success', `Synced ${mappedIds.length} mapped Pharmarack distributor(s) (blocked ${skippedNonMapped} non-mapped)`);
+      return sendJson(res, 200, { ok: true, mapped_synced: mappedIds.length, skipped_non_mapped: skippedNonMapped });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pharmarack/sync-offers') {
+      const b = await readJsonBody(req);
+      const offers = Array.isArray(b.offers) ? b.offers : [];
+      if (offers.length === 0) {
+        return sendJson(res, 400, { error: 'offers array is required' });
+      }
+      const distRows = db.prepare('SELECT distributor_id, distributor_name FROM distributor_master WHERE active = 1').all();
+      const distMap = new Map(distRows.map((d) => [d.distributor_name.toLowerCase(), d.distributor_id]));
+      let mappedCount = 0;
+      let nonMappedCount = 0;
+      for (const off of offers) {
+        const isMapped = Number(off.is_mapped ?? off.IsMapped ?? 0) !== 0;
+        if (isMapped) mappedCount += 1;
+        else nonMappedCount += 1;
+        upsertOfferRecord({
+          ...off,
+          is_mapped: isMapped ? 1 : 0,
+          notes: off.notes || (isMapped ? 'Pharmarack Live (Mapped)' : 'Pharmarack Live (Non-Mapped)'),
+        }, distMap);
+      }
+      let regeneratedDraft = null;
+      if (b.regenerate_draft && fs.existsSync(LATEST_EXPORT_PATH)) {
+        const parsed = await parseSpreadsheetInput({ csv_text: fs.readFileSync(LATEST_EXPORT_PATH, 'utf8'), filename: 'latest_samarth_export.csv' });
+        const resDraft = validateAndGenerateDraftFromParsed(parsed, 'Pharmarack Live Sync');
+        regeneratedDraft = { draft: resDraft.draft, plan: resDraft.plan };
+      }
+      logActivity('Pharmarack_Sync', 'success', `Synced ${mappedCount} mapped + ${nonMappedCount} non-mapped quote(s) from Pharmarack`);
+      return sendJson(res, 200, {
+        ok: true,
+        synced_mapped: mappedCount,
+        synced_non_mapped: nonMappedCount,
+        draft: regeneratedDraft ? regeneratedDraft.draft : null,
+        plan: regeneratedDraft ? regeneratedDraft.plan : null,
+      });
     }
 
     if (req.method === 'POST' && (pathname === '/api/offers/import-csv' || pathname === '/api/offers/import-file')) {
@@ -2889,12 +3174,81 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, result);
     }
 
+    if (req.method === 'POST' && pathname.startsWith('/api/po-drafts/') && pathname.endsWith('/notify-cart-ready')) {
+      const draftId = decodeURIComponent(pathname.slice('/api/po-drafts/'.length, -'/notify-cart-ready'.length));
+      const b = await readJsonBody(req);
+      const row = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId);
+      if (!row) return sendJson(res, 404, { error: 'Draft PO not found' });
+      const plan = JSON.parse(row.plan_json || '{}');
+      if (!b.dry_run) {
+        db.prepare("UPDATE po_drafts SET status = 'Pharmarack_Cart_Ready', updated_at = ? WHERE draft_id = ?").run(nowIstIso(), draftId);
+      }
+
+      const formatInr = (val) => Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
+      const totalMappedItems = mappedDists.reduce((acc, d) => acc + (d.items || []).length, 0);
+      const addedCount = b.added_count !== undefined ? Number(b.added_count) : totalMappedItems;
+      const skippedCount = Number(b.skipped_count || 0);
+      const profile = getProfile(true) || {};
+      const storeName = profile.store_name || 'Samarth Pharmacy';
+      const distBlocks = [];
+      mappedDists.forEach((d, i) => {
+        if (i > 0) distBlocks.push('');
+        distBlocks.push(`*${i + 1}. ${d.distributor_name}* — Approx. Bill: *₹${formatInr(d.estimated_total_inr)}*`);
+        for (const it of (d.items || []).slice(0, 8)) {
+          const itemFree = it.free_units ? ` (+${it.free_units} free)` : '';
+          const schTag = !it.free_units && it.scheme && it.scheme !== 'None' ? ` | ${it.scheme}` : '';
+          const savedTag = it.savings_inr > 0 ? ` | Saved ₹${formatInr(it.savings_inr)}` : '';
+          distBlocks.push(`• ${it.medicine_name}: *${it.order_qty} qty*${itemFree} | Rate ₹${formatInr(it.effective_unit_cost)}${schTag}${savedTag}`);
+        }
+        if ((d.items || []).length > 8) {
+          distBlocks.push(`• ...and ${(d.items || []).length - 8} more item(s)`);
+        }
+      });
+
+      const summaryLines = [
+        `*Pharmarack Cart Ready — ${storeName}*`,
+        `Added *${addedCount} item(s)*${skippedCount ? ` (${skippedCount} skipped)` : ''} from your lowest-cost mapped distributors:`,
+        '',
+        ...(distBlocks.length ? distBlocks : ['No mapped distributor items added.']),
+        '',
+        `*Total Approx. Bill:* ₹${formatInr(plan.net_total_inr)}`,
+        Number(plan.total_savings_inr || 0) > 0 ? `*Total Savings:* ₹${formatInr(plan.total_savings_inr)}` : null,
+        '',
+        '*No order has been placed automatically.*',
+        'Review and confirm your order in Pharmarack Cart:',
+        'https://retailers.pharmarack.com/cart',
+      ].filter((line) => line !== null && line !== undefined).join('\n');
+
+      const targetPhone = normalizePhone(b.to || profile.owner_whatsapp || '');
+      let whatsappSent = false;
+      let waError = '';
+      if (openwa.isLive() && targetPhone) {
+        try {
+          await openwa.sendText(targetPhone, summaryLines);
+          whatsappSent = true;
+        } catch (err) {
+          waError = err.message;
+          logActivity('PharmarackCart', 'warn', `Cart ready WhatsApp notify failed: ${err.message}`);
+        }
+      }
+      logActivity('PharmarackCart', 'success', `Option A Cart Ready for ${draftId}: ${addedCount} item(s), WA summary=${whatsappSent ? `sent to ${targetPhone}` : 'preview'}`);
+      return sendJson(res, 200, {
+        ok: true,
+        draft: db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId),
+        whatsapp_sent: whatsappSent,
+        target_phone: targetPhone,
+        wa_error: waError,
+        summary_text: summaryLines,
+      });
+    }
+
     if (req.method === 'PATCH' && pathname.startsWith('/api/po-drafts/')) {
       const draftId = decodeURIComponent(pathname.slice('/api/po-drafts/'.length));
       const row = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId);
       if (!row) return sendJson(res, 404, { error: 'Draft PO not found' });
       const b = await readJsonBody(req);
-      const allowedStatuses = new Set(['Draft', 'Saved', 'Exported_Pharmarack', 'Dispatched', 'Cancelled']);
+      const allowedStatuses = new Set(['Draft', 'Saved', 'Exported_Pharmarack', 'Pharmarack_Cart_Ready', 'Dispatched', 'Cancelled']);
       const nextStatus = b.status && allowedStatuses.has(b.status) ? b.status : row.status;
       if (b.status && !allowedStatuses.has(b.status)) {
         return sendJson(res, 400, { error: `Invalid draft status: ${b.status}` });
@@ -3236,7 +3590,7 @@ server.listen(PORT, HOST, () => {
   if (startupProfile.needs_setup) {
     console.warn('Business profile is incomplete. Open the Admin Panel > Settings and enter the pharmacy details.');
   }
-  if (process.env.OPENWA_AUTO_START === 'true') {
+  if (process.env.OPENWA_AUTO_START === 'true' || openwa.hasPersistedSession()) {
     openwa.start().catch((err) => console.error('OpenWA auto-start error:', err.message));
   }
   const folderWatchTimer = setInterval(() => {

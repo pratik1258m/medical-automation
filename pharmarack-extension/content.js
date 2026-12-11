@@ -2,6 +2,159 @@
   if (window.__samarthPharmarackHooked) return;
   window.__samarthPharmarackHooked = true;
 
+  const PR_API = 'https://pharmretail-api.pharmarack.com';
+  const PR_SEARCH = 'https://pharmretail-elasticsearch.pharmarack.com/open-search/api/v2/search';
+
+  function getAuthHeaders() {
+    const token = localStorage.getItem('token') || '';
+    if (!token) throw new Error('Not logged into Pharmarack Web (token missing). Please log in at retailers.pharmarack.com first.');
+    return {
+      authorization: `Bearer ${token}`,
+      devicetype: 'web',
+      accept: 'application/json, text/plain, */*',
+      'content-type': 'application/json',
+    };
+  }
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  window.__pharmarackSyncMappedStores = async () => {
+    const headers = getAuthHeaders();
+    const resp = await fetch(`${PR_API}/user/api/v2/store-list`, { method: 'GET', headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.Message || `Pharmarack store-list HTTP ${resp.status}`);
+    const stores = (data.data && Array.isArray(data.data.Stores)) ? data.data.Stores : (Array.isArray(data.Stores) ? data.Stores : []);
+    return { ok: true, total: stores.length, stores };
+  };
+
+  window.__pharmarackSearchQuotes = async (keywords = []) => {
+    const headers = getAuthHeaders();
+    const offers = [];
+    const seen = new Set();
+    const uniqueTerms = Array.from(new Set((keywords || []).map((k) => String(k || '').trim()).filter(Boolean)));
+
+    for (let i = 0; i < uniqueTerms.length; i += 1) {
+      const kw = uniqueTerms[i];
+      if (i > 0) await sleep(750);
+      const resp = await fetch(PR_SEARCH, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          SearchKeyword: kw,
+          StoreId: [],
+          NonMappedStoreId: [],
+          Count: 50,
+          SkipCount: 0,
+          isMappedSearch: null,
+          IsStock: 2,
+          IsScheme: 2,
+          IsSort: 1,
+          SearchMode: 0,
+          CartSource: 'MOVP',
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json.Message || `Search failed for "${kw}" (HTTP ${resp.status})`);
+      const rows = Array.isArray(json.data) ? json.data : [];
+      for (const r of rows) {
+        const storeId = String(r.StoreId ?? '').trim();
+        const storeName = String(r.StoreName || '').trim();
+        const prodName = String(r.ProductName || r.ProductFullName || kw).trim();
+        if (!storeName || !prodName) continue;
+        const key = `${storeId || storeName.toLowerCase()}|${prodName.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const stockNum = Number(r.Stock);
+        const availQty = Number.isFinite(stockNum) ? Math.floor(stockNum) : -1;
+        const inStock = Number(r.StockFlag ?? 1) !== 0 && availQty !== 0;
+
+        offers.push({
+          StoreId: storeId,
+          StoreName: storeName,
+          IsMapped: Number(r.IsMapped ?? 0) === 1 ? 1 : 0,
+          ProductCode: String(r.ProductCode || r.DisplayProductCode || '').trim(),
+          ProductName: prodName,
+          Packing: String(r.Packing || '').trim(),
+          MRP: Number(r.MRP || 0),
+          PTR: Number(r.PTR || 0),
+          HiddenPTR: Number(r.HiddenPTR || r.PTR || 0),
+          NetRate: Number(r.NetRate || 0),
+          Scheme: String(r.Scheme || '').trim(),
+          DiscountPercentScheme: Number(r.DiscountPercentScheme || 0),
+          StoreProductGST: Number(r.StoreProductGST || 0),
+          Stock: availQty,
+          in_stock: inStock ? 1 : 0,
+          _priority: Number(r._priority || r.StorePriority || 0),
+        });
+      }
+    }
+    return { ok: true, searched: uniqueTerms.length, offers };
+  };
+
+  // Option A ONLY: Adds lowest-cost MAPPED items to Pharmarack Cart. Never places or submits an order.
+  window.__pharmarackAddDraftToCart = async (items = []) => {
+    const headers = getAuthHeaders();
+    const cartResp = await fetch(`${PR_API}/cart/api/v1/GetUserCartDetails`, { method: 'GET', headers });
+    const cartData = await cartResp.json().catch(() => ({}));
+    const existingKeys = new Set();
+    if (cartResp.ok && Array.isArray(cartData.IList)) {
+      for (const distGroup of cartData.IList) {
+        for (const li of (distGroup.lineItems || [])) {
+          existingKeys.add(`${String(li.StoreId)}|${String(li.ProductCode)}`);
+        }
+      }
+    }
+
+    const added = [];
+    const skipped = [];
+    const errors = [];
+
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (it.is_mapped === false || !it.pharmarack_store_id || !it.pharmarack_product_code) {
+        skipped.push({ medicine_name: it.medicine_name, reason: 'Not mapped or missing Pharmarack StoreId/ProductCode' });
+        continue;
+      }
+      const key = `${String(it.pharmarack_store_id)}|${String(it.pharmarack_product_code)}`;
+      if (existingKeys.has(key)) {
+        skipped.push({ medicine_name: it.medicine_name, reason: 'Already in Pharmarack cart' });
+        continue;
+      }
+      if (i > 0) await sleep(500);
+      const payload = {
+        StoreId: Number(it.pharmarack_store_id) || it.pharmarack_store_id,
+        Quantity: Number(it.order_qty || 1),
+        ProductCode: String(it.pharmarack_product_code),
+        PTR: Number(it.ptr_rate || 0),
+        HiddenPTR: Number(it.hidden_ptr || it.ptr_rate || 0),
+        GSTPercentage: Number(it.gst_pct || 0),
+        CartSource: 'MOVP',
+        IsDODProductCheck: 1,
+        IsDODPreferenceSet: 0,
+        IsDODProductSelected: 0,
+        isSponsored: false,
+        priorityId: Number(it.priority_id || 0) || undefined,
+        IsMapped: 1,
+      };
+      const addResp = await fetch(`${PR_API}/cart/api/v1/AddUserProductCartDetail`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const addJson = await addResp.json().catch(() => ({}));
+      if (addResp.ok && Number(addJson.code ?? addJson.StatusCode ?? 200) === 200) {
+        added.push({ medicine_name: it.medicine_name, distributor: it.selected_distributor_name, qty: it.order_qty });
+      } else {
+        errors.push({ medicine_name: it.medicine_name, error: addJson.Message || addJson.message || `HTTP ${addResp.status}` });
+      }
+    }
+
+    return { ok: errors.length === 0, added, skipped, errors };
+  };
+
   function parseOfferFromTextBlock(text, fallbackMed) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
     if (!clean) return null;
@@ -13,7 +166,7 @@
     const mrpMatch = clean.match(/MRP[:\s₹Rs.]*(\d+(?:\.\d{1,2})?)/i);
     const tdMatch = clean.match(/TD[:\s]*(\d+(?:\.\d+)?)\s*%/i);
     const cdMatch = clean.match(/CD[:\s]*(\d+(?:\.\d+)?)\s*%/i);
-    const schemeMatch = clean.match(/(?:Scheme|Free|Sch)[:\s]*(\d+\s*\+\s*\d+|\d+(?:\.\d+)?\s*%)/i);
+    const schemeMatch = clean.match(/(?:Scheme|Free|Sch)[:\s]*(\d+\s*\+\s*\d+(?:\.\d+)?%?|\d+(?:\.\d+)?\s*%)/i);
     const qtyMatch = clean.match(/(?:Stock|Avail(?:able)?\s*Qty)[:\s]*(\d+)/i);
     const oos = /out\s*of\s*stock|not\s*available|unavailable|\bOOS\b/i.test(clean);
 

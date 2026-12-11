@@ -1,1995 +1,774 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full bg-slate-50 antialiased">
+<html lang="en" class="h-full">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Samarth Pharmacy AI — Control Center</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d9488'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-size='28' font-weight='800'%3ERx%3C/text%3E%3C/svg%3E" />
-
-  <!-- Tailwind CSS -->
+  <title>Samarth Pharmacy — Ordering Assistant</title>
+  <link rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='32' fill='%2313293d'/%3E%3Cpath d='M32 14a12 12 0 0 1 8.5 20.5l-14 14A12 12 0 0 1 9.5 31.500l14-14A12 12 0 0 1 32 14z' fill='%23ff6b5b'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            tealbrand: {
-              50: '#f0fdfa',
-              100: '#ccfbf1',
-              500: '#14b8a6',
-              600: '#0d9488',
-              700: '#0f766e',
-              900: '#134e4a',
-            },
-          },
-          fontFamily: {
-            sans: ['-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'Inter', 'sans-serif'],
-          },
-        },
-      },
-    };
-  </script>
-
-  <!-- Swiper.js CSS -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.css" />
-
-  <!-- Lucide Icons + Swiper.js + Alpine.js -->
-  <script src="https://cdn.jsdelivr.net/npm/lucide@0.468.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.js"></script>
+  <script>tailwind.config = { theme: { extend: { colors: { ink: '#13293d', coral: '#ff6b5b', mint: '#17a589', fog: '#eef2f6' }, fontFamily: { sans: ['"DM Sans"', '"Segoe UI"', 'sans-serif'], display: ['"Bricolage Grotesque"', '"DM Sans"', 'sans-serif'] } } } }</script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
-
   <style>
-    [x-cloak] { display: none !important; }
-    .swiper-pagination-bullet-active { background: #0d9488 !important; }
-    .swiper-button-next, .swiper-button-prev {
-      width: 34px !important; height: 34px !important;
-      border-radius: 9999px; background: #ffffff;
-      border: 1px solid #e2e8f0; color: #0f172a !important;
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+    :root {
+      color-scheme: light
     }
-    .swiper-button-next::after, .swiper-button-prev::after { font-size: 13px !important; font-weight: 700; }
-    .qr-svg svg, .qr-svg img { width: 100%; height: 100%; display: block; border-radius: 0.75rem; }
 
-    /* Keyboard accessibility: every interactive control gets a visible focus ring */
-    :focus-visible { outline: 2px solid #0d9488; outline-offset: 2px; border-radius: 0.5rem; }
-    button:disabled { cursor: not-allowed; }
+    [x-cloak] {
+      display: none !important
+    }
 
-    /* Long tables keep their header visible while scrolling */
-    .sticky-head th { position: sticky; top: 0; z-index: 5; background: #f8fafc; }
+    body {
+      background: #eef2f6;
+      color: #13293d
+    }
 
-    /* Respect users who ask the OS for less motion */
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    :focus-visible {
+      outline: 3px solid #ff6b5b;
+      outline-offset: 2px;
+      border-radius: .6rem
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: .45
+    }
+
+    .btn {
+      padding: .7rem 1.2rem;
+      border-radius: 9999px;
+      font-weight: 700;
+      font-size: .9rem;
+      transition: transform .12s, background .15s
+    }
+
+    .btn:active:not(:disabled) {
+      transform: scale(.97)
+    }
+
+    .b-main {
+      background: #13293d;
+      color: #fff
+    }
+
+    .b-main:hover:not(:disabled) {
+      background: #1d3b57
+    }
+
+    .b-coral {
+      background: #ff6b5b;
+      color: #13293d
+    }
+
+    .b-coral:hover:not(:disabled) {
+      background: #ff8173
+    }
+
+    .b-line {
+      background: #fff;
+      border: 1.5px solid #cbd5df;
+      color: #13293d
+    }
+
+    .b-line:hover:not(:disabled) {
+      background: #f6f8fa
+    }
+
+    .inp {
+      width: 100%;
+      padding: .65rem .85rem;
+      border: 1.5px solid #cbd5df;
+      border-radius: .8rem;
+      background: #fff;
+      font-size: .95rem
+    }
+
+    .inp:focus {
+      border-color: #13293d
+    }
+
+    .pane {
+      background: #fff;
+      border-radius: 1.25rem;
+      padding: 1.4rem
+    }
+
+    .tog {
+      width: 3rem;
+      height: 1.65rem;
+      border-radius: 9999px;
+      background: #cbd5df;
+      position: relative;
+      transition: background .15s;
+      flex-shrink: 0
+    }
+
+    .tog::after {
+      content: '';
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 1.2rem;
+      height: 1.2rem;
+      border-radius: 9999px;
+      background: #fff;
+      transition: transform .15s
+    }
+
+    .peer:checked+.tog {
+      background: #17a589
+    }
+
+    .peer:checked+.tog::after {
+      transform: translateX(1.35rem)
+    }
+
+    .drop {
+      border: 2.5px dashed #ff6b5b88;
+      transition: background .15s, border-color .15s
+    }
+
+    .drop.over {
+      background: #ff6b5b22;
+      border-color: #ff6b5b
+    }
+
+    .h {
+      font-family: 'Bricolage Grotesque', 'DM Sans', sans-serif;
+      letter-spacing: -.01em
+    }
+
+    @media (prefers-reduced-motion:reduce) {
+      * {
+        transition-duration: .01ms !important
+      }
     }
   </style>
 </head>
-<body class="h-full text-slate-900" x-data="pharmacyApp()" x-init="init()" x-cloak>
-  <a
-    href="#main-content"
-    class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-slate-900 focus:text-white focus:text-xs focus:font-semibold"
-  >Skip to content</a>
-  <div class="min-h-full flex bg-slate-50">
-    <!-- Mobile Sidebar Backdrop -->
-    <div
-      x-show="mobileNavOpen"
-      x-transition.opacity
-      @click="mobileNavOpen = false"
-      class="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-xs lg:hidden"
-    ></div>
 
-    <!-- Left Navigation Sidebar (Router Links) -->
-    <aside
-      :class="mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'"
-      class="fixed inset-y-0 left-0 z-40 w-64 bg-slate-950 text-slate-100 flex flex-col transition-transform duration-200 lg:static lg:shrink-0"
-    >
-      <div class="px-5 py-5 border-b border-slate-800/80 flex items-center gap-3">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-tealbrand-500 to-tealbrand-700 grid place-items-center font-extrabold text-white shadow-sm">
-          Rx
-        </div>
-        <div class="min-w-0">
-          <div class="font-semibold text-sm truncate" x-text="profile.store_name || 'Pharmacy Admin'"></div>
-          <div class="text-xs text-slate-400 truncate" x-text="profile.owner_name || 'Admin Panel'"></div>
-        </div>
-      </div>
+<body class="h-full font-sans antialiased" x-data="app()" x-init="init()" x-cloak>
+  <a href="#main"
+    class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-ink focus:text-white focus:px-4 focus:py-2 focus:rounded-full">Skip
+    to content</a>
 
-      <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Primary Navigation">
-        <template x-for="item in navItems" :key="item.route">
-          <a
-            :href="'#/' + item.route"
-            @click.prevent="navigate(item.route)"
-            :class="route === item.route
-              ? 'bg-tealbrand-600/20 text-tealbrand-100 border border-tealbrand-500/30'
-              : 'text-slate-300 hover:bg-slate-900 hover:text-white border border-transparent'"
-            :aria-current="route === item.route ? 'page' : 'false'"
-            class="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors"
-          >
-            <span class="flex items-center gap-3">
-              <i :data-lucide="item.icon" class="w-4 h-4 shrink-0"></i>
-              <span x-text="item.label"></span>
-            </span>
-            <span
-              x-show="badgeCount(item.route) > 0"
-              class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-500/20 text-amber-300"
-              x-text="badgeCount(item.route)"
-            ></span>
-          </a>
-        </template>
-      </nav>
-
-      <!-- Live System Footer in Sidebar -->
-      <div class="p-4 border-t border-slate-800/80 space-y-2.5 text-xs">
-        <div class="flex items-center justify-between text-slate-300">
-          <span class="flex items-center gap-2">
-            <span :class="health.n8n?.online ? 'bg-emerald-400' : 'bg-rose-400'" class="w-2 h-2 rounded-full"></span>
-            Colima n8n
-          </span>
-          <span class="font-mono text-slate-400" x-text="health.n8n?.online ? 'Online' : 'Offline'"></span>
-        </div>
-        <div class="flex items-center justify-between text-slate-300">
-          <span class="flex items-center gap-2">
-            <span
-              :class="health.openwa?.status === 'CONNECTED' ? 'bg-emerald-400' : health.openwa?.status === 'QR_READY' ? 'bg-amber-400 animate-pulse' : 'bg-slate-500'"
-              class="w-2 h-2 rounded-full"
-            ></span>
-            OpenWA
-          </span>
-          <span class="font-mono text-slate-400" x-text="health.openwa?.status || 'STOPPED'"></span>
-        </div>
-        <a
-          :href="profile.n8n_base_url || 'http://localhost:5679'"
-          target="_blank"
-          rel="noopener"
-          class="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium transition"
-        >
-          <span>Open n8n Editor</span>
-          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+  <!-- Desktop rail -->
+  <aside class="hidden lg:flex fixed inset-y-0 left-0 w-60 bg-ink text-white flex-col p-5 z-30">
+    <div class="mb-8">
+      <div class="h text-xl font-extrabold leading-tight" x-text="profile.store_name || 'Your Pharmacy'"></div>
+      <div class="text-sm text-white/60 mt-1">Ordering assistant</div>
+    </div>
+    <nav class="space-y-1 flex-1" aria-label="Main">
+      <template x-for="t in tabs" :key="t.id">
+        <a :href="'#/' + t.id" @click.prevent="go(t.id)" :aria-current="route === t.id ? 'page' : 'false'"
+          :class="route === t.id ? 'bg-white text-ink' : 'text-white/80 hover:bg-white/10'"
+          class="flex items-center justify-between px-4 py-3 rounded-full font-semibold text-[15px] transition-colors">
+          <span x-text="t.label"></span>
+          <span x-show="t.id === 'orders' && pending().length"
+            class="bg-coral text-ink text-xs font-bold rounded-full px-2" x-text="pending().length"></span>
         </a>
-      </div>
-    </aside>
-
-    <!-- Main Workspace -->
-    <div class="flex-1 flex flex-col min-w-0">
-      <!-- Clean Top Header -->
-      <header class="sticky top-0 z-20 bg-white/90 backdrop-blur border-b border-slate-200 px-5 lg:px-8 py-3.5 flex items-center justify-between gap-4">
-        <div class="flex items-center gap-3">
-          <button
-            type="button"
-            @click="mobileNavOpen = true"
-            class="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-            aria-label="Open menu"
-          >
-            <i data-lucide="menu" class="w-5 h-5"></i>
-          </button>
-          <div>
-            <h1 class="text-base sm:text-lg font-bold text-slate-900" x-text="currentNav().title"></h1>
-            <p class="text-xs text-slate-500 hidden sm:block" x-text="currentNav().subtitle"></p>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-2.5">
-          <button
-            type="button"
-            @click="navigate('whatsapp')"
-            :class="health.openwa?.status === 'CONNECTED'
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-              : health.openwa?.status === 'QR_READY'
-              ? 'bg-amber-50 text-amber-800 border-amber-200'
-              : 'bg-slate-100 text-slate-700 border-slate-200'"
-            class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-semibold transition hover:opacity-90"
-          >
-            <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
-            <span x-text="'WhatsApp: ' + (health.openwa?.status || 'STOPPED')"></span>
-          </button>
-
-          <button
-            type="button"
-            @click="refreshAll(true)"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
-          >
-            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-            <span class="hidden sm:inline">Refresh</span>
-          </button>
-          <span
-            class="hidden md:inline text-[11px] text-slate-400 font-mono tabular-nums"
-            x-text="lastSyncedAt ? 'Synced ' + lastSyncedAt : 'Syncing...'"
-          ></span>
-        </div>
-      </header>
-
-      <!-- Route Content Canvas -->
-      <main id="main-content" class="flex-1 p-5 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-
-        <!-- First-run setup banner: shown until the pharmacy's real details are saved -->
-        <div
-          x-show="profile.needs_setup"
-          x-cloak
-          class="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div class="flex items-start gap-3">
-            <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-600 shrink-0"></i>
-            <div>
-              <div class="text-sm font-bold text-amber-900">Finish setting up this pharmacy</div>
-              <div class="text-xs text-amber-800">Add the store name, owner WhatsApp number and drug licence number so automated distributor purchase orders and owner alerts carry real details.</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            @click="navigate('settings')"
-            class="shrink-0 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition"
-          >
-            Open Settings
-          </button>
-        </div>
-
-        <!-- ==================== ROUTE: OVERVIEW ==================== -->
-        <section x-show="route === 'overview'" class="space-y-6">
-          <!-- Calm Business Summary Card -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div class="space-y-1">
-              <div class="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-tealbrand-50 text-tealbrand-700 text-xs font-semibold">
-                <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
-                <span x-text="profile.samarth_version || 'Samarth Pharmacy ERP'"></span>
-              </div>
-              <h2 class="text-xl font-bold text-slate-900" x-text="profile.store_name || 'Pharmacy not configured yet'"></h2>
-              <p class="text-sm text-slate-600">
-                <span x-text="profile.owner_name"></span> •
-                DL: <span class="font-mono" x-text="profile.drug_license_no"></span> •
-                GSTIN: <span class="font-mono" x-text="profile.gstin"></span>
-              </p>
-              <p class="text-xs text-slate-500" x-text="profile.address"></p>
-            </div>
-            <div class="flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                @click="navigate('whatsapp')"
-                class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-sm font-semibold shadow-xs transition"
-              >
-                <i data-lucide="message-circle" class="w-4 h-4"></i>
-                <span x-text="health.openwa?.status === 'CONNECTED' ? 'WhatsApp Connected' : 'Connect WhatsApp'"></span>
-              </button>
-              <button
-                type="button"
-                @click="navigate('settings')"
-                class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition"
-              >
-                <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
-                <span>Edit Store Details</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Pending PO Approval Banner (shown only when Owner action needed) -->
-          <div
-            x-show="pendingApprovals().length > 0"
-            class="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          >
-            <div class="flex items-center gap-3">
-              <span class="p-2.5 rounded-xl bg-amber-100 text-amber-800"><i data-lucide="bell-ring" class="w-5 h-5"></i></span>
-              <div>
-                <div class="text-sm font-bold text-amber-950" x-text="pendingApprovals().length + ' Purchase Order Batch Waiting for Owner Approval'"></div>
-                <div class="text-xs text-amber-800">Paused at Workflow 2 Wait gate. Review quantities and approve with 1 click.</div>
-              </div>
-            </div>
-            <button type="button" @click="navigate('po-automation')" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0">
-              Review &amp; Approve POs
-            </button>
-          </div>
-
-          <!-- Go-live checklist: disappears once the pharmacy is fully operational -->
-          <div x-show="!goLiveComplete()" x-cloak class="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
-            <div class="flex items-start justify-between gap-3">
-              <div>
-                <h2 class="text-sm font-bold text-slate-900">Go-live checklist</h2>
-                <p class="text-xs text-slate-500" x-text="goLiveDoneCount() + ' of 4 steps complete - finish these so lowest-cost distributor POs dispatch automatically'" ></p>
-              </div>
-              <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-tealbrand-50 text-tealbrand-700 shrink-0" x-text="goLiveDoneCount() + '/4'"></span>
-            </div>
-            <ol class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <template x-for="step in goLiveSteps()" :key="step.key">
-                <li
-                  class="flex items-start gap-3 p-3 rounded-xl border"
-                  :class="step.done ? 'border-emerald-200 bg-emerald-50/60' : 'border-slate-200 bg-slate-50/70'"
-                >
-                  <span
-                    class="w-5 h-5 rounded-full grid place-items-center text-[11px] font-bold shrink-0"
-                    :class="step.done ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-500'"
-                    x-text="step.done ? '✓' : step.n"
-                  ></span>
-                  <div class="min-w-0 flex-1">
-                    <div class="text-xs font-semibold text-slate-900" x-text="step.title"></div>
-                    <div class="text-[11px] text-slate-500" x-text="step.hint"></div>
-                  </div>
-                  <button
-                    type="button"
-                    x-show="!step.done"
-                    @click="step.action()"
-                    class="text-[11px] font-semibold text-tealbrand-700 hover:underline shrink-0"
-                    x-text="step.cta"
-                  ></button>
-                </li>
-              </template>
-            </ol>
-          </div>
-
-          <!-- 4 Clean Procurement & Profit KPIs -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <button type="button" @click="navigate('distributors')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Active Distributors</span>
-                <span class="p-2 rounded-xl bg-tealbrand-50 text-tealbrand-600"><i data-lucide="truck" class="w-4 h-4"></i></span>
-              </div>
-              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.distributors ?? 0"></div>
-              <div class="mt-1 text-xs text-slate-500" x-text="(health.counts?.offers ?? 0) + ' rate & scheme quotes'"></div>
-            </button>
-
-            <button type="button" @click="navigate('po-automation')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Draft &amp; Queued POs</span>
-                <span class="p-2 rounded-xl bg-amber-50 text-amber-600"><i data-lucide="clipboard-check" class="w-4 h-4"></i></span>
-              </div>
-              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.draft_pos ?? 0"></div>
-              <div class="mt-1 text-xs text-slate-500" x-text="(health.counts?.pending_approvals ?? 0) + ' n8n approvals waiting'"></div>
-            </button>
-
-            <button type="button" @click="navigate('po-automation')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Distributor POs Sent</span>
-                <span class="p-2 rounded-xl bg-sky-50 text-sky-600"><i data-lucide="send" class="w-4 h-4"></i></span>
-              </div>
-              <div class="mt-3 text-3xl font-bold tabular-nums" x-text="health.counts?.sent_pos ?? 0"></div>
-              <div class="mt-1 text-xs text-slate-500" x-text="profile.auto_dispatch_po ? 'Auto-order lowest cost: ON' : 'Manual dispatch mode'"></div>
-            </button>
-
-            <button type="button" @click="navigate('po-automation')" class="text-left bg-white rounded-2xl border border-slate-200 p-5 hover:border-tealbrand-500/50 transition shadow-xs">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Purchase Savings</span>
-                <span class="p-2 rounded-xl bg-emerald-50 text-emerald-600"><i data-lucide="trending-up" class="w-4 h-4"></i></span>
-              </div>
-              <div class="mt-3 text-3xl font-bold tabular-nums text-emerald-700" x-text="'Rs. ' + (health.counts?.total_savings_inr ?? 0)"></div>
-              <div class="mt-1 text-xs text-slate-500" x-text="'Est. profit Rs. ' + (health.counts?.total_profit_inr ?? 0)"></div>
-            </button>
-          </div>
-
-          <!-- Swiper.js Carousel: Automation Pipelines -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
-            <div class="flex items-center justify-between mb-4">
-              <div>
-                <h2 class="text-base font-bold text-slate-900">Distributor Automation Pipelines</h2>
-                <p class="text-xs text-slate-500">Automatic lowest-cost supplier selection, scheme profit optimization &amp; WhatsApp dispatch</p>
-              </div>
-              <div class="flex items-center gap-2">
-                <button type="button" class="wf-prev p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
-                <button type="button" class="wf-next p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
-              </div>
-            </div>
-
-            <div class="swiper" id="workflowSwiper">
-              <div class="swiper-wrapper pb-10">
-                <!-- Slide 1: Lowest-Cost Auto Dispatch -->
-                <div class="swiper-slide h-auto">
-                  <div class="h-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 flex flex-col justify-between gap-4">
-                    <div>
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Auto-Order Lowest Cost</span>
-                        <label class="relative inline-flex items-center cursor-pointer">
-                          <input type="checkbox" class="sr-only peer" x-model="profile.auto_dispatch_po" @change="saveConfig()" />
-                          <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
-                        </label>
-                      </div>
-                      <h3 class="mt-3 font-bold text-slate-900">Automatic Distributor Dispatch</h3>
-                      <p class="mt-1 text-xs text-slate-600 leading-relaxed">
-                        Compares PTR, TD%, CD%, free-strip schemes &amp; stock across distributors and automatically orders from the cheapest supplier.
-                      </p>
-                    </div>
-                    <div class="flex gap-2">
-                      <button type="button" @click="navigate('po-automation')" class="flex-1 px-3 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Open PO Comparison</button>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Slide 2: Samarth Export Watch & 8 PM Cron -->
-                <div class="swiper-slide h-auto">
-                  <div class="h-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 flex flex-col justify-between gap-4">
-                    <div>
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Folder Watch &amp; 8:00 PM IST</span>
-                        <label class="relative inline-flex items-center cursor-pointer">
-                          <input type="checkbox" class="sr-only peer" x-model="profile.workflow2_enabled" @change="saveConfig()" />
-                          <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
-                        </label>
-                      </div>
-                      <h3 class="mt-3 font-bold text-slate-900">Samarth Stock Sync &amp; 21-Day Planner</h3>
-                      <p class="mt-1 text-xs text-slate-600 leading-relaxed">
-                        Watches your Samarth export folder every 30s &amp; 8 PM IST, computes optimal reorder quantities, and saves Pharmarack/WhatsApp POs.
-                      </p>
-                    </div>
-                    <div class="flex gap-2">
-                      <button type="button" @click="scanSamarthFolder()" class="flex-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">Scan Folder Now</button>
-                      <button type="button" @click="navigate('po-automation')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold">Upload CSV</button>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Slide 3: OpenWA Pairing -->
-                <div class="swiper-slide h-auto">
-                  <div class="h-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 flex flex-col justify-between gap-4">
-                    <div>
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-800">@open-wa/wa-automate</span>
-                        <span class="text-xs font-mono text-slate-500" x-text="health.openwa?.status || 'STOPPED'"></span>
-                      </div>
-                      <h3 class="mt-3 font-bold text-slate-900">Distributor WhatsApp Bridge</h3>
-                      <p class="mt-1 text-xs text-slate-600 leading-relaxed">
-                        Ingests distributor CSV/XLSX rate sheets sent on WhatsApp and dispatches lowest-cost POs with anti-ban cooldown protection.
-                      </p>
-                    </div>
-                    <div class="flex gap-2">
-                      <button type="button" @click="navigate('whatsapp')" class="flex-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Open QR &amp; Controls</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="swiper-pagination"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- ==================== ROUTE: PO AUTOMATION & APPROVALS (W2) ==================== -->
-        <section x-show="route === 'po-automation'" class="space-y-6">
-          <!-- Samarth CSV Trigger + Folder Scan + Client Demo Card -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div class="space-y-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="px-2.5 py-0.5 rounded-full bg-tealbrand-100 text-tealbrand-800 text-xs font-semibold">Samarth CSV + Best-Deal CD/TD/Scheme Engine</span>
-                  <span
-                    :class="profile.auto_dispatch_po ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'"
-                    class="px-2.5 py-0.5 rounded-full text-xs font-semibold"
-                    x-text="profile.auto_dispatch_po ? 'Auto-Order Lowest Cost: ON' : 'Draft Review Mode'"
-                  ></span>
-                  <span
-                    :class="profile.only_mapped_distributors !== false ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'"
-                    class="px-2.5 py-0.5 rounded-full text-xs font-semibold"
-                    x-text="profile.only_mapped_distributors !== false ? 'Mapped Distributors Only' : 'All Distributors'"
-                  ></span>
-                </div>
-                <h2 class="text-lg font-bold text-slate-900">Automated Lowest-Cost Distributor Ordering</h2>
-                <p class="text-xs text-slate-500">Upload a Samarth stock/sales CSV or auto-scan your export folder. Picks the lowest effective landed cost (PTR, TD%, CD%, schemes) across in-stock distributors to maximize profit and dispatch POs automatically.</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  :disabled="loadingDemo"
-                  @click="loadClientDemo()"
-                  class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-semibold"
-                  x-text="loadingDemo ? 'Loading Demo...' : 'Load Client Demo (Samarth + Pharmarack)'"
-                ></button>
-                <button
-                  type="button"
-                  x-show="poDrafts.some(d => String(d.source || '').startsWith('Client Demo'))"
-                  @click="clearClientDemo()"
-                  class="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-                >Clear Demo</button>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
-              <div class="flex flex-wrap items-center gap-2.5">
-                <label class="flex items-center gap-2.5">
-                  <input
-                    id="samarthCsvInput"
-                    type="file"
-                    accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    @change="onCsvPicked($event)"
-                    class="text-xs file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-slate-100 file:text-slate-700 file:font-semibold hover:file:bg-slate-200"
-                  />
-                  <span x-show="csvFileName" x-cloak class="text-[11px] font-mono text-slate-600 truncate max-w-[16rem]" x-text="csvFileName"></span>
-                </label>
-                <button
-                  type="button"
-                  :disabled="processingCsv || !csvFileName"
-                  @click="triggerWorkflow2()"
-                  class="px-4 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 disabled:opacity-50 text-white text-xs font-semibold"
-                  x-text="processingCsv ? 'Processing...' : 'Upload & Generate Draft PO'"
-                ></button>
-              </div>
-              <button
-                type="button"
-                @click="scanSamarthFolder()"
-                class="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-              >Scan Samarth Export Folder</button>
-            </div>
-          </div>
-
-          <!-- Draft Purchase Orders & CD/TD/Scheme Comparison Workspace -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 class="text-base font-bold text-slate-900">Draft Purchase Orders &amp; Rate/Scheme Comparison</h2>
-                <p class="text-xs text-slate-500">Review cheapest effective net cost per item, override distributor or qty if needed, save draft, or export Pharmarack CSV</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2" x-show="poDrafts.length > 0">
-                <select
-                  x-model="activeDraftId"
-                  @change="onSelectDraft()"
-                  class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-mono bg-white"
-                >
-                  <template x-for="d in poDrafts" :key="d.draft_id">
-                    <option :value="d.draft_id" x-text="d.draft_id + ' (' + d.status + ' • ' + d.low_stock_items_count + ' items)'"></option>
-                  </template>
-                </select>
-              </div>
-            </div>
-
-            <template x-if="!activeDraft()">
-              <div class="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500 space-y-2">
-                <div>No Draft POs yet. Upload a Samarth CSV above or click <strong>Load Client Demo</strong> to preview multi-distributor CD/TD &amp; scheme comparison.</div>
-              </div>
-            </template>
-
-            <template x-if="activeDraft()">
-              <div class="space-y-5">
-                <!-- Draft KPI Strip -->
-                <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
-                  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Low-Stock Items</div>
-                    <div class="text-lg font-extrabold text-slate-900 mt-0.5" x-text="activeDraftPlan().low_stock_items_count + ' / ' + activeDraftPlan().total_items_scanned"></div>
-                    <div class="text-[11px] text-slate-500" x-text="(activeDraftPlan().skipped_above_threshold_count || 0) + ' healthy skipped'"></div>
-                  </div>
-                  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Order + Free Units</div>
-                    <div class="text-lg font-extrabold text-slate-900 mt-0.5" x-text="activeDraftPlan().total_units + ' units'"></div>
-                    <div class="text-[11px] text-emerald-700 font-semibold" x-text="'+' + totalFreeUnits(activeDraftPlan()) + ' free scheme units'"></div>
-                  </div>
-                  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                    <div class="text-[11px] font-semibold text-slate-500 uppercase">Est. Net Cost</div>
-                    <div class="text-lg font-extrabold text-tealbrand-700 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().net_total_inr || 0)"></div>
-                    <div class="text-[11px] text-slate-500 line-through" x-text="'Gross Rs. ' + (activeDraftPlan().gross_total_inr || 0)"></div>
-                  </div>
-                  <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-                    <div class="text-[11px] font-semibold text-emerald-700 uppercase">Purchase Savings</div>
-                    <div class="text-lg font-extrabold text-emerald-700 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().total_savings_inr || 0)"></div>
-                    <div class="text-[11px] text-emerald-700" x-text="'Status: ' + activeDraft().status"></div>
-                  </div>
-                  <div class="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
-                    <div class="text-[11px] font-semibold text-sky-700 uppercase">Est. Retail Profit</div>
-                    <div class="text-lg font-extrabold text-sky-800 mt-0.5" x-text="'Rs. ' + (activeDraftPlan().expected_profit_inr || 0)"></div>
-                    <div class="text-[11px] text-sky-700 font-semibold" x-text="(activeDraftPlan().profit_margin_pct || 0) + '% margin on MRP'"></div>
-                  </div>
-                </div>
-
-                <!-- Action Toolbar -->
-                <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      :disabled="health.openwa?.status !== 'CONNECTED'"
-                      :title="health.openwa?.status !== 'CONNECTED' ? 'Connect WhatsApp first to auto-dispatch all POs' : 'Send POs to all winning lowest-cost distributors'"
-                      @click="dispatchAllDraftWhatsapp(activeDraft().draft_id)"
-                      class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold"
-                    >Auto-Order All Lowest-Cost</button>
-                    <button
-                      type="button"
-                      :disabled="savingDraft"
-                      @click="saveActiveDraft()"
-                      class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold"
-                      x-text="savingDraft ? 'Saving...' : 'Save Draft Changes'"
-                    ></button>
-                    <a
-                      :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/export-xlsx'"
-                      target="_blank"
-                      rel="noopener"
-                      class="px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-block"
-                    >Download Excel (.xlsx)</a>
-                    <a
-                      :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/pharmarack-csv'"
-                      target="_blank"
-                      rel="noopener"
-                      class="px-3.5 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold inline-block"
-                    >Download Pharmarack CSV</a>
-                    <button
-                      type="button"
-                      @click="copyPharmarackOvpSummary()"
-                      class="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-                    >Copy Pharmarack OVP List</button>
-                  </div>
-                  <span class="text-[11px] font-mono text-slate-500" x-text="'Source: ' + activeDraft().source"></span>
-                </div>
-
-                <!-- Line-by-Line Comparison Table -->
-                <div class="overflow-x-auto rounded-xl border border-slate-200">
-                  <table class="w-full text-left text-xs">
-                    <thead class="bg-slate-50 border-b border-slate-200 uppercase text-[11px] text-slate-500">
-                      <tr>
-                        <th class="px-3 py-2.5">Medicine &amp; Stock</th>
-                        <th class="px-3 py-2.5">Order Qty</th>
-                        <th class="px-3 py-2.5">Competing Quotes (PTR / TD / CD / Scheme)</th>
-                        <th class="px-3 py-2.5">Selected Distributor</th>
-                        <th class="px-3 py-2.5">Eff. Rate / Line Net</th>
-                        <th class="px-3 py-2.5 text-right">Saved</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                      <template x-for="it in (activeDraftPlan().items || [])" :key="it.line_id">
-                        <tr class="hover:bg-slate-50/70 align-top">
-                          <td class="px-3 py-2.5">
-                            <div class="font-bold text-slate-900" x-text="it.medicine_name"></div>
-                            <div class="text-[11px] text-slate-500" x-text="(it.pack_size || '-') + ' • Stock ' + it.current_stock + '/' + it.min_reorder_level + ' • Avg ' + (it.avg_daily_sales || 0) + '/d'"></div>
-                            <div x-show="it.split_note" class="mt-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2 py-0.5 inline-block" x-text="it.split_note"></div>
-                            <div x-show="it.scheme_nudge" class="mt-1 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-0.5 inline-block" x-text="it.scheme_nudge"></div>
-                          </td>
-                          <td class="px-3 py-2.5">
-                            <input
-                              type="number"
-                              min="1"
-                              :value="it.order_qty"
-                              @change="updateDraftLine(it.line_id, Number($event.target.value), it.selected_distributor_name)"
-                              class="w-16 px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs"
-                            />
-                            <div x-show="it.free_units > 0" class="text-[11px] font-semibold text-emerald-700 mt-1" x-text="'+' + it.free_units + ' free'"></div>
-                          </td>
-                          <td class="px-3 py-2.5 space-y-1 max-w-md">
-                            <template x-for="q in (it.quotes || [])" :key="q.distributor_name">
-                              <button
-                                type="button"
-                                :disabled="profile.only_mapped_distributors !== false && q.is_mapped === false"
-                                @click="updateDraftLine(it.line_id, it.order_qty, q.distributor_name)"
-                                :class="q.distributor_name === it.selected_distributor_name ? 'border-tealbrand-500 bg-tealbrand-50 text-tealbrand-900' : (profile.only_mapped_distributors !== false && q.is_mapped === false) ? 'border-rose-200 bg-rose-50/50 text-slate-400 opacity-70 cursor-not-allowed' : !q.in_stock ? 'border-slate-200 bg-slate-100 text-slate-400 line-through' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'"
-                                class="w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 transition"
-                              >
-                                <span class="truncate">
-                                  <strong x-text="q.distributor_name"></strong>
-                                  <span x-show="q.is_mapped === false" class="ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-semibold">Non-Mapped</span>
-                                  <span class="text-slate-500" x-text="' PTR ' + q.ptr_rate + ' | TD ' + q.td_pct + '% CD ' + q.cd_pct + '% | Sch ' + q.scheme"></span>
-                                </span>
-                                <span class="font-mono font-bold shrink-0" x-text="!q.in_stock ? 'OOS' : (profile.only_mapped_distributors !== false && q.is_mapped === false) ? 'Blocked' : ('Rs.' + q.effective_unit_cost + '/u')"></span>
-                              </button>
-                            </template>
-                          </td>
-                          <td class="px-3 py-2.5">
-                            <div class="font-semibold text-slate-900" x-text="it.selected_distributor_name"></div>
-                            <div class="text-[11px] text-slate-500" x-text="'TD ' + it.td_pct + '% • CD ' + it.cd_pct + '% • Sch ' + it.scheme"></div>
-                          </td>
-                          <td class="px-3 py-2.5 font-mono">
-                            <div class="font-bold text-tealbrand-700" x-text="'Rs. ' + it.effective_unit_cost + '/u'"></div>
-                            <div class="text-[11px] text-slate-600" x-text="'Net Rs. ' + it.estimated_line_cost"></div>
-                          </td>
-                          <td class="px-3 py-2.5 text-right font-mono font-bold text-emerald-700" x-text="'Rs. ' + (it.savings_inr || 0)"></td>
-                        </tr>
-                      </template>
-                    </tbody>
-                  </table>
-                </div>
-
-                <!-- Distributor-Wise Pharmarack Cart / Dispatch Cards -->
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <template x-for="dist in (activeDraftPlan().distributors || [])" :key="dist.distributor_name">
-                    <div class="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-2.5">
-                      <div class="flex items-start justify-between gap-2">
-                        <div>
-                          <div class="font-bold text-sm text-slate-900" x-text="dist.distributor_name"></div>
-                          <div class="text-[11px] text-slate-500" x-text="dist.items.length + ' items • ' + dist.total_units + ' units (+' + (dist.total_free_units || 0) + ' free)'"></div>
-                        </div>
-                        <div class="text-right">
-                          <span class="font-mono text-xs font-bold text-tealbrand-700 block" x-text="'Rs. ' + dist.estimated_total_inr"></span>
-                          <span x-show="dist.expected_profit_inr > 0" class="text-[11px] font-semibold text-sky-700" x-text="'+Rs.' + dist.expected_profit_inr + ' profit'"></span>
-                        </div>
-                      </div>
-                      <ul class="space-y-1 pt-2 border-t border-slate-200 text-xs">
-                        <template x-for="it in dist.items" :key="it.line_id">
-                          <li class="flex justify-between gap-2">
-                            <span class="truncate text-slate-700" x-text="it.medicine_name"></span>
-                            <span class="font-mono font-semibold text-slate-900" x-text="'x' + it.order_qty + (it.free_units ? ' (+' + it.free_units + ')' : '')"></span>
-                          </li>
-                        </template>
-                      </ul>
-                      <div class="flex flex-wrap gap-1.5 pt-2">
-                        <a
-                          :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(activeDraft().draft_id) + '/pharmarack-csv?distributor=' + encodeURIComponent(dist.distributor_name)"
-                          target="_blank"
-                          rel="noopener"
-                          class="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
-                        >Pharmarack CSV</a>
-                        <button
-                          type="button"
-                          :disabled="health.openwa?.status !== 'CONNECTED' || !dist.whatsapp_number"
-                          :title="health.openwa?.status !== 'CONNECTED' ? 'Connect WhatsApp first to dispatch PO' : 'Send PO on WhatsApp'"
-                          @click="dispatchDraftWhatsapp(activeDraft().draft_id, dist.distributor_name)"
-                          class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-semibold"
-                        >Send WhatsApp PO</button>
-                      </div>
-                    </div>
-                  </template>
-                </div>
-              </div>
-            </template>
-          </div>
-
-          <!-- Owner 1-Click Approval Carousel (Swiper.js) -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
-            <div class="flex items-center justify-between mb-4">
-              <div>
-                <h2 class="text-base font-bold text-slate-900">Owner 1-Click Approval Queue (n8n Wait Gate)</h2>
-                <p class="text-xs text-slate-500">Review AI-grouped distributor POs and approve or cancel directly</p>
-              </div>
-              <div class="flex items-center gap-2" x-show="pendingApprovals().length > 0">
-                <button type="button" class="apr-prev p-2 rounded-lg border border-slate-200 hover:bg-slate-50"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
-                <button type="button" class="apr-next p-2 rounded-lg border border-slate-200 hover:bg-slate-50"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
-              </div>
-            </div>
-
-            <template x-if="pendingApprovals().length === 0">
-              <div class="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
-                No purchase order batches currently waiting at the n8n approval gate.
-              </div>
-            </template>
-
-            <div class="swiper" id="approvalSwiper" x-show="pendingApprovals().length > 0">
-              <div class="swiper-wrapper pb-10">
-                <template x-for="apr in pendingApprovals()" :key="apr.approval_id">
-                  <div class="swiper-slide h-auto">
-                    <div class="rounded-2xl border border-amber-300 bg-amber-50/60 p-5 space-y-4">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span class="font-mono text-sm font-bold text-slate-900" x-text="apr.approval_id"></span>
-                          <span class="ml-2 px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900 text-xs font-semibold">Paused at Wait Node</span>
-                        </div>
-                        <div class="flex gap-2">
-                          <button
-                            type="button"
-                            :disabled="decidingId === apr.approval_id"
-                            @click="decideApproval(apr.approval_id, 'approve')"
-                            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold"
-                            x-text="decidingId === apr.approval_id ? 'Processing...' : 'Approve & Send POs'"
-                          ></button>
-                          <button
-                            type="button"
-                            :disabled="decidingId === apr.approval_id"
-                            @click="decideApproval(apr.approval_id, 'cancel')"
-                            class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold"
-                          >Cancel Batch</button>
-                        </div>
-                      </div>
-
-                      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        <template x-for="dist in parseGroupedDistributors(apr.grouped_json)" :key="dist.distributor_name">
-                          <div class="bg-white rounded-xl border border-slate-200 p-3.5 text-xs space-y-1.5">
-                            <div class="font-bold text-slate-900" x-text="dist.distributor_name"></div>
-                            <div class="text-slate-500" x-text="dist.total_units + ' units • Est. Rs.' + dist.estimated_total_inr"></div>
-                            <ul class="space-y-1 pt-1 border-t border-slate-100">
-                              <template x-for="it in dist.items" :key="it.item_code + it.medicine_name">
-                                <li class="flex justify-between gap-2">
-                                  <span class="truncate text-slate-700" x-text="it.medicine_name"></span>
-                                  <span class="font-mono font-semibold text-tealbrand-700" x-text="'x' + it.order_qty"></span>
-                                </li>
-                              </template>
-                            </ul>
-                          </div>
-                        </template>
-                      </div>
-                    </div>
-                  </div>
-                </template>
-              </div>
-              <div class="swiper-pagination"></div>
-            </div>
-          </div>
-
-          <!-- Distributor_Orders_Log -->
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 class="font-bold text-sm text-slate-900">Distributor_Orders_Log</h3>
-              <span class="text-xs text-slate-500" x-text="poLogs.length + ' records'"></span>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead class="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th class="px-4 py-3">PO ID</th>
-                    <th class="px-4 py-3">Dispatched</th>
-                    <th class="px-4 py-3">Distributor</th>
-                    <th class="px-4 py-3">Volume</th>
-                    <th class="px-4 py-3">Est. Total</th>
-                    <th class="px-4 py-3">Channel</th>
-                    <th class="px-4 py-3">Status</th>
-                    <th class="px-4 py-3">CSV</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                  <template x-for="p in poLogs" :key="p.po_id">
-                    <tr class="hover:bg-slate-50/70">
-                      <td class="px-4 py-3 font-mono text-xs" x-text="p.po_id"></td>
-                      <td class="px-4 py-3 font-mono text-xs text-slate-500" x-text="(p.dispatched_at || p.created_at || '').slice(0, 19).replace('T', ' ')"></td>
-                      <td class="px-4 py-3">
-                        <div class="font-semibold text-slate-900 text-xs" x-text="p.distributor_name"></div>
-                        <div class="font-mono text-[11px] text-slate-500" x-text="p.distributor_whatsapp"></div>
-                      </td>
-                      <td class="px-4 py-3 text-xs" x-text="p.total_items + ' items / ' + p.total_units + ' units'"></td>
-                      <td class="px-4 py-3 text-xs font-semibold" x-text="'Rs. ' + p.estimated_total_inr"></td>
-                      <td class="px-4 py-3 text-xs" x-text="p.dispatch_channel"></td>
-                      <td class="px-4 py-3 text-xs">
-                        <span :class="p.status === 'Sent' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'" class="px-2 py-0.5 rounded-full font-semibold" x-text="p.status"></span>
-                      </td>
-                      <td class="px-4 py-3 text-xs">
-                        <template x-if="p.po_csv_url"><a :href="p.po_csv_url" target="_blank" rel="noopener" class="text-tealbrand-700 font-semibold hover:underline">Download</a></template>
-                      </td>
-                    </tr>
-                  </template>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- ==================== ROUTE: OPENWA WHATSAPP ==================== -->
-        <section x-show="route === 'whatsapp'" class="space-y-6">
-          <div class="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs max-w-3xl">
-            <div class="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-slate-200">
-              <div>
-                <h2 class="text-lg font-bold text-slate-900">OpenWA WhatsApp Gateway (@open-wa/wa-automate)</h2>
-                <p class="text-xs text-slate-500">Session ID: <span class="font-mono" x-text="health.openwa?.sessionId || '-'"></span></p>
-              </div>
-              <span
-                :class="health.openwa?.status === 'CONNECTED' ? 'bg-emerald-100 text-emerald-800' : health.openwa?.status === 'QR_READY' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700'"
-                class="px-3 py-1 rounded-full text-xs font-bold"
-                x-text="health.openwa?.status || 'STOPPED'"
-              ></span>
-            </div>
-
-            <div class="mt-6 flex flex-col sm:flex-row items-center gap-6">
-              <div
-                :class="health.openwa?.status === 'CONNECTED' ? 'border-emerald-300 bg-emerald-50/70' : 'border-slate-300 bg-white'"
-                class="w-56 h-56 rounded-2xl border-2 border-dashed p-3 flex items-center justify-center shrink-0"
-              >
-                <template x-if="health.openwa?.status === 'CONNECTED'">
-                  <div class="text-center space-y-2 px-3">
-                    <div class="w-12 h-12 mx-auto rounded-full bg-emerald-100 text-emerald-700 grid place-items-center">
-                      <i data-lucide="check-circle-2" class="w-7 h-7"></i>
-                    </div>
-                    <div class="text-sm font-bold text-emerald-800">WhatsApp Connected</div>
-                    <div class="text-xs font-mono text-emerald-700" x-text="'+' + (health.openwa?.hostNumber || '')"></div>
-                  </div>
-                </template>
-                <template x-if="health.openwa?.status !== 'CONNECTED' && health.openwa?.qrDataUrl">
-                  <img :src="health.openwa.qrDataUrl" alt="WhatsApp QR Code" class="w-48 h-48 object-contain rounded-xl" />
-                </template>
-                <template x-if="health.openwa?.status !== 'CONNECTED' && !health.openwa?.qrDataUrl && safeQrSvg(health.openwa?.qrSvg)">
-                  <div class="qr-svg w-48 h-48 bg-white rounded-xl overflow-hidden" x-html="safeQrSvg(health.openwa?.qrSvg)"></div>
-                </template>
-                <template x-if="health.openwa?.status !== 'CONNECTED' && !health.openwa?.qrDataUrl && !safeQrSvg(health.openwa?.qrSvg)">
-                  <div class="text-center text-xs text-slate-600 px-3 space-y-1.5">
-                    <div class="font-semibold text-amber-700" x-show="health.openwa?.status === 'STARTING'" x-text="health.openwa?.hasSavedSession ? 'Restoring paired session...' : 'Generating QR code...'"></div>
-                    <div class="text-[11px] text-slate-500" x-show="health.openwa?.status === 'STARTING' && health.openwa?.hasSavedSession">Saved device session found (+<span x-text="health.openwa?.hostNumber || 'paired'"></span>). Connecting automatically without QR (~20s).</div>
-                    <div class="text-[11px] text-slate-500" x-show="health.openwa?.status === 'STARTING' && !health.openwa?.hasSavedSession">Launching headless Chrome to fetch WhatsApp QR...</div>
-                    <div x-show="health.openwa?.status !== 'STARTING'">Click "Start / Reconnect" or "New QR Code" to link WhatsApp</div>
-                  </div>
-                </template>
-              </div>
-
-              <div class="space-y-4 flex-1">
-                <p class="text-sm text-slate-600 leading-relaxed" x-show="health.openwa?.status !== 'CONNECTED'">
-                  Open WhatsApp on your pharmacy phone &rarr; <strong>Linked Devices</strong> &rarr; <strong>Link a Device</strong> and scan the QR code. If a device was already paired, OpenWA restores it automatically without needing a new QR.
-                </p>
-                <p class="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3 font-medium" x-show="health.openwa?.status === 'CONNECTED'">
-                  Device paired and active. Incoming distributor rate sheets and automated lowest-cost POs are routed live via OpenWA.
-                </p>
-                <div class="text-xs font-mono text-slate-500">
-                  Paired Number: <span x-text="health.openwa?.hostNumber ? '+' + health.openwa.hostNumber : 'Not paired yet'"></span>
-                </div>
-                <div class="flex flex-wrap gap-2.5">
-                  <button
-                    type="button"
-                    x-show="health.openwa?.status !== 'CONNECTED' && health.openwa?.status !== 'STARTING'"
-                    @click="controlOpenWA('start')"
-                    class="px-4 py-2.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold"
-                    x-text="health.openwa?.hasSavedSession ? 'Reconnect Session' : 'Start / Generate QR'"
-                  ></button>
-                  <button
-                    type="button"
-                    x-show="health.openwa?.hasSavedSession && health.openwa?.status !== 'CONNECTED'"
-                    @click="controlOpenWA('reset-qr')"
-                    class="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-                  >New QR / Pair Different Phone</button>
-                  <button
-                    type="button"
-                    x-show="health.openwa?.status !== 'STOPPED'"
-                    @click="controlOpenWA('stop')"
-                    class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                    x-text="health.openwa?.status === 'CONNECTED' ? 'Disconnect Session' : 'Stop Session'"
-                  ></button>
-                </div>
-                <p x-show="health.openwa?.lastError" class="text-xs text-rose-600 font-medium" x-text="health.openwa?.lastError"></p>
-              </div>
-            </div>
-          </div>
-
-          <!-- WhatsApp Watchdog & Anti-Ban Cooldown Card -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs max-w-3xl space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
-              <div>
-                <h3 class="text-base font-bold text-slate-900">Watchdog &amp; Anti-Ban Cooldown Shield</h3>
-                <p class="text-xs text-slate-500">Serialized send queue, random human jitter, duplicate guard, spam filter &amp; circuit breaker</p>
-              </div>
-              <div class="flex items-center gap-2">
-                <span
-                  :class="health.openwa?.watchdog?.circuitOpen ? 'bg-rose-100 text-rose-700' : health.openwa?.watchdog?.health === 'HEALTHY' ? 'bg-emerald-100 text-emerald-700' : 'bg-sky-100 text-sky-700'"
-                  class="px-3 py-1 rounded-full text-xs font-bold"
-                  x-text="health.openwa?.watchdog?.health || 'IDLE'"
-                ></span>
-                <button
-                  type="button"
-                  @click="resetWatchdogCircuit()"
-                  class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold"
-                >Reset Circuit Breaker</button>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <div class="text-slate-500">Sent (1h / 24h)</div>
-                <div class="mt-1 font-bold text-slate-900 font-mono" x-text="(health.openwa?.watchdog?.sentLastHour ?? 0) + ' / ' + (health.openwa?.watchdog?.sentLast24h ?? 0)"></div>
-              </div>
-              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <div class="text-slate-500">Cooldown Delay</div>
-                <div class="mt-1 font-bold text-slate-900 font-mono" x-text="(profile.wa_cooldown_ms ?? 4000) + ' ms + jitter'"></div>
-              </div>
-              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <div class="text-slate-500">Duplicates / Spam Guarded</div>
-                <div class="mt-1 font-bold text-slate-900 font-mono" x-text="(health.openwa?.watchdog?.suppressedDuplicates ?? 0) + ' / ' + (health.openwa?.watchdog?.suppressedSpam ?? 0)"></div>
-              </div>
-              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <div class="text-slate-500">Auto-Reconnects</div>
-                <div class="mt-1 font-bold text-slate-900 font-mono" x-text="(health.openwa?.watchdog?.reconnectAttempts ?? 0) + ' / ' + (health.openwa?.watchdog?.maxReconnectAttempts ?? 5)"></div>
-              </div>
-            </div>
-
-            <p x-show="health.openwa?.watchdog?.circuitOpen" class="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 font-medium" x-text="'Circuit Breaker Active: ' + (health.openwa?.watchdog?.circuitOpenReason || '')"></p>
-          </div>
-        </section>
-
-        <!-- ==================== ROUTE: DISTRIBUTORS ==================== -->
-        <section x-show="route === 'distributors'" class="space-y-5">
-          <div class="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between shadow-xs">
-            <div>
-              <h2 class="text-base font-bold text-slate-900">Distributor_Master Directory</h2>
-              <p class="text-xs text-slate-500">Exact distributor names matched against Samarth CSV exports</p>
-            </div>
-            <button type="button" @click="openDistModal = true" class="px-4 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">
-              + Add Distributor
-            </button>
-          </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div class="overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead class="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th class="px-4 py-3.5">ID</th>
-                    <th class="px-4 py-3.5">Distributor Name</th>
-                    <th class="px-4 py-3.5">WhatsApp</th>
-                    <th class="px-4 py-3.5 hidden lg:table-cell">Email</th>
-                    <th class="px-4 py-3.5 hidden lg:table-cell">Terms</th>
-                    <th class="px-4 py-3.5 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                  <tr x-show="!isLoading && distributors.length === 0">
-                    <td colspan="6" class="px-4 py-14 text-center space-y-2">
-                      <div class="w-12 h-12 mx-auto rounded-full bg-slate-100 grid place-items-center text-slate-400">
-                        <i data-lucide="truck" class="w-6 h-6"></i>
-                      </div>
-                      <div class="text-sm font-semibold text-slate-800">No distributors added yet</div>
-                      <p class="text-xs text-slate-500 max-w-md mx-auto">Add each supplier exactly as the name appears in your Samarth export so low-stock purchase orders can be grouped and dispatched.</p>
-                      <button type="button" @click="openDistModal = true" class="px-3.5 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Add first distributor</button>
-                    </td>
-                  </tr>
-                  <template x-for="d in distributors" :key="d.distributor_id">
-                    <tr class="hover:bg-slate-50/70">
-                      <td class="px-4 py-3.5 font-mono text-xs" x-text="d.distributor_id"></td>
-                      <td class="px-4 py-3.5 font-semibold text-slate-900" x-text="d.distributor_name"></td>
-                      <td class="px-4 py-3.5 font-mono text-xs" x-text="d.whatsapp_number"></td>
-                      <td class="px-4 py-3.5 text-xs text-slate-600 hidden lg:table-cell" x-text="d.email"></td>
-                      <td class="px-4 py-3.5 text-xs hidden lg:table-cell" x-text="d.payment_terms"></td>
-                      <td class="px-4 py-3.5 text-right">
-                        <div class="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            x-show="confirmDeleteId !== d.distributor_id"
-                            @click="confirmDeleteId = d.distributor_id"
-                            class="px-3 py-1 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 text-xs font-semibold"
-                          >Remove</button>
-                          <button
-                            type="button"
-                            x-show="confirmDeleteId === d.distributor_id"
-                            @click="deleteDistributor(d.distributor_id)"
-                            class="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                          >Confirm remove</button>
-                          <button
-                            type="button"
-                            x-show="confirmDeleteId === d.distributor_id"
-                            @click="confirmDeleteId = null"
-                            class="px-2 py-1 rounded-lg border border-slate-200 text-xs font-semibold"
-                          >Cancel</button>
-                        </div>
-                      </td>
-                    </tr>
-                  </template>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- Distributor Rate, CD/TD & Scheme Quotes Catalog -->
-          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xs">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 class="text-base font-bold text-slate-900">Distributor Rates, CD/TD &amp; Scheme Catalog</h3>
-                <p class="text-xs text-slate-500">Compare PTR, Trade Discount (TD%), Cash Discount (CD%), and Schemes (e.g. 10+1) across distributors</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <input
-                  type="search"
-                  x-model="offerSearch"
-                  placeholder="Filter medicine or distributor..."
-                  class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
-                />
-                <label class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold cursor-pointer">
-                  Import Rate CSV / Excel
-                  <input type="file" accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="importOffersCsv($event)" class="hidden" />
-                </label>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-              <input type="text" x-model="newOffer.distributor_name" placeholder="Distributor Name" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
-              <input type="text" x-model="newOffer.medicine_name" placeholder="Medicine Name" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
-              <input type="number" step="0.01" x-model="newOffer.ptr_rate" placeholder="PTR (Rs)" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
-              <input type="number" step="0.1" x-model="newOffer.td_pct" placeholder="TD %" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
-              <input type="number" step="0.1" x-model="newOffer.cd_pct" placeholder="CD %" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
-              <input type="text" x-model="newOffer.scheme" placeholder="Scheme (10+1)" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
-              <input type="number" min="-1" x-model="newOffer.available_qty" placeholder="Avail Qty (-1=Unl)" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white" />
-              <select x-model="newOffer.in_stock" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white">
-                <option value="1">In Stock</option>
-                <option value="0">Out of Stock</option>
-              </select>
-              <button type="button" @click="saveOffer()" class="px-3 py-1.5 rounded-lg bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">+ Add Quote</button>
-            </div>
-
-            <div class="overflow-x-auto">
-              <table class="w-full text-left text-xs">
-                <thead class="bg-slate-50 border-b border-slate-200 uppercase text-[11px] text-slate-500">
-                  <tr>
-                    <th class="px-3 py-2.5">Medicine</th>
-                    <th class="px-3 py-2.5">Distributor</th>
-                    <th class="px-3 py-2.5">PTR</th>
-                    <th class="px-3 py-2.5">TD / CD</th>
-                    <th class="px-3 py-2.5">Scheme</th>
-                    <th class="px-3 py-2.5">Eff. Unit Cost</th>
-                    <th class="px-3 py-2.5">Stock</th>
-                    <th class="px-3 py-2.5 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                  <tr x-show="filteredOffers().length === 0">
-                    <td colspan="8" class="px-3 py-8 text-center text-slate-500">No rate/scheme quotes added yet. Add one above, import CSV, or load the Client Demo in Samarth PO &amp; Approvals.</td>
-                  </tr>
-                  <template x-for="off in filteredOffers()" :key="off.offer_id">
-                    <tr class="hover:bg-slate-50/70">
-                      <td class="px-3 py-2 font-semibold text-slate-900" x-text="off.medicine_name + (off.pack_size ? ' (' + off.pack_size + ')' : '')"></td>
-                      <td class="px-3 py-2 text-slate-700" x-text="off.distributor_name"></td>
-                      <td class="px-3 py-2 font-mono" x-text="'Rs. ' + off.ptr_rate"></td>
-                      <td class="px-3 py-2 font-mono" x-text="off.td_pct + '% / ' + off.cd_pct + '%'"></td>
-                      <td class="px-3 py-2 font-semibold text-tealbrand-700" x-text="off.scheme"></td>
-                      <td class="px-3 py-2 font-mono font-bold text-emerald-700" x-text="'Rs. ' + off.effective_unit_cost"></td>
-                      <td class="px-3 py-2">
-                        <span :class="off.in_stock ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'" class="px-2 py-0.5 rounded-full text-[11px] font-semibold" x-text="off.in_stock ? (off.available_qty > 0 ? ('Avail: ' + off.available_qty) : 'In Stock') : 'OOS'"></span>
-                      </td>
-                      <td class="px-3 py-2 text-right">
-                        <button type="button" @click="deleteOffer(off.offer_id)" class="text-rose-600 hover:underline font-semibold">Remove</button>
-                      </td>
-                    </tr>
-                  </template>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- ==================== ROUTE: SETTINGS (DECLUTTERED SEGMENTED VIEW) ==================== -->
-        <section x-show="route === 'settings'" class="space-y-6">
-          <div class="flex flex-wrap gap-2">
-            <template x-for="sec in [{id:'store', label:'Store Identity'},{id:'samarth', label:'Procurement & Auto-Order'},{id:'ai', label:'Optional AI Keys'},{id:'watchdog', label:'WA Watchdog & Cooldown'},{id:'n8n', label:'Colima n8n & Extension'}]" :key="sec.id">
-              <button
-                type="button"
-                @click="settingsTab = sec.id"
-                :class="settingsTab === sec.id ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'"
-                class="px-4 py-2 rounded-xl text-xs font-semibold transition"
-                x-text="sec.label"
-              ></button>
-            </template>
-          </div>
-
-          <form @submit.prevent="saveConfig()" class="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs max-w-3xl space-y-5">
-            <!-- Section: Store Identity -->
-            <div x-show="settingsTab === 'store'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Medical Store Name</label>
-                <input x-model="profile.store_name" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Owner / Chief Pharmacist</label>
-                <input x-model="profile.owner_name" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Owner WhatsApp (with 91)</label>
-                <input x-model="profile.owner_whatsapp" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Drug License No.</label>
-                <input x-model="profile.drug_license_no" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">GSTIN</label>
-                <input x-model="profile.gstin" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div class="sm:col-span-2">
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Store Address</label>
-                <input x-model="profile.address" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-              </div>
-            </div>
-
-            <!-- Section: Procurement & Auto-Order -->
-            <div x-show="settingsTab === 'samarth'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Samarth Software Edition</label>
-                <input x-model="profile.samarth_version" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Samarth Export Path / Drive</label>
-                <input x-model="profile.samarth_export_dir" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div class="sm:col-span-2">
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Pharmarack Registered Mobile</label>
-                <input x-model="profile.pharmarack_login_phone" placeholder="919967669194" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div class="sm:col-span-2 flex items-center justify-between p-3.5 rounded-xl bg-sky-50/70 border border-sky-200">
-                <div>
-                  <div class="text-xs font-bold text-slate-900">Only Order from Mapped Distributors</div>
-                  <div class="text-xs text-slate-600">Blocks non-mapped Pharmarack distributors even if cheaper; only active mapped distributors in Distributor Master receive items</div>
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" class="sr-only peer" x-model="profile.only_mapped_distributors" />
-                  <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
-                </label>
-              </div>
-              <div class="sm:col-span-2 flex items-center justify-between p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
-                <div>
-                  <div class="text-xs font-bold text-slate-900">Auto-Dispatch POs to Lowest-Cost Distributor</div>
-                  <div class="text-xs text-slate-600">Automatically sends WhatsApp POs to the cheapest in-stock distributor whenever Samarth CSV/XLSX is uploaded or detected in your export folder</div>
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" class="sr-only peer" x-model="profile.auto_dispatch_po" />
-                  <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
-                </label>
-              </div>
-              <div class="sm:col-span-2 flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                <div>
-                  <div class="text-xs font-bold text-slate-900">Auto-Unlock Nearby Free Schemes (e.g. 10+1)</div>
-                  <div class="text-xs text-slate-500">Automatically bumps order qty up slightly (within 30%) when doing so unlocks a free-strip scheme and lowers unit cost</div>
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" class="sr-only peer" x-model="profile.auto_unlock_schemes" />
-                  <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
-                </label>
-              </div>
-            </div>
-
-            <!-- Section: Groq AI & Keys -->
-            <div x-show="settingsTab === 'ai'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Primary LLM Provider</label>
-                <select x-model="profile.ai_provider" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
-                  <option value="groq">Groq Cloud (Fast JSON + Vision)</option>
-                  <option value="gemini">Google Gemini 2.5 Flash (Backup)</option>
-                  <option value="openai">OpenAI GPT-4o (Backup)</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">AI Status</label>
-                <div class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
-                  <span class="font-semibold text-slate-800">Deterministic PO engine active.</span>
-                  <span x-show="!profile.has_groq_key && !profile.has_gemini_key && !profile.has_openai_key" class="text-slate-500"> Optional AI key not set (lowest-cost PO engine runs natively).</span>
-                  <span x-show="profile.has_groq_key || profile.has_gemini_key || profile.has_openai_key" class="text-emerald-700"> Optional AI key configured.</span>
-                </div>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Groq Text / PO Model</label>
-                <select x-model="profile.groq_model" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-mono">
-                  <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
-                  <option value="openai/gpt-oss-20b">openai/gpt-oss-20b</option>
-                  <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Groq Vision Model (Rx Images)</label>
-                <select x-model="profile.groq_vision_model" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-mono">
-                  <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b (Multimodal)</option>
-                </select>
-              </div>
-              <div class="sm:col-span-2">
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Groq API Key</label>
-                <input type="password" x-model="profile.groq_api_key" placeholder="gsk_..." autocomplete="off" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Gemini Key (Optional Backup)</label>
-                <input type="password" x-model="profile.gemini_api_key" placeholder="AIza..." autocomplete="off" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">OpenAI Key (Optional Backup)</label>
-                <input type="password" x-model="profile.openai_api_key" placeholder="sk-..." autocomplete="off" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-            </div>
-
-            <!-- Section: WhatsApp Watchdog & Anti-Ban Cooldown -->
-            <div x-show="settingsTab === 'watchdog'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div class="sm:col-span-2 flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                <div>
-                  <div class="text-xs font-bold text-slate-900">Enable Auto-Reconnect Watchdog</div>
-                  <div class="text-xs text-slate-500">Checks WhatsApp Web connection every 25s with exponential backoff recovery</div>
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" class="sr-only peer" x-model="profile.wa_watchdog_enabled" />
-                  <div class="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-tealbrand-600 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
-                </label>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Global Send Cooldown (ms)</label>
-                <input type="number" min="500" step="500" x-model.number="profile.wa_cooldown_ms" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Same-Recipient Cooldown (sec)</label>
-                <input type="number" min="1" x-model.number="profile.wa_per_recipient_cooldown_sec" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Max Outbound Messages / Hour</label>
-                <input type="number" min="5" x-model.number="profile.wa_hourly_limit" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Max Outbound Messages / 24h</label>
-                <input type="number" min="10" x-model.number="profile.wa_daily_limit" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div class="sm:col-span-2">
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Inbound Spam Limit (Msgs per 30s per Sender)</label>
-                <input type="number" min="2" x-model.number="profile.wa_inbound_spam_limit" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-            </div>
-
-            <!-- Section: Colima n8n Control -->
-            <div x-show="settingsTab === 'n8n'" class="space-y-4">
-              <div class="rounded-xl border border-tealbrand-200 bg-tealbrand-50/60 p-4 space-y-2">
-                <div class="text-xs font-bold text-slate-900">Pharmarack Web Chrome Extension Helper</div>
-                <p class="text-[11px] text-slate-600">Load the unpacked folder <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">pharmarack-extension</code> in Chrome Extensions (Developer mode) and paste the Gateway Secret to sync live quotes from Pharmarack Web.</p>
-                <button type="button" @click="copyExtensionSecret()" class="px-3 py-1.5 rounded-lg bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Copy Gateway API Secret for Extension</button>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">n8n Colima Base URL</label>
-                <input x-model="profile.n8n_base_url" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-              </div>
-              <div class="space-y-2">
-                <div class="text-xs font-semibold text-slate-600">Published Workflows in Container</div>
-                <template x-for="w in (health.n8n?.workflows || [])" :key="w.id">
-                  <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50">
-                    <div>
-                      <div class="text-xs font-bold text-slate-900" x-text="w.name"></div>
-                      <div class="text-[11px] font-mono text-slate-500" x-text="w.id"></div>
-                    </div>
-                    <div class="flex gap-2">
-                      <button type="button" @click="toggleN8nWorkflow(w.id, true)" class="px-3 py-1.5 rounded-lg bg-tealbrand-600 text-white text-xs font-semibold">Publish</button>
-                      <button type="button" @click="toggleN8nWorkflow(w.id, false)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold">Pause</button>
-                    </div>
-                  </div>
-                </template>
-              </div>
-            </div>
-
-            <div class="pt-4 border-t border-slate-200 flex items-center justify-end gap-3" x-show="settingsTab !== 'n8n'">
-              <span x-show="savingConfig" x-cloak class="text-[11px] text-slate-500">Saving changes...</span>
-              <button
-                type="submit"
-                :disabled="savingConfig"
-                class="px-5 py-2.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 disabled:opacity-60 text-white text-sm font-semibold"
-                x-text="savingConfig ? 'Saving...' : 'Save Settings'"
-              ></button>
-            </div>
-          </form>
-        </section>
-
-        <!-- ==================== ROUTE: ACTIVITY LOGS ==================== -->
-        <section x-show="route === 'logs'" class="space-y-4">
-          <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-            <div class="space-y-2">
-              <div class="flex flex-wrap gap-2">
-                <template x-for="src in ['All','Watchdog','OpenWA','Distributor_Offers','DraftPO','DraftPO-Dispatch','SamarthFolderWatch','Workflow2','Distributor_Reply','Distributor_Orders_Log']" :key="src">
-                  <button
-                    type="button"
-                    @click="logFilter = src"
-                    :class="logFilter === src ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
-                    class="px-3 py-1.5 rounded-lg text-xs font-semibold"
-                    x-text="src"
-                  ></button>
-                </template>
-              </div>
-              <div class="flex flex-wrap gap-2">
-                <template x-for="lv in ['All','error','warn','info','success']" :key="lv">
-                  <button
-                    type="button"
-                    @click="logLevel = lv"
-                    :class="logLevel === lv ? 'bg-tealbrand-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
-                    class="px-2.5 py-1 rounded-lg text-[11px] font-semibold uppercase tracking-wide"
-                    x-text="lv"
-                  ></button>
-                </template>
-              </div>
-            </div>
-            <button type="button" @click="loadLogs()" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold">Reload</button>
-          </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <table class="w-full text-left text-xs">
-              <thead class="sticky-head bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
-                <tr>
-                  <th class="px-4 py-3">Time</th>
-                  <th class="px-4 py-3">Source</th>
-                  <th class="px-4 py-3">Level</th>
-                  <th class="px-4 py-3">Message</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-slate-100">
-                <template x-for="l in filteredLogs()" :key="l.id">
-                  <tr class="hover:bg-slate-50">
-                    <td class="px-4 py-2.5 font-mono text-slate-500" x-text="(l.created_at || '').slice(11, 19)"></td>
-                    <td class="px-4 py-2.5 font-semibold text-slate-800" x-text="l.source"></td>
-                    <td class="px-4 py-2.5">
-                      <span
-                        :class="l.level === 'error' ? 'bg-rose-100 text-rose-700' : l.level === 'success' ? 'bg-emerald-100 text-emerald-700' : l.level === 'warn' ? 'bg-amber-100 text-amber-800' : 'bg-sky-100 text-sky-700'"
-                        class="px-2 py-0.5 rounded-full font-semibold"
-                        x-text="l.level"
-                      ></span>
-                    </td>
-                    <td class="px-4 py-2.5 text-slate-700" x-text="l.message" :title="l.message"></td>
-                  </tr>
-                </template>
-                <tr x-show="filteredLogs().length === 0">
-                  <td colspan="4" class="px-4 py-12 text-center text-sm text-slate-500">
-                    <span x-show="logs.length === 0">No activity recorded yet. Events appear here as distributor rate sheets, lowest-cost POs and WhatsApp dispatches run.</span>
-                    <span x-show="logs.length > 0">No log entries match these filters.</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </main>
-    </div>
-  </div>
-
-  <!-- Slide-Over Modal: Add Distributor -->
-  <div
-    x-show="openDistModal"
-    x-cloak
-    @keydown.escape.window="openDistModal = false"
-    @click.self="openDistModal = false"
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
-  >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="distModalTitle"
-      class="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
-    >
-      <div class="flex items-center justify-between border-b border-slate-200 pb-3">
-        <h3 id="distModalTitle" class="font-bold text-slate-900">Add / Update Distributor</h3>
-        <button type="button" @click="openDistModal = false" aria-label="Close distributor dialog" class="text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-5 h-5"></i></button>
-      </div>
-      <form @submit.prevent="saveDistributor()" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div class="sm:col-span-2">
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Distributor Name (exact Samarth match)</label>
-          <input x-model="newDist.distributor_name" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">WhatsApp Number</label>
-          <input x-model="newDist.whatsapp_number" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono" />
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Contact Reference (Optional)</label>
-          <input x-model="newDist.email" placeholder="Optional reference" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">GSTIN</label>
-          <input x-model="newDist.gstin" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono" />
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Payment Terms</label>
-          <input x-model="newDist.payment_terms" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-        </div>
-        <div class="sm:col-span-2 flex justify-end gap-2 pt-2">
-          <button type="button" @click="openDistModal = false" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold">Cancel</button>
-          <button type="submit" class="px-4 py-2 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-white text-xs font-semibold">Save Distributor</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- Toast Notification: announces itself to screen readers and colour-codes the outcome -->
-  <div
-    x-show="toastMsg"
-    x-cloak
-    x-transition
-    role="status"
-    aria-live="polite"
-    :class="toastTone === 'error' ? 'bg-rose-600' : toastTone === 'success' ? 'bg-emerald-600' : 'bg-slate-900'"
-    class="fixed right-5 bottom-5 z-50 px-4 py-3 rounded-xl text-white text-xs font-semibold shadow-lg max-w-sm flex items-start gap-2.5"
-  >
-    <span class="w-1.5 h-1.5 rounded-full bg-white/80 mt-1.5 shrink-0"></span>
-    <span class="flex-1" x-text="toastMsg"></span>
-    <button type="button" @click="toastMsg = ''" class="text-white/70 hover:text-white shrink-0" aria-label="Dismiss notification">
-      <i data-lucide="x" class="w-3.5 h-3.5"></i>
+      </template>
+    </nav>
+    <button type="button" @click="go('whatsapp')"
+      class="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-sm text-left">
+      <span class="w-2.5 h-2.5 rounded-full shrink-0" :class="waOk() ? 'bg-emerald-400' : 'bg-amber-400'"></span>
+      <span x-text="waOk() ? 'WhatsApp connected' : 'WhatsApp not connected'"></span>
     </button>
+  </aside>
+
+  <!-- Mobile bottom bar -->
+  <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-ink text-white flex justify-around px-1 pt-1.5"
+    style="padding-bottom:max(.4rem,env(safe-area-inset-bottom))" aria-label="Main">
+    <template x-for="t in tabs" :key="t.id">
+      <a :href="'#/' + t.id" @click.prevent="go(t.id)" :aria-current="route === t.id ? 'page' : 'false'"
+        :class="route === t.id ? 'bg-white text-ink' : 'text-white/75'"
+        class="relative px-3 py-2 rounded-full text-[12px] font-bold">
+        <span x-text="t.short"></span>
+        <span x-show="t.id === 'orders' && pending().length"
+          class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-coral"></span>
+      </a>
+    </template>
+  </nav>
+
+  <main id="main" class="lg:ml-60 px-4 sm:px-8 pt-6 pb-40 lg:pb-32 max-w-5xl space-y-6">
+
+    <!-- ===== HOME ===== -->
+    <section x-show="route === 'home'" class="space-y-6">
+      <div class="rounded-[1.75rem] bg-ink text-white p-6 sm:p-9 space-y-5">
+        <div>
+          <p class="text-white/70 font-medium" x-text="greeting()"></p>
+          <h1 class="h text-3xl sm:text-4xl font-extrabold mt-1">Ready to restock?</h1>
+          <p class="text-white/70 mt-2 max-w-md">Drop your Samarth stock file here. We find the cheapest supplier for
+            every medicine.</p>
+        </div>
+        <label class="drop block rounded-2xl p-7 text-center cursor-pointer bg-white/5 hover:bg-white/10"
+          :class="over && 'over'" @dragover.prevent="over = true" @dragleave="over = false"
+          @drop.prevent="over = false; dropFile($event)">
+          <span class="block text-lg font-bold"
+            x-text="busy.upload ? 'Preparing your order…' : 'Drop file here or tap to choose'"></span>
+          <span class="block text-sm text-white/60 mt-1">CSV or Excel exported from Samarth</span>
+          <input type="file" accept=".csv,.xlsx,.xlsm" class="sr-only" @change="dropFile($event)"
+            :disabled="busy.upload" />
+        </label>
+      </div>
+
+      <div x-show="pending().length"
+        class="pane border-2 border-coral flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="h font-bold text-lg" x-text="pending().length + ' order waiting for your OK'"></div>
+          <div class="text-sm text-ink/70">Nothing is sent until you approve.</div>
+        </div>
+        <button type="button" class="btn b-coral" @click="go('orders')">Review order</button>
+      </div>
+
+      <div class="grid sm:grid-cols-3 gap-4">
+        <div class="pane">
+          <div class="text-sm font-medium text-ink/60">Total saved</div>
+          <div class="h text-4xl font-extrabold text-mint mt-1" x-text="'₹' + (health.counts?.total_savings_inr ?? 0)">
+          </div>
+        </div>
+        <div class="pane">
+          <div class="text-sm font-medium text-ink/60">Orders sent</div>
+          <div class="h text-4xl font-extrabold mt-1" x-text="health.counts?.sent_pos ?? 0"></div>
+        </div>
+        <div class="pane">
+          <div class="text-sm font-medium text-ink/60">Suppliers</div>
+          <div class="h text-4xl font-extrabold mt-1" x-text="health.counts?.distributors ?? 0"></div>
+        </div>
+      </div>
+
+      <div class="pane" x-show="!allDone()">
+        <h2 class="h text-xl font-bold">Finish setting up</h2>
+        <p class="text-sm text-ink/60" x-text="doneCount() + ' of 4 done'"></p>
+        <ol class="mt-4 space-y-2">
+          <template x-for="s in steps()" :key="s.n">
+            <li class="flex items-center gap-3 p-3 rounded-2xl" :class="s.done ? 'bg-mint/10' : 'bg-fog'">
+              <span class="w-7 h-7 rounded-full grid place-items-center text-sm font-bold shrink-0"
+                :class="s.done ? 'bg-mint text-white' : 'bg-white'" x-text="s.done ? '✓' : s.n"></span>
+              <span class="flex-1 font-semibold" :class="s.done && 'text-ink/50 line-through'" x-text="s.title"></span>
+              <button type="button" x-show="!s.done" @click="s.act()" class="btn b-main !py-1.5 !text-sm"
+                x-text="s.cta"></button>
+            </li>
+          </template>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ===== ORDERS ===== -->
+    <section x-show="route === 'orders'" class="space-y-6">
+      <div class="flex items-end justify-between flex-wrap gap-3">
+        <h1 class="h text-3xl font-extrabold">Orders</h1>
+        <ol class="flex items-center gap-2 text-sm font-bold" aria-label="Progress">
+          <template x-for="(s, i) in ['Upload', 'Review', 'Send']" :key="s">
+            <li class="flex items-center gap-2">
+              <span class="px-3 py-1 rounded-full"
+                :class="i === stage() ? 'bg-ink text-white' : i < stage() ? 'bg-mint/15 text-mint' : 'bg-white text-ink/50'"
+                x-text="s"></span>
+              <span x-show="i < 2" class="text-ink/30">›</span>
+            </li>
+          </template>
+        </ol>
+      </div>
+
+      <div class="pane space-y-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <input id="stockFile" type="file" accept=".csv,.xlsx,.xlsm" @change="pickFile($event)"
+            class="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:bg-fog file:font-bold" />
+          <button type="button" class="btn b-main" :disabled="busy.upload || !fileName" @click="uploadStock()"
+            x-text="busy.upload ? 'Working…' : 'Make order'"></button>
+          <button type="button" class="btn b-line" @click="scanFolder()">Check Samarth folder</button>
+        </div>
+        <div class="text-sm text-ink/70 flex flex-wrap items-center gap-3" x-show="!poDrafts.length">
+          Just looking around?
+          <button type="button" class="btn b-line !py-1.5 !text-sm" :disabled="busy.demo" @click="loadDemo()"
+            x-text="busy.demo ? 'Loading…' : 'Try sample data'"></button>
+        </div>
+        <div class="text-sm" x-show="poDrafts.some(d => String(d.source || '').startsWith('Client Demo'))">Showing
+          sample data. <button type="button" class="font-bold underline" @click="clearDemo()">Remove it</button></div>
+      </div>
+
+      <template x-for="a in pending()" :key="a.approval_id">
+        <div class="pane border-2 border-coral space-y-3">
+          <div class="h text-xl font-bold">Your OK is needed</div>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <template x-for="d in groups(a.grouped_json)" :key="d.distributor_name">
+              <div class="bg-fog rounded-2xl p-3">
+                <div class="font-bold" x-text="d.distributor_name"></div>
+                <div class="text-sm text-ink/70" x-text="d.items.length + ' items · about ₹' + d.estimated_total_inr">
+                </div>
+              </div>
+            </template>
+          </div>
+          <div class="flex gap-2 flex-wrap">
+            <button type="button" class="btn b-coral" :disabled="deciding === a.approval_id"
+              @click="decide(a.approval_id,'approve')"
+              x-text="deciding === a.approval_id ? 'Working…' : 'Approve and send'"></button>
+            <button type="button" class="btn b-line" :disabled="deciding === a.approval_id"
+              @click="decide(a.approval_id,'cancel')">Cancel order</button>
+          </div>
+        </div>
+      </template>
+
+      <div class="space-y-3" x-show="draft()">
+        <div class="flex items-center justify-between gap-3">
+          <h2 class="h text-xl font-bold" x-text="(plan().low_stock_items_count || 0) + ' medicines to order'"></h2>
+          <select x-model="activeDraftId" class="inp !w-auto" aria-label="Choose order" x-show="poDrafts.length > 1">
+            <template x-for="d in poDrafts" :key="d.draft_id">
+              <option :value="d.draft_id" x-text="d.draft_id + ' — ' + d.status"></option>
+            </template>
+          </select>
+        </div>
+        <template x-for="it in (plan().items || [])" :key="it.line_id">
+          <article class="pane !p-4 grid sm:grid-cols-[1fr_auto_16rem_auto] gap-x-5 gap-y-3 items-center">
+            <div class="min-w-0">
+              <div class="font-bold text-lg leading-tight" x-text="it.medicine_name"></div>
+              <div class="text-sm text-ink/60" x-text="'You have ' + it.current_stock + ' left'"></div>
+              <div x-show="it.scheme_nudge" class="text-sm font-semibold text-coral mt-1" x-text="it.scheme_nudge">
+              </div>
+            </div>
+            <div class="flex items-center gap-1" role="group" :aria-label="'Quantity for ' + it.medicine_name">
+              <button type="button" class="btn b-line !px-3 !py-1.5" aria-label="Less" :disabled="it.order_qty <= 1"
+                @click="editLine(it.line_id, it.order_qty - 1, it.selected_distributor_name)">−</button>
+              <input type="number" min="1" :value="it.order_qty"
+                @change="editLine(it.line_id, Math.max(1, Number($event.target.value)), it.selected_distributor_name)"
+                class="inp !w-16 !px-1 text-center font-bold" />
+              <button type="button" class="btn b-line !px-3 !py-1.5" aria-label="More"
+                @click="editLine(it.line_id, it.order_qty + 1, it.selected_distributor_name)">+</button>
+              <span x-show="it.free_units > 0" class="ml-1 text-sm font-bold text-mint"
+                x-text="'+' + it.free_units + ' free'"></span>
+            </div>
+            <div>
+              <select class="inp" :aria-label="'Supplier for ' + it.medicine_name"
+                @change="editLine(it.line_id, it.order_qty, $event.target.value)">
+                <template x-for="q in (it.quotes || [])" :key="q.distributor_name">
+                  <option :value="q.distributor_name" :selected="q.distributor_name === it.selected_distributor_name"
+                    :disabled="!q.in_stock || (profile.only_mapped_distributors !== false && q.is_mapped === false)"
+                    x-text="q.distributor_name + (q.in_stock ? ' · ₹' + q.effective_unit_cost + ' each' : ' (out of stock)')">
+                  </option>
+                </template>
+              </select>
+              <div class="text-xs text-ink/60 mt-1" x-show="it.scheme && it.scheme !== '-'"
+                x-text="'Offer: ' + it.scheme"></div>
+            </div>
+            <div class="h text-xl font-bold sm:text-right" x-text="'₹' + it.estimated_line_cost"></div>
+          </article>
+        </template>
+      </div>
+
+      <div class="pane" x-show="poLogs.length">
+        <h2 class="h text-xl font-bold mb-3">Sent so far</h2>
+        <ul class="divide-y divide-fog">
+          <template x-for="p in poLogs.slice(0, 8)" :key="p.po_id">
+            <li class="py-2.5 flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-bold truncate" x-text="p.distributor_name"></div>
+                <div class="text-sm text-ink/60"
+                  x-text="(p.dispatched_at || p.created_at || '').slice(0, 10) + ' · ' + p.total_items + ' items'">
+                </div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="font-bold" x-text="'₹' + p.estimated_total_inr"></div>
+                <div class="text-xs font-bold" :class="p.status === 'Sent' ? 'text-mint' : 'text-coral'"
+                  x-text="p.status === 'Sent' ? 'Sent' : 'Not sent'"></div>
+              </div>
+            </li>
+          </template>
+        </ul>
+      </div>
+
+      <!-- Sticky action bar -->
+      <div x-show="draft() && route === 'orders'"
+        class="fixed z-20 inset-x-0 bottom-[3.6rem] lg:bottom-0 lg:left-60 bg-white/95 backdrop-blur border-t border-ink/10 px-4 sm:px-8 py-3">
+        <div class="max-w-5xl flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-baseline gap-4">
+            <div>
+              <div class="text-xs text-ink/60">Total</div>
+              <div class="h text-2xl font-extrabold" x-text="'₹' + (plan().net_total_inr || 0)"></div>
+            </div>
+            <div>
+              <div class="text-xs text-mint font-bold">You save</div>
+              <div class="h text-2xl font-extrabold text-mint" x-text="'₹' + (plan().total_savings_inr || 0)"></div>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn b-line !py-2" :disabled="busy.save" @click="saveDraft()"
+              x-text="busy.save ? 'Saving…' : 'Save'"></button>
+            <a :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(draft()?.draft_id || '') + '/export-xlsx'"
+              target="_blank" rel="noopener" class="btn b-line !py-2">Excel</a>
+            <button type="button" class="btn b-coral !py-2" :disabled="!waOk()"
+              :title="waOk() ? '' : 'Connect WhatsApp first'" @click="sendAll()">Send on WhatsApp</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== SUPPLIERS ===== -->
+    <section x-show="route === 'suppliers'" class="space-y-6">
+      <div class="flex items-center justify-between gap-3 flex-wrap">
+        <h1 class="h text-3xl font-extrabold">Suppliers &amp; rates</h1>
+        <button type="button" class="btn b-main" @click="distModal = true">Add supplier</button>
+      </div>
+      <div class="pane">
+        <p x-show="!distributors.length" class="text-center py-6 text-ink/60">No suppliers yet. Add the first one to
+          begin.</p>
+        <ul class="divide-y divide-fog">
+          <template x-for="d in distributors" :key="d.distributor_id">
+            <li class="py-3 flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <div class="font-bold" x-text="d.distributor_name"></div>
+                <div class="text-sm text-ink/60"
+                  x-text="(d.priority && d.priority < 999 ? 'Priority #' + d.priority : 'Unranked') + (d.default_cd_pct ? ' · CD ' + d.default_cd_pct + '%' : '') + (d.whatsapp_number ? ' · +' + d.whatsapp_number : '')"></div>
+              </div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <label class="text-xs text-ink/70 flex items-center gap-1">Prio<input type="number" min="1"
+                    class="inp !w-16 !py-1 !text-xs" x-model.number="d.priority" @change="updateDist(d)" /></label>
+                <label class="text-xs text-ink/70 flex items-center gap-1">CD%<input type="number" min="0" step="0.5"
+                    class="inp !w-16 !py-1 !text-xs" x-model.number="d.default_cd_pct" @change="updateDist(d)" /></label>
+                <button type="button" x-show="confirmId !== d.distributor_id" class="btn b-line !py-1.5 !text-sm"
+                  @click="confirmId = d.distributor_id">Remove</button>
+                <button type="button" x-show="confirmId === d.distributor_id" class="btn b-coral !py-1.5 !text-sm"
+                  @click="delDist(d.distributor_id)">Yes, remove</button>
+                <button type="button" x-show="confirmId === d.distributor_id" class="btn b-line !py-1.5 !text-sm"
+                  @click="confirmId = null">Keep</button>
+              </div>
+            </li>
+          </template>
+        </ul>
+      </div>
+
+      <div class="pane space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h2 class="h text-xl font-bold">Rates</h2>
+          <div class="flex flex-wrap gap-2">
+            <input type="search" x-model="offerSearch" placeholder="Search" aria-label="Search rates"
+              class="inp !w-48" />
+            <label class="btn b-line cursor-pointer">Upload rate sheet<input type="file" accept=".csv,.xlsx,.xlsm"
+                class="sr-only" @change="importRates($event)" /></label>
+          </div>
+        </div>
+        <details class="bg-fog rounded-2xl p-3">
+          <summary class="cursor-pointer font-bold text-sm">Add one rate by hand</summary>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 mt-3">
+            <input class="inp" x-model="newOffer.distributor_name" placeholder="Supplier" aria-label="Supplier" />
+            <input class="inp" x-model="newOffer.medicine_name" placeholder="Medicine" aria-label="Medicine" />
+            <input class="inp" type="number" step="0.01" x-model="newOffer.ptr_rate" placeholder="Rate ₹"
+              aria-label="Rate" />
+            <input class="inp" x-model="newOffer.scheme" placeholder="Offer, e.g. 10+1" aria-label="Offer" />
+            <input class="inp" type="number" step="0.1" x-model="newOffer.td_pct" placeholder="Trade disc. %"
+              aria-label="Trade discount" />
+            <input class="inp" type="number" step="0.1" x-model="newOffer.cd_pct" placeholder="Cash disc. %"
+              aria-label="Cash discount" />
+            <select class="inp" x-model="newOffer.in_stock" aria-label="Availability">
+              <option value="1">Available</option>
+              <option value="0">Out of stock</option>
+            </select>
+            <button type="button" class="btn b-main" @click="saveOffer()">Save rate</button>
+          </div>
+        </details>
+        <p x-show="!filteredOffers().length" class="text-center py-6 text-ink/60">No rates yet. Upload a supplier’s rate
+          sheet.</p>
+        <ul class="divide-y divide-fog">
+          <template x-for="o in filteredOffers()" :key="o.offer_id">
+            <li class="py-2.5 flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-bold truncate" x-text="o.medicine_name"></div>
+                <div class="text-sm text-ink/60 truncate"
+                  x-text="o.distributor_name + (o.scheme ? ' · ' + o.scheme : '')"></div>
+              </div>
+              <div class="flex items-center gap-4 shrink-0">
+                <span class="font-bold" :class="!o.in_stock && 'text-coral'"
+                  x-text="o.in_stock ? '₹' + o.effective_unit_cost : 'Out of stock'"></span>
+                <button type="button" class="text-sm font-bold text-coral hover:underline"
+                  @click="delOffer(o.offer_id)">Remove</button>
+              </div>
+            </li>
+          </template>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ===== WHATSAPP ===== -->
+    <section x-show="route === 'whatsapp'" class="space-y-6 max-w-2xl">
+      <h1 class="h text-3xl font-extrabold">WhatsApp</h1>
+      <div class="pane flex flex-col sm:flex-row items-center gap-6">
+        <div class="w-56 h-56 rounded-2xl bg-fog grid place-items-center p-3 shrink-0 text-center text-sm text-ink/70">
+          <template x-if="waOk()">
+            <div>
+              <div class="h text-5xl text-mint">✓</div>
+              <div class="font-bold text-lg mt-1">Connected</div>
+              <div class="font-mono text-xs" x-text="health.openwa?.hostNumber ? '+' + health.openwa.hostNumber : ''">
+              </div>
+            </div>
+          </template>
+          <template x-if="!waOk() && health.openwa?.qrDataUrl"><img :src="health.openwa.qrDataUrl"
+              alt="WhatsApp QR code" class="w-48 h-48 object-contain" /></template>
+          <template x-if="!waOk() && !health.openwa?.qrDataUrl && safeSvg(health.openwa?.qrSvg)">
+            <div class="w-48 h-48 [&_svg]:w-full [&_svg]:h-full" x-html="safeSvg(health.openwa?.qrSvg)"></div>
+          </template>
+          <template x-if="!waOk() && !health.openwa?.qrDataUrl && !safeSvg(health.openwa?.qrSvg)">
+            <div
+              x-text="health.openwa?.status === 'STARTING' ? 'Getting ready… about 20 seconds.' : 'Press Connect to show the QR code.'">
+            </div>
+          </template>
+        </div>
+        <div class="space-y-4 flex-1">
+          <p class="text-ink/70">Orders go to your suppliers from your pharmacy’s WhatsApp number.</p>
+          <ol class="space-y-1.5 font-medium" x-show="!waOk()">
+            <li>1. Open WhatsApp on the pharmacy phone</li>
+            <li>2. Tap Linked devices, then Link a device</li>
+            <li>3. Scan the code</li>
+          </ol>
+          <p x-show="waOk()" class="font-semibold text-mint">All set. You can send orders now.</p>
+          <button type="button" class="btn b-coral" x-show="!waOk() && health.openwa?.status !== 'STARTING'"
+            @click="waCtl('start')">Connect</button>
+          <button type="button" class="btn b-line" x-show="waOk()" @click="waCtl('stop')">Disconnect</button>
+          <p x-show="health.openwa?.lastError" class="text-sm font-semibold text-coral"
+            x-text="health.openwa?.lastError"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== SETTINGS ===== -->
+    <section x-show="route === 'settings'" class="max-w-2xl space-y-6">
+      <h1 class="h text-3xl font-extrabold">Settings</h1>
+      <form @submit.prevent="saveConfig()" class="space-y-6">
+        <div class="pane">
+          <h2 class="h text-xl font-bold">Pharmacy details</h2>
+          <div class="grid sm:grid-cols-2 gap-4 mt-4">
+            <label class="text-sm font-bold">Store name<input class="inp mt-1 font-normal" x-model="profile.store_name"
+                required /></label>
+            <label class="text-sm font-bold">Owner name<input class="inp mt-1 font-normal" x-model="profile.owner_name"
+                required /></label>
+            <label class="text-sm font-bold">Owner WhatsApp (with 91)<input class="inp mt-1 font-normal"
+                x-model="profile.owner_whatsapp" required inputmode="numeric" placeholder="919876543210" /></label>
+            <label class="text-sm font-bold">Pharmarack login mobile<input class="inp mt-1 font-normal"
+                x-model="profile.pharmarack_login_phone" inputmode="numeric" placeholder="919876543210" /></label>
+            <label class="text-sm font-bold">Drug licence no.<input class="inp mt-1 font-normal"
+                x-model="profile.drug_license_no" /></label>
+            <label class="text-sm font-bold">GSTIN<input class="inp mt-1 font-normal" x-model="profile.gstin" /></label>
+            <label class="text-sm font-bold">Samarth export folder<input class="inp mt-1 font-normal"
+                x-model="profile.samarth_export_dir" /></label>
+            <label class="text-sm font-bold sm:col-span-2">Address<input class="inp mt-1 font-normal"
+                x-model="profile.address" /></label>
+          </div>
+        </div>
+        <div class="pane space-y-3">
+          <h2 class="h text-xl font-bold">How should ordering work?</h2>
+          <template
+            x-for="o in [
+          {k:'auto_dispatch_po', t:'Send orders automatically', d:'Goes straight to the cheapest supplier on WhatsApp. Turn off to check each order first.'},
+          {k:'only_mapped_distributors', t:'Only use my own suppliers', d:'Never order from a supplier you have not added.'},
+          {k:'auto_unlock_schemes', t:'Grab nearby free offers', d:'Adds a few units when that unlocks an offer like 10+1 and lowers the cost.'}]"
+            :key="o.k">
+            <label class="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-fog cursor-pointer">
+              <span><span class="block font-bold" x-text="o.t"></span><span class="block text-sm text-ink/70"
+                  x-text="o.d"></span></span>
+              <input type="checkbox" class="sr-only peer" x-model="profile[o.k]" /><span class="tog"
+                aria-hidden="true"></span>
+            </label>
+          </template>
+        </div>
+        <button type="submit" class="btn b-main" :disabled="busy.config"
+          x-text="busy.config ? 'Saving…' : 'Save changes'"></button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Add supplier -->
+  <div x-show="distModal" x-cloak @keydown.escape.window="distModal = false" @click.self="distModal = false"
+    class="fixed inset-0 z-40 bg-ink/60 grid place-items-center p-4">
+    <form role="dialog" aria-modal="true" aria-labelledby="dt" @submit.prevent="saveDist()"
+      class="bg-white rounded-3xl p-6 w-full max-w-md space-y-4 shadow-xl">
+      <h3 id="dt" class="h text-2xl font-bold">Add supplier</h3>
+      <label class="block text-sm font-bold">Name (same as in Samarth)<input class="inp mt-1 font-normal"
+          x-model="newDist.distributor_name" required /></label>
+      <label class="block text-sm font-bold">WhatsApp number (with 91)<input class="inp mt-1 font-normal"
+          x-model="newDist.whatsapp_number" required inputmode="numeric" placeholder="919876543210" /></label>
+      <div class="flex justify-end gap-2"><button type="button" class="btn b-line"
+          @click="distModal = false">Cancel</button><button type="submit" class="btn b-main">Save supplier</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Toast -->
+  <div x-show="toast" x-cloak x-transition role="status" aria-live="polite"
+    :class="tone === 'error' ? 'bg-coral text-ink' : tone === 'success' ? 'bg-mint text-white' : 'bg-ink text-white'"
+    class="fixed right-4 top-4 z-50 max-w-sm px-4 py-3 rounded-2xl text-sm font-bold shadow-lg flex gap-3">
+    <span class="flex-1" x-text="toast"></span>
+    <button type="button" @click="toast = ''" aria-label="Dismiss">✕</button>
   </div>
 
   <script>
     const API_BASE = window.location.protocol === 'file:' ? 'http://localhost:3001' : '';
-
-    function pharmacyApp() {
+    function app() {
       return {
-        route: 'overview',
-        mobileNavOpen: false,
-        settingsTab: 'store',
-        openDistModal: false,
-        toastMsg: '',
-        toastTimer: null,
-        logFilter: 'All',
-        logLevel: 'All',
-        isLoading: true,
-        lastSyncedAt: '',
-        toastTone: 'info',
-        confirmDeleteId: null,
-        decidingId: '',
-        savingConfig: false,
-        processingCsv: false,
-        savingDraft: false,
-        loadingDemo: false,
-        csvFileName: '',
-        offerSearch: '',
-        activeDraftId: '',
-        wfSwiper: null,
-        aprSwiper: null,
-        profile: {},
-        health: { counts: {}, openwa: {}, n8n: { workflows: [] } },
-        approvals: [],
-        poLogs: [],
-        poDrafts: [],
-        distributors: [],
-        offers: [],
-        logs: [],
-        newOffer: {
-          distributor_name: '',
-          medicine_name: '',
-          ptr_rate: '',
-          td_pct: '',
-          cd_pct: '',
-          scheme: '',
-          available_qty: '',
-          in_stock: '1',
-        },
-        newDist: {
-          distributor_name: '',
-          whatsapp_number: '',
-          email: '',
-          gstin: '',
-          payment_terms: 'Net 30 Days',
-        },
-        navItems: [
-          { route: 'overview', label: 'Overview', icon: 'layout-dashboard', title: 'Store & Procurement Overview', subtitle: 'At-a-glance store profile, distributor savings, and automated PO pipelines' },
-          { route: 'po-automation', label: 'Auto-PO & Comparison', icon: 'clipboard-check', title: 'Automated Lowest-Cost Distributor POs', subtitle: 'Compare PTR/TD/CD/schemes, maximize profit, and dispatch POs automatically' },
-          { route: 'distributors', label: 'Distributors & Rates', icon: 'truck', title: 'Distributor Master & Rate Quotes', subtitle: 'Suppliers, WhatsApp numbers, and competing PTR/TD/CD/scheme quotes' },
-          { route: 'whatsapp', label: 'OpenWA WhatsApp', icon: 'qr-code', title: 'OpenWA WhatsApp Gateway', subtitle: 'Live QR device pairing for automated distributor PO dispatch and rate sheets' },
-          { route: 'settings', label: 'Business & Auto-PO', icon: 'settings', title: 'Business Profile & Procurement Settings', subtitle: 'Manage store details, Samarth folder watch, auto-dispatch rules, and n8n' },
-          { route: 'logs', label: 'Activity Logs', icon: 'activity', title: 'Automation Activity & Outbox Feed', subtitle: 'Real-time stream of OpenWA, lowest-cost PO engine, and dispatch events' },
+        route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false,
+        fileName: '', offerSearch: '', activeDraftId: '', busy: {},
+        profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [],
+        newOffer: { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' },
+        newDist: { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days' },
+        tabs: [
+          { id: 'home', label: 'Home', short: 'Home' }, { id: 'orders', label: 'Orders', short: 'Orders' },
+          { id: 'suppliers', label: 'Suppliers & rates', short: 'Suppliers' }, { id: 'whatsapp', label: 'WhatsApp', short: 'WhatsApp' },
+          { id: 'settings', label: 'Settings', short: 'Settings' },
         ],
 
         async init() {
-          this.syncRouteFromLocation();
-          window.addEventListener('hashchange', () => this.syncRouteFromLocation());
-          // Surface real backend errors (WhatsApp offline, AI key missing, n8n down) instead of failing silently.
-          window.addEventListener('unhandledrejection', (event) => {
-            const message = event.reason && event.reason.message ? event.reason.message : 'Request failed';
-            this.notify(message, 'error');
-            event.preventDefault();
-          });
-          try {
-            await this.refreshAll(false);
-          } catch (err) {
-            this.notify(err.message || 'Could not reach the pharmacy gateway');
-          }
-          this.$nextTick(() => {
-            if (window.lucide) lucide.createIcons();
-            this.initSwipers();
-          });
+          this.fromHash();
+          window.addEventListener('hashchange', () => this.fromHash());
+          window.addEventListener('unhandledrejection', (e) => { this.say(e.reason && e.reason.message ? e.reason.message : 'Something went wrong. Please try again.', 'error'); e.preventDefault(); });
+          await this.refresh();
+          setInterval(() => this.poll(), 5000);
           setInterval(async () => {
-            const st = this.health.openwa?.status;
-            if (st === 'STARTING' || st === 'QR_READY') {
-              try {
-                const wa = await this.api('/api/wa/status');
-                this.health = { ...this.health, openwa: wa };
-              } catch {}
-            }
-          }, 1500);
-          setInterval(() => this.pollFast(), 5000);
+            const s = this.health.openwa?.status;
+            if (s === 'STARTING' || s === 'QR_READY') { try { this.health = { ...this.health, openwa: await this.api('/api/wa/status') }; } catch { } }
+          }, 2000);
+        },
+        fromHash() { const h = location.hash.replace(/^#\/?/, ''); this.route = this.tabs.some(t => t.id === h) ? h : 'home'; },
+        go(r) { this.route = r; location.hash = '#/' + r; window.scrollTo({ top: 0 }); },
+        say(m, t = 'info') { this.toast = m; this.tone = t; clearTimeout(this.timer); this.timer = setTimeout(() => this.toast = '', t === 'error' ? 8000 : 4000); },
+        greeting() { const h = new Date().getHours(); return (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening') + (this.profile.owner_name ? ', ' + this.profile.owner_name : ''); },
+
+        async api(path, o = {}) {
+          const r = await fetch(API_BASE + path, { ...o, headers: { 'Content-Type': 'application/json', ...(o.headers || {}) } });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || 'Request failed (' + r.status + ')');
+          return d;
+        },
+        async refresh() {
+          const r = await Promise.allSettled([this.loadConfig(), this.loadHealth(), this.loadApprovals(), this.loadDrafts(), this.loadDists(), this.loadOffers()]);
+          if (r.some(x => x.status === 'rejected')) this.say('Could not reach the pharmacy server. Check that it is running.', 'error');
+        },
+        async poll() { try { await Promise.all([this.loadHealth(), this.loadApprovals()]); } catch { } },
+        async loadConfig() { const { profile } = await this.api('/api/config'); if (profile) this.profile = profile; },
+        async loadHealth() { this.health = await this.api('/api/health'); },
+        async loadApprovals() { const d = await this.api('/api/approvals'); this.approvals = d.approvals || []; this.poLogs = d.po_logs || []; },
+        async loadDists() { this.distributors = (await this.api('/api/distributors')).distributors || []; },
+        async loadOffers() { this.offers = (await this.api('/api/offers')).offers || []; },
+        async loadDrafts() {
+          this.poDrafts = (await this.api('/api/po-drafts')).drafts || [];
+          if (this.poDrafts.length && !this.poDrafts.some(d => d.draft_id === this.activeDraftId)) this.activeDraftId = this.poDrafts[0].draft_id;
         },
 
-        syncRouteFromLocation() {
-          const hash = window.location.hash.replace(/^#\/?/, '').trim();
-          const path = window.location.pathname.replace(/^\/+/, '').trim();
-          const candidate = hash || (path && path !== 'index.html' ? path : 'overview');
-          const valid = this.navItems.some((n) => n.route === candidate);
-          this.route = valid ? candidate : 'overview';
-          if (!hash && valid) window.location.hash = '#/' + this.route;
-          this.$nextTick(() => {
-            if (window.lucide) lucide.createIcons();
-            this.updateSwipers();
-          });
-        },
-
-        navigate(target) {
-          this.route = target;
-          this.mobileNavOpen = false;
-          window.location.hash = '#/' + target;
-          this.$nextTick(() => {
-            if (window.lucide) lucide.createIcons();
-            this.updateSwipers();
-          });
-        },
-
-        currentNav() {
-          return this.navItems.find((n) => n.route === this.route) || this.navItems[0];
-        },
-
-        badgeCount(r) {
-          if (r === 'po-automation') return Number(this.health.counts?.pending_approvals || this.health.counts?.draft_pos || 0);
-          return 0;
-        },
-
-        notify(msg, tone = 'info') {
-          this.toastMsg = msg;
-          this.toastTone = tone;
-          clearTimeout(this.toastTimer);
-          this.toastTimer = setTimeout(() => { this.toastMsg = ''; }, tone === 'error' ? 8000 : 4000);
-        },
-
-        formatDateTime(iso) {
-          if (!iso) return '-';
-          const clean = String(iso).replace('T', ' ');
-          return clean.slice(0, 16);
-        },
-
-        goLiveSteps() {
+        waOk() { return this.health.openwa?.status === 'CONNECTED'; },
+        pending() { return this.approvals.filter(a => a.status === 'Pending'); },
+        groups(j) { try { const p = JSON.parse(j || '{}'); return Array.isArray(p.distributors) ? p.distributors : []; } catch { return []; } },
+        safeSvg(s) { if (typeof s !== 'string') return ''; const t = s.trim(); return (!t.startsWith('<svg') || /<script|on\w+=/i.test(t)) ? '' : t; },
+        stage() { return !this.draft() ? 0 : (this.poLogs.length && this.draft().status === 'Sent') ? 2 : 1; },
+        steps() {
           return [
-            { key: 'profile', n: 1, done: !this.profile.needs_setup, title: 'Pharmacy profile', hint: 'Store name, owner WhatsApp and drug licence', cta: 'Open settings', action: () => this.navigate('settings') },
-            { key: 'wa', n: 2, done: this.health.openwa?.status === 'CONNECTED', title: 'WhatsApp paired', hint: 'Scan the QR to auto-dispatch lowest-cost POs', cta: 'Pair device', action: () => this.navigate('whatsapp') },
-            { key: 'distributors', n: 3, done: this.distributors.length > 0, title: 'Distributors & quotes', hint: 'Add suppliers and rates/CD/TD/schemes', cta: 'Add distributor', action: () => { this.openDistModal = true; this.navigate('distributors'); } },
-            { key: 'inventory', n: 4, done: Boolean(this.health.has_inventory_export), title: 'Samarth inventory export', hint: 'Upload or watch folder for low-stock CSV/XLSX', cta: 'Upload CSV', action: () => this.navigate('po-automation') },
+            { n: 1, done: !this.profile.needs_setup, title: 'Add pharmacy details', cta: 'Open', act: () => this.go('settings') },
+            { n: 2, done: this.waOk(), title: 'Connect WhatsApp', cta: 'Connect', act: () => this.go('whatsapp') },
+            { n: 3, done: this.distributors.length > 0, title: 'Add your suppliers', cta: 'Add', act: () => { this.go('suppliers'); this.distModal = true; } },
+            { n: 4, done: Boolean(this.health.has_inventory_export), title: 'Upload a stock file', cta: 'Upload', act: () => this.go('orders') },
           ];
         },
-
-        goLiveDoneCount() {
-          return this.goLiveSteps().filter((step) => step.done).length;
-        },
-
-        goLiveComplete() {
-          return this.goLiveDoneCount() === 4;
-        },
-
-        async api(path, options = {}) {
-          const res = await fetch(`${API_BASE}${path}`, {
-            ...options,
-            headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-          return data;
-        },
-
-        async refreshAll(showMsg = false) {
-          this.isLoading = true;
-          try {
-            const results = await Promise.allSettled([
-              this.loadConfig(),
-              this.loadHealth(),
-              this.loadApprovals(),
-              this.loadPoDrafts(),
-              this.loadDistributors(),
-              this.loadOffers(),
-              this.loadLogs(),
-            ]);
-            const failure = results.find((r) => r.status === 'rejected');
-            if (failure) throw failure.reason;
-            this.lastSyncedAt = new Date().toLocaleTimeString('en-IN', { hour12: false });
-            if (showMsg) this.notify('Dashboard synced', 'success');
-          } finally {
-            this.isLoading = false;
-            this.$nextTick(() => {
-              if (window.lucide) lucide.createIcons();
-              this.updateSwipers();
-            });
-          }
-        },
-
-        async pollFast() {
-          try {
-            await Promise.all([this.loadHealth(), this.loadApprovals(), this.loadLogs()]);
-            this.lastSyncedAt = new Date().toLocaleTimeString('en-IN', { hour12: false });
-            this.$nextTick(() => this.updateSwipers());
-          } catch {}
-        },
-
-        async loadConfig() {
-          const { profile } = await this.api('/api/config');
-          if (profile) this.profile = profile;
-        },
-
-        async loadHealth() {
-          this.health = await this.api('/api/health');
-        },
-
-        async loadApprovals() {
-          const data = await this.api('/api/approvals');
-          this.approvals = data.approvals || [];
-          this.poLogs = data.po_logs || [];
-        },
-
-        async loadDistributors() {
-          const { distributors } = await this.api('/api/distributors');
-          this.distributors = distributors || [];
-        },
-
-        async loadOffers() {
-          const { offers } = await this.api('/api/offers');
-          this.offers = offers || [];
-        },
-
-        async loadPoDrafts() {
-          const { drafts } = await this.api('/api/po-drafts');
-          this.poDrafts = drafts || [];
-          if (this.poDrafts.length > 0 && !this.poDrafts.some((d) => d.draft_id === this.activeDraftId)) {
-            this.activeDraftId = this.poDrafts[0].draft_id;
-          }
-        },
-
-        async loadLogs() {
-          const { logs } = await this.api('/api/logs');
-          this.logs = logs || [];
-        },
-
-        initSwipers() {
-          if (window.Swiper && document.getElementById('workflowSwiper') && !this.wfSwiper) {
-            this.wfSwiper = new Swiper('#workflowSwiper', {
-              slidesPerView: 1,
-              spaceBetween: 16,
-              observer: true,
-              observeParents: true,
-              pagination: { el: '#workflowSwiper .swiper-pagination', clickable: true },
-              navigation: { nextEl: '.wf-next', prevEl: '.wf-prev' },
-              breakpoints: { 640: { slidesPerView: 2 }, 1100: { slidesPerView: 3 } },
-            });
-          }
-          if (window.Swiper && document.getElementById('approvalSwiper') && !this.aprSwiper) {
-            this.aprSwiper = new Swiper('#approvalSwiper', {
-              slidesPerView: 1,
-              spaceBetween: 16,
-              observer: true,
-              observeParents: true,
-              pagination: { el: '#approvalSwiper .swiper-pagination', clickable: true },
-              navigation: { nextEl: '.apr-next', prevEl: '.apr-prev' },
-            });
-          }
-        },
-
-        updateSwipers() {
-          if (!this.wfSwiper || !this.aprSwiper) this.initSwipers();
-          if (this.wfSwiper) this.wfSwiper.update();
-          if (this.aprSwiper) this.aprSwiper.update();
-        },
-
-        safeQrSvg(svg) {
-          if (typeof svg !== 'string') return '';
-          const trimmed = svg.trim();
-          if (!trimmed.startsWith('<svg') || /<script|on\w+=/i.test(trimmed)) return '';
-          return trimmed;
-        },
-
-        pendingApprovals() {
-          return this.approvals.filter((a) => a.status === 'Pending');
-        },
-
-        parseGroupedDistributors(groupedJson) {
-          try {
-            const parsed = JSON.parse(groupedJson || '{}');
-            return Array.isArray(parsed.distributors) ? parsed.distributors : [];
-          } catch { return []; }
-        },
-
-        filteredLogs() {
-          return this.logs.filter((l) => (
-            (this.logFilter === 'All' || l.source === this.logFilter)
-            && (this.logLevel === 'All' || l.level === this.logLevel)
-          ));
-        },
+        doneCount() { return this.steps().filter(s => s.done).length; },
+        allDone() { return this.doneCount() === 4; },
 
         async saveConfig() {
-          if (this.savingConfig) return;
-          this.savingConfig = true;
+          if (this.busy.config) return; this.busy.config = true;
+          try { await this.api('/api/config', { method: 'PUT', body: JSON.stringify(this.profile) }); await this.loadConfig(); this.say('Settings saved', 'success'); }
+          finally { this.busy.config = false; }
+        },
+        async waCtl(a) { await this.api('/api/wa/' + a, { method: 'POST', body: '{}' }); await this.loadHealth(); },
+
+        draft() { return this.poDrafts.find(d => d.draft_id === this.activeDraftId) || null; },
+        plan() { const d = this.draft(); if (!d) return { items: [] }; try { return JSON.parse(d.plan_json || '{}'); } catch { return { items: [] }; } },
+        pickFile(e) {
+          const f = e.target.files && e.target.files[0]; this.fileName = '';
+          if (!f) return;
+          if (!/\.(csv|xlsx|xlsm)$/i.test(f.name)) { this.say('Please choose a CSV or Excel file from Samarth.', 'error'); e.target.value = ''; return; }
+          this.fileName = f.name;
+        },
+        async filePayload(f) {
+          if (/\.(xlsx|xlsm)$/i.test(f.name)) {
+            const b = new Uint8Array(await f.arrayBuffer()); let s = '';
+            for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+            return { filename: f.name, file_base64: btoa(s) };
+          }
+          return { filename: f.name, csv_text: await f.text() };
+        },
+        async dropFile(e) {
+          const f = (e.dataTransfer || e.target).files[0];
+          if (e.target && e.target.value !== undefined) e.target.value = '';
+          if (!f) return;
+          if (!/\.(csv|xlsx|xlsm)$/i.test(f.name)) { this.say('Please choose a CSV or Excel file from Samarth.', 'error'); return; }
+          await this.sendFile(f);
+        },
+        async uploadStock() { const f = document.getElementById('stockFile').files[0]; if (f) { await this.sendFile(f); document.getElementById('stockFile').value = ''; this.fileName = ''; } },
+        async sendFile(f) {
+          if (this.busy.upload) return; this.busy.upload = true;
           try {
-            await this.api('/api/config', { method: 'PUT', body: JSON.stringify(this.profile) });
-            await this.loadConfig();
-            this.notify('Business and workflow settings saved', 'success');
-          } finally {
-            this.savingConfig = false;
-          }
+            const res = await this.api('/api/workflows/po-upload', { method: 'POST', body: JSON.stringify(await this.filePayload(f)) });
+            if (res.draft?.draft_id) this.activeDraftId = res.draft.draft_id;
+            const auto = res.auto_dispatch?.ok ? ' Sent to ' + res.auto_dispatch.dispatched.length + ' supplier(s).' : '';
+            this.say('Order ready: ' + (res.plan?.low_stock_items_count || 0) + ' medicines, saving ₹' + (res.plan?.total_savings_inr || 0) + '.' + auto, 'success');
+            await this.refresh(); this.go('orders');
+          } finally { this.busy.upload = false; }
+        },
+        async scanFolder() {
+          const r = await this.api('/api/samarth/scan-folder', { method: 'POST', body: JSON.stringify({ force: true }) });
+          if (r.processed && r.draft) { this.activeDraftId = r.draft.draft_id; this.say('Found a new stock file and made an order.', 'success'); await this.refresh(); }
+          else this.say('No new stock file in the Samarth folder.');
+        },
+        async loadDemo() {
+          this.busy.demo = true;
+          try { const r = await this.api('/api/demo/load-po-sample', { method: 'POST', body: '{}' }); if (r.draft?.draft_id) this.activeDraftId = r.draft.draft_id; this.say('Sample order loaded.', 'success'); await this.refresh(); }
+          finally { this.busy.demo = false; }
+        },
+        async clearDemo() { await this.api('/api/demo/clear-po-sample', { method: 'POST', body: '{}' }); this.activeDraftId = ''; this.say('Sample data removed.'); await this.refresh(); },
+        async editLine(lineId, qty, name) {
+          const d = this.draft(); if (!d) return;
+          const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id), { method: 'PATCH', body: JSON.stringify({ line_updates: [{ line_id: lineId, order_qty: qty, selected_distributor_name: name }] }) });
+          this.poDrafts = this.poDrafts.map(x => x.draft_id === d.draft_id ? r.draft : x);
+        },
+        async saveDraft() {
+          const d = this.draft(); if (!d || this.busy.save) return; this.busy.save = true;
+          try { const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id), { method: 'PATCH', body: JSON.stringify({ status: 'Saved' }) }); this.poDrafts = this.poDrafts.map(x => x.draft_id === d.draft_id ? r.draft : x); this.say('Order saved. Nothing was sent.', 'success'); }
+          finally { this.busy.save = false; }
+        },
+        async sendAll() {
+          const d = this.draft(); if (!d) return;
+          const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id) + '/dispatch-whatsapp', { method: 'POST', body: '{}' });
+          const skipped = r.skipped?.length ? ' (' + r.skipped.length + ' skipped)' : '';
+          this.say('Sent to ' + (r.dispatched?.length || 0) + ' supplier(s)' + skipped + '.', 'success'); await this.refresh();
+        },
+        async decide(id, action) {
+          if (this.deciding) return; this.deciding = id;
+          try { await this.api('/api/approvals/' + encodeURIComponent(id) + '/decision', { method: 'POST', body: JSON.stringify({ action }) }); this.say(action === 'approve' ? 'Approved. Orders are going out.' : 'Order cancelled.', action === 'approve' ? 'success' : 'info'); await this.refresh(); }
+          finally { this.deciding = ''; }
         },
 
-        async controlOpenWA(action) {
-          await this.api(`/api/wa/${action}`, { method: 'POST', body: '{}' });
-          this.notify(`WhatsApp session ${action} requested`, 'info');
-          await this.loadHealth();
+        async saveDist() {
+          await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(this.newDist) });
+          this.newDist = { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days' };
+          this.distModal = false; this.say('Supplier saved', 'success'); await this.loadDists(); await this.loadHealth();
         },
-
-        async resetWatchdogCircuit() {
-          await this.api('/api/wa/watchdog/reset', { method: 'POST', body: '{}' });
-          this.notify('WhatsApp watchdog circuit breaker reset', 'success');
-          await this.loadHealth();
+        async updateDist(d) {
+          await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(d) });
+          this.say('Updated ' + d.distributor_name, 'success'); await this.loadDists();
         },
-
-        async toggleN8nWorkflow(workflowId, active) {
-          await this.api('/api/workflows/toggle', { method: 'POST', body: JSON.stringify({ workflowId, active }) });
-          this.notify(`Workflow ${workflowId} ${active ? 'published' : 'paused'}`);
-          await this.loadHealth();
-        },
-
-        async readFilePayload(file) {
-          const filename = file.name;
-          if (/\.(xlsx|xlsm)$/i.test(filename)) {
-            const buf = await file.arrayBuffer();
-            const bytes = new Uint8Array(buf);
-            let bin = '';
-            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-            return { filename, file_base64: btoa(bin) };
-          }
-          return { filename, csv_text: await file.text() };
-        },
-
-        async triggerWorkflow2() {
-          const fileEl = document.getElementById('samarthCsvInput');
-          if (!fileEl || !fileEl.files || !fileEl.files[0]) {
-            this.notify('Select the Samarth CSV/XLSX export first', 'error');
-            return;
-          }
-          if (this.processingCsv) return;
-          this.processingCsv = true;
-          try {
-            const payload = await this.readFilePayload(fileEl.files[0]);
-            const res = await this.api('/api/workflows/po-upload', {
-              method: 'POST',
-              body: JSON.stringify(payload),
-            });
-            if (res.draft && res.draft.draft_id) this.activeDraftId = res.draft.draft_id;
-            const autoMsg = res.auto_dispatch?.ok
-              ? ` • Auto-ordered ${res.auto_dispatch.dispatched.length} lowest-cost distributor(s)!`
-              : (res.auto_dispatch?.reason === 'WA_NOT_CONNECTED' ? ' (connect WhatsApp for auto-dispatch)' : '');
-            this.notify(`PO ${res.draft?.draft_id || ''} ready (${res.plan?.low_stock_items_count || 0} items, saved Rs.${res.plan?.total_savings_inr || 0})${autoMsg}`, 'success');
-            fileEl.value = '';
-            this.csvFileName = '';
-            await this.refreshAll(false);
-          } finally {
-            this.processingCsv = false;
-          }
-        },
-
-        activeDraft() {
-          return this.poDrafts.find((d) => d.draft_id === this.activeDraftId) || null;
-        },
-
-        activeDraftPlan() {
-          const d = this.activeDraft();
-          if (!d) return { items: [], distributors: [] };
-          try { return JSON.parse(d.plan_json || '{}'); } catch { return { items: [], distributors: [] }; }
-        },
-
-        totalFreeUnits(plan) {
-          return (plan.items || []).reduce((acc, it) => acc + Number(it.free_units || 0), 0);
-        },
-
-        onSelectDraft() {
-          this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
-        },
-
-        async updateDraftLine(lineId, orderQty, distributorName) {
-          const d = this.activeDraft();
-          if (!d) return;
-          const res = await this.api(`/api/po-drafts/${encodeURIComponent(d.draft_id)}`, {
-            method: 'PATCH',
-            body: JSON.stringify({
-              line_updates: [{ line_id: lineId, order_qty: orderQty, selected_distributor_name: distributorName }],
-            }),
-          });
-          this.poDrafts = this.poDrafts.map((x) => (x.draft_id === d.draft_id ? res.draft : x));
-          this.notify('Updated line & recalculated effective cost', 'success');
-        },
-
-        async saveActiveDraft() {
-          const d = this.activeDraft();
-          if (!d || this.savingDraft) return;
-          this.savingDraft = true;
-          try {
-            const res = await this.api(`/api/po-drafts/${encodeURIComponent(d.draft_id)}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ status: 'Saved' }),
-            });
-            this.poDrafts = this.poDrafts.map((x) => (x.draft_id === d.draft_id ? res.draft : x));
-            this.notify(`Draft ${d.draft_id} saved (not auto-placed)`, 'success');
-          } finally {
-            this.savingDraft = false;
-          }
-        },
-
-        async copyPharmarackOvpSummary() {
-          const plan = this.activeDraftPlan();
-          const lines = [];
-          for (const dist of (plan.distributors || [])) {
-            lines.push(`=== ${dist.distributor_name} (Est. Rs.${dist.estimated_total_inr}) ===`);
-            for (const it of (dist.items || [])) {
-              lines.push(`${it.medicine_name} | Qty: ${it.order_qty}${it.free_units ? ` (+${it.free_units} free)` : ''} | Net Rs.${it.effective_unit_cost}/u | Sch: ${it.scheme}`);
-            }
-            lines.push('');
-          }
-          await navigator.clipboard.writeText(lines.join('\n'));
-          this.notify('Copied Pharmarack OVP order list to clipboard', 'success');
-        },
-
-        async dispatchDraftWhatsapp(draftId, distributorName) {
-          const res = await this.api(`/api/po-drafts/${encodeURIComponent(draftId)}/dispatch-whatsapp`, {
-            method: 'POST',
-            body: JSON.stringify({ distributor_name: distributorName }),
-          });
-          this.notify(`Sent PO to ${distributorName} on WhatsApp (${res.dispatched?.[0]?.po_id || ''})`, 'success');
-          await this.refreshAll(false);
-        },
-
-        async dispatchAllDraftWhatsapp(draftId) {
-          const res = await this.api(`/api/po-drafts/${encodeURIComponent(draftId)}/dispatch-whatsapp`, {
-            method: 'POST',
-            body: JSON.stringify({}),
-          });
-          const skippedNote = res.skipped?.length ? ` (${res.skipped.length} skipped)` : '';
-          this.notify(`Auto-ordered ${res.dispatched?.length || 0} lowest-cost distributor(s) on WhatsApp${skippedNote}`, 'success');
-          await this.refreshAll(false);
-        },
-
-        async scanSamarthFolder() {
-          const res = await this.api('/api/samarth/scan-folder', {
-            method: 'POST',
-            body: JSON.stringify({ force: true }),
-          });
-          if (res.processed && res.draft) {
-            this.activeDraftId = res.draft.draft_id;
-            const autoMsg = res.auto_dispatch?.ok
-              ? ` & auto-dispatched ${res.auto_dispatch.dispatched.length} PO(s)!`
-              : '';
-            this.notify(`Imported ${res.file} -> ${res.draft.draft_id}${autoMsg}`, 'success');
-            await this.refreshAll(false);
-          } else {
-            this.notify(res.reason || 'No new Samarth CSV found in export folder', 'info');
-          }
-        },
-
-        async loadClientDemo() {
-          if (this.loadingDemo) return;
-          this.loadingDemo = true;
-          try {
-            const res = await this.api('/api/demo/load-po-sample', { method: 'POST', body: '{}' });
-            if (res.draft && res.draft.draft_id) this.activeDraftId = res.draft.draft_id;
-            this.notify(`Loaded demo: ${res.offers_loaded} quotes & Draft ${res.draft?.draft_id || ''} (saved Rs.${res.plan?.total_savings_inr || 0})`, 'success');
-            await this.refreshAll(false);
-          } finally {
-            this.loadingDemo = false;
-          }
-        },
-
-        async clearClientDemo() {
-          await this.api('/api/demo/clear-po-sample', { method: 'POST', body: '{}' });
-          this.activeDraftId = '';
-          this.notify('Demo data cleared', 'info');
-          await this.refreshAll(false);
-        },
-
-        filteredOffers() {
-          const q = this.offerSearch.trim().toLowerCase();
-          if (!q) return this.offers;
-          return this.offers.filter((o) => `${o.medicine_name} ${o.distributor_name} ${o.item_code}`.toLowerCase().includes(q));
-        },
-
+        async delDist(id) { this.confirmId = null; await this.api('/api/distributors/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Supplier removed'); await this.loadDists(); },
+        filteredOffers() { const q = this.offerSearch.trim().toLowerCase(); return q ? this.offers.filter(o => (o.medicine_name + ' ' + o.distributor_name).toLowerCase().includes(q)) : this.offers; },
         async saveOffer() {
           await this.api('/api/offers', { method: 'POST', body: JSON.stringify(this.newOffer) });
           this.newOffer = { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' };
-          this.notify('Distributor quote saved', 'success');
-          await this.loadOffers();
+          this.say('Rate saved', 'success'); await this.loadOffers();
         },
-
-        async importOffersCsv(event) {
-          const file = event.target.files && event.target.files[0];
-          if (!file) return;
-          const payload = await this.readFilePayload(file);
-          event.target.value = '';
-          const res = await this.api('/api/offers/import-file', { method: 'POST', body: JSON.stringify(payload) });
-          this.notify(`Imported ${res.imported} rate/scheme quote(s)`, 'success');
-          await this.loadOffers();
+        async importRates(e) {
+          const f = e.target.files && e.target.files[0]; if (!f) return;
+          const p = await this.filePayload(f); e.target.value = '';
+          const r = await this.api('/api/offers/import-file', { method: 'POST', body: JSON.stringify(p) });
+          this.say(r.imported + ' rate(s) added', 'success'); await this.loadOffers();
         },
-
-        async copyExtensionSecret() {
-          const res = await this.api('/api/config/extension-secret');
-          await navigator.clipboard.writeText(res.gateway_secret || '');
-          this.notify('Copied Gateway API Secret to clipboard', 'success');
-        },
-
-        async deleteOffer(id) {
-          await this.api(`/api/offers/${encodeURIComponent(id)}`, { method: 'DELETE' });
-          this.notify('Quote removed', 'info');
-          await this.loadOffers();
-        },
-
-        async decideApproval(approvalId, action) {
-          if (this.decidingId) return;
-          this.decidingId = approvalId;
-          try {
-            await this.api(`/api/approvals/${encodeURIComponent(approvalId)}/decision`, {
-              method: 'POST',
-              body: JSON.stringify({ action }),
-            });
-            this.notify(`Batch ${approvalId} ${action === 'approve' ? 'approved and dispatched' : 'cancelled'}`, action === 'approve' ? 'success' : 'info');
-            await this.refreshAll(false);
-          } finally {
-            this.decidingId = '';
-          }
-        },
-
-        onCsvPicked(event) {
-          const file = event.target.files && event.target.files[0];
-          this.csvFileName = '';
-          if (!file) return;
-          if (!/\.(csv|xlsx|xlsm)$/i.test(file.name)) {
-            this.notify('Choose a CSV or Excel (.xlsx) export from Samarth', 'error');
-            event.target.value = '';
-            return;
-          }
-          this.csvFileName = file.name;
-        },
-
-        async saveDistributor() {
-          await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(this.newDist) });
-          this.newDist = { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days' };
-          this.openDistModal = false;
-          this.notify('Distributor saved', 'success');
-          await this.loadDistributors();
-        },
-
-        async deleteDistributor(id) {
-          this.confirmDeleteId = null;
-          await this.api(`/api/distributors/${encodeURIComponent(id)}`, { method: 'DELETE' });
-          this.notify('Distributor removed', 'success');
-          await this.loadDistributors();
-        },
+        async delOffer(id) { await this.api('/api/offers/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Rate removed'); await this.loadOffers(); },
       };
     }
   </script>
 </body>
+
 </html>
