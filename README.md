@@ -1,11 +1,13 @@
 # Samarth Pharmacy Distributor Procurement Automation
 
-Production gateway + admin control panel that connects **Samarth Pharmacy Software** low-stock exports with **lowest-cost distributor selection**, **scheme/discount profit optimization**, **OpenWA** (`@open-wa/wa-automate`), and **n8n** workflows.
+Production gateway + admin control panel that connects **Samarth Pharmacy Software** low-stock exports with **lowest-cost distributor selection**, **scheme/discount profit optimization**, **WhatsApp Web** (`whatsapp-web.js`), and optional **n8n** workflows.
 
-- `server.js` — HTTP gateway, SQLite store (`node:sqlite`), lowest-cost PO & profit engine, OpenWA session manager, admin API.
+- `server.js` — HTTP gateway, SQLite store (`node:sqlite`), folder watcher & 8 PM IST schedule.
+- `src/procurement.js` — deterministic lowest-cost PO & profit engine, multi-tier scheme/CD/TD math, fuzzy + saved SKU mapping, CSV/XLSX/TSV/HTML-XLS parser.
+- `src/whatsapp.js` — `whatsapp-web.js` session manager (`LocalAuth`), `@lid` resolution, anti-ban cooldown queue, watchdog.
 - `index.html` — admin control panel (single page, served by the gateway).
-- `workflows/` — n8n workflow JSON (`workflow2_distributor_po.json`).
-- `pharmarack-extension/` — Chrome extension to sync live Pharmarack Web distributor quotes/schemes.
+- `workflows/` — optional n8n workflow JSON (`workflow2_distributor_po.json`).
+- `pharmarack-extension/` — Chrome extension (`MV3`) to sync mapped Pharmarack distributors/quotes, auto-fill Pharmarack Cart (**Option A**, never auto-places orders), and notify owner on WhatsApp.
 
 See `ARCHITECTURE.md` for the full data flow.
 
@@ -43,9 +45,10 @@ docker compose up -d # optional n8n on http://localhost:5679
 1. Open <http://localhost:3001>. The amber banner stays until the pharmacy profile is saved.
 2. **Settings** → store name, owner WhatsApp, drug licence, GSTIN, address, Samarth export path, and auto-dispatch preferences → **Save**.
 3. **WhatsApp** → *Start session* → scan the QR with the pharmacy phone. Wait for `CONNECTED`.
-4. **Distributors & Rates** → add the real distributor master (name, WhatsApp, GSTIN, payment terms) and competing PTR/TD%/CD%/scheme quotes (or import CSV/XLSX, or let distributors send rate sheets on WhatsApp).
-5. **Auto-PO & Comparison** → upload a Samarth low-stock CSV/XLSX export (columns must include `medicine_name`, `current_stock`, `min_reorder_level`) or point **Samarth Export Path** to your auto-export folder.
-   - The engine picks the **lowest effective landed cost** in-stock distributor per medicine, calculates **savings & expected retail profit**, and **auto-dispatches WhatsApp POs** (when `Auto-Dispatch POs` is enabled and WhatsApp is connected).
+4. **Suppliers & Rates** → add mapped distributors (or sync automatically via Pharmarack extension), set priority, default `CD%`, and minimum order value (`Min ₹`), and upload competing PTR/TD%/CD%/scheme quotes (or let distributors send rate sheets on WhatsApp).
+5. **Orders (Save-Only Draft & Pharmarack Option A)** → upload a Samarth low-stock CSV/XLSX/TSV/HTML-XLS export (columns must include `medicine_name`, `current_stock`, `min_reorder_level`; leading report banner rows are skipped automatically) or point **Samarth Export Folder** in Settings to your auto-export folder.
+   - The engine picks the **lowest effective landed cost** in-stock mapped distributor per medicine, auto-unlocks nearby schemes (`10+1`, `6+16.67%`), flags pack-size mismatches and below-minimum distributor orders, and saves a Draft PO (`auto_dispatch_po` defaults to **OFF** so orders are never placed automatically).
+   - Use **⚡ Auto-Run All (1 → 2 → 3)** (or background 1m auto-sync) in the Chrome extension or **⚡ Auto-Fill Pharmarack Cart** in Orders to push winning items into Pharmarack Cart and send a WhatsApp Cart-Ready summary.
 
 A brand-new install starts **completely empty**: no demo distributors, quotes, or POs.
 
@@ -77,6 +80,6 @@ Back up that folder nightly; keep the last 14 days.
 | `FATAL: GATEWAY_API_SECRET ...` | Set a 24+ character secret in `.env` (`openssl rand -hex 32`). |
 | Panel loads but every call shows "Unauthorized request" | Gateway port changed — open the panel on the same port, or send `x-samarth-secret`. |
 | `WA_NOT_CONNECTED` on replies | Scan the QR on the WhatsApp page; restart the session if the phone was unpaired. |
-| `AI_NOT_CONFIGURED` | Add a provider key in Settings → AI. |
-| Stock/price replies are empty | No Samarth export uploaded yet (PO Automation → upload CSV). |
+| `UNSUPPORTED_BINARY_XLS` | Legacy binary `.xls` uploaded — re-save/export from Samarth/Excel as `.xlsx`, `.csv`, or `.tsv`. |
+| Stock/price replies are empty | No Samarth export uploaded yet (Orders → upload CSV/XLSX). |
 | n8n cannot reach the gateway | Keep `GATEWAY_HOST=0.0.0.0` and confirm `host.docker.internal:3001` resolves inside the container. |

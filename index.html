@@ -150,7 +150,7 @@
   </style>
 </head>
 
-<body class="h-full font-sans antialiased" x-data="app()" x-init="init()" x-cloak>
+<body class="h-full font-sans antialiased" x-data="app()" x-cloak>
   <a href="#main"
     class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-ink focus:text-white focus:px-4 focus:py-2 focus:rounded-full">Skip
     to content</a>
@@ -209,9 +209,9 @@
           @drop.prevent="over = false; dropFile($event)">
           <span class="block text-lg font-bold"
             x-text="busy.upload ? 'Preparing your order…' : 'Drop file here or tap to choose'"></span>
-          <span class="block text-sm text-white/60 mt-1">CSV or Excel exported from Samarth</span>
-          <input type="file" accept=".csv,.xlsx,.xlsm" class="sr-only" @change="dropFile($event)"
-            :disabled="busy.upload" />
+          <span class="block text-sm text-white/60 mt-1">CSV, Excel (.xlsx/.xlsm/.xls), or TSV exported from Samarth</span>
+          <input type="file" accept=".csv,.xlsx,.xlsm,.xls,.tsv,.txt" class="sr-only" @change="dropFile($event)"
+            :disabled="Boolean(busy.upload)" />
         </label>
       </div>
 
@@ -275,15 +275,15 @@
 
       <div class="pane space-y-3">
         <div class="flex flex-wrap items-center gap-3">
-          <input id="stockFile" type="file" accept=".csv,.xlsx,.xlsm" @change="pickFile($event)"
+          <input id="stockFile" type="file" accept=".csv,.xlsx,.xlsm,.xls,.tsv,.txt" @change="pickFile($event)"
             class="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:bg-fog file:font-bold" />
-          <button type="button" class="btn b-main" :disabled="busy.upload || !fileName" @click="uploadStock()"
+          <button type="button" class="btn b-main" :disabled="Boolean(busy.upload) || !fileName" @click="uploadStock()"
             x-text="busy.upload ? 'Working…' : 'Make order'"></button>
           <button type="button" class="btn b-line" @click="scanFolder()">Check Samarth folder</button>
         </div>
         <div class="text-sm text-ink/70 flex flex-wrap items-center gap-3" x-show="!poDrafts.length">
           Just looking around?
-          <button type="button" class="btn b-line !py-1.5 !text-sm" :disabled="busy.demo" @click="loadDemo()"
+          <button type="button" class="btn b-line !py-1.5 !text-sm" :disabled="Boolean(busy.demo)" @click="loadDemo()"
             x-text="busy.demo ? 'Loading…' : 'Try sample data'"></button>
         </div>
         <div class="text-sm" x-show="poDrafts.some(d => String(d.source || '').startsWith('Client Demo'))">Showing
@@ -321,11 +321,34 @@
             </template>
           </select>
         </div>
+        <div x-show="(plan().items || []).some(it => it.selected_distributor_name === 'Unassigned Distributor')"
+          class="pane !p-3.5 border-2 border-coral/60 bg-coral/10 text-sm">
+          <span class="font-bold">Some items have no mapped supplier quote yet.</span>
+          <span class="text-ink/80"> Sync mapped suppliers &amp; rates using the Pharmarack Chrome extension or upload a supplier rate sheet under Suppliers &amp; rates.</span>
+        </div>
+        <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3" x-show="(plan().distributors || []).length">
+          <template x-for="g in (plan().distributors || [])" :key="g.distributor_name">
+            <div class="pane !p-3.5 space-y-1" :class="(g.distributor_id === 'UNMAPPED' || g.below_min_order) && 'border border-coral/60'">
+              <div class="flex items-center justify-between gap-2">
+                <div class="font-bold truncate" x-text="g.distributor_name"></div>
+                <span x-show="g.distributor_id === 'UNMAPPED'" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-coral/20 text-ink shrink-0">Unmapped</span>
+                <span x-show="g.below_min_order" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-coral/20 text-ink shrink-0" x-text="'Below min ₹' + g.min_order_inr"></span>
+              </div>
+              <div class="text-xs text-ink/70"
+                x-text="(g.items || []).length + ' items · ' + g.total_units + ' qty' + (g.total_free_units ? ' (+' + g.total_free_units + ' free)' : '')"></div>
+              <div class="flex items-baseline justify-between pt-1">
+                <span class="h text-lg font-extrabold" x-text="'₹' + g.estimated_total_inr"></span>
+                <span x-show="g.total_savings_inr > 0" class="text-xs font-bold text-mint" x-text="'Saved ₹' + g.total_savings_inr"></span>
+              </div>
+            </div>
+          </template>
+        </div>
         <template x-for="it in (plan().items || [])" :key="it.line_id">
           <article class="pane !p-4 grid sm:grid-cols-[1fr_auto_16rem_auto] gap-x-5 gap-y-3 items-center">
             <div class="min-w-0">
               <div class="font-bold text-lg leading-tight" x-text="it.medicine_name"></div>
-              <div class="text-sm text-ink/60" x-text="'You have ' + it.current_stock + ' left'"></div>
+              <div class="text-sm text-ink/60" x-text="'You have ' + it.current_stock + ' left' + (it.offer_pack_size || it.pack_size ? ' · Pack ' + (it.offer_pack_size || it.pack_size) : '')"></div>
+              <div x-show="it.pack_warning" class="text-xs font-semibold text-coral mt-1" x-text="it.pack_warning"></div>
               <div x-show="it.scheme_nudge" class="text-sm font-semibold text-coral mt-1" x-text="it.scheme_nudge">
               </div>
             </div>
@@ -394,13 +417,16 @@
             </div>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button type="button" class="btn b-line !py-2" :disabled="busy.save" @click="saveDraft()"
+            <button type="button" class="btn b-line !py-2" :disabled="Boolean(busy.save)" @click="saveDraft()"
               x-text="busy.save ? 'Saving…' : 'Save'"></button>
             <a :href="API_BASE + '/api/po-drafts/' + encodeURIComponent(draft()?.draft_id || '') + '/export-xlsx'"
               target="_blank" rel="noopener" class="btn b-line !py-2">Excel</a>
             <a href="https://retailers.pharmarack.com/cart" target="_blank" rel="noopener"
               class="btn b-line !py-2">Pharmarack Cart</a>
-            <button type="button" x-show="!profile.auto_dispatch_po" class="btn b-main !py-2" :disabled="!waOk() || busy.wa"
+            <button type="button" x-show="!profile.auto_dispatch_po && extReady" class="btn b-coral !py-2" :disabled="Boolean(busy.ext)"
+              @click="runOptionAViaExtension()"
+              x-text="busy.ext ? 'Syncing Pharmarack…' : '⚡ Auto-Fill Pharmarack Cart'"></button>
+            <button type="button" x-show="!profile.auto_dispatch_po" class="btn b-main !py-2" :disabled="!waOk() || Boolean(busy.wa)"
               :title="waOk() ? '' : 'Connect WhatsApp first'" @click="notifyCartReady()"
               x-text="busy.wa ? 'Sending…' : 'Send Cart Summary'"></button>
             <button type="button" x-show="profile.auto_dispatch_po" class="btn b-coral !py-2" :disabled="!waOk()"
@@ -425,13 +451,15 @@
               <div>
                 <div class="font-bold" x-text="d.distributor_name"></div>
                 <div class="text-sm text-ink/60"
-                  x-text="(d.priority && d.priority < 999 ? 'Priority #' + d.priority : 'Unranked') + (d.default_cd_pct ? ' · CD ' + d.default_cd_pct + '%' : '') + (d.whatsapp_number ? ' · +' + d.whatsapp_number : '')"></div>
+                  x-text="(d.priority && d.priority < 999 ? 'Priority #' + d.priority : 'Unranked') + (d.default_cd_pct ? ' · CD ' + d.default_cd_pct + '%' : '') + (d.min_order_inr ? ' · Min ₹' + d.min_order_inr : '') + (d.whatsapp_number ? ' · +' + d.whatsapp_number : '')"></div>
               </div>
               <div class="flex items-center gap-2 flex-wrap">
                 <label class="text-xs text-ink/70 flex items-center gap-1">Prio<input type="number" min="1"
                     class="inp !w-16 !py-1 !text-xs" x-model.number="d.priority" @change="updateDist(d)" /></label>
                 <label class="text-xs text-ink/70 flex items-center gap-1">CD%<input type="number" min="0" step="0.5"
                     class="inp !w-16 !py-1 !text-xs" x-model.number="d.default_cd_pct" @change="updateDist(d)" /></label>
+                <label class="text-xs text-ink/70 flex items-center gap-1">Min ₹<input type="number" min="0" step="50"
+                    class="inp !w-20 !py-1 !text-xs" x-model.number="d.min_order_inr" @change="updateDist(d)" /></label>
                 <button type="button" x-show="confirmId !== d.distributor_id" class="btn b-line !py-1.5 !text-sm"
                   @click="confirmId = d.distributor_id">Remove</button>
                 <button type="button" x-show="confirmId === d.distributor_id" class="btn b-coral !py-1.5 !text-sm"
@@ -450,7 +478,7 @@
           <div class="flex flex-wrap gap-2">
             <input type="search" x-model="offerSearch" placeholder="Search" aria-label="Search rates"
               class="inp !w-48" />
-            <label class="btn b-line cursor-pointer">Upload rate sheet<input type="file" accept=".csv,.xlsx,.xlsm"
+            <label class="btn b-line cursor-pointer">Upload rate sheet<input type="file" accept=".csv,.xlsx,.xlsm,.xls,.tsv,.txt"
                 class="sr-only" @change="importRates($event)" /></label>
           </div>
         </div>
@@ -493,6 +521,32 @@
           </template>
         </ul>
       </div>
+
+      <div class="pane space-y-4">
+        <div>
+          <h2 class="h text-xl font-bold">Samarth ↔ Pharmarack SKU Mappings</h2>
+          <p class="text-sm text-ink/60">Link local Samarth medicine names that differ completely from Pharmarack catalog names.</p>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <input class="inp" x-model="newMap.samarth_name" placeholder="Samarth name" aria-label="Samarth name" />
+          <input class="inp" x-model="newMap.pharmarack_product_name" placeholder="Pharmarack product name" aria-label="Pharmarack name" />
+          <input class="inp" x-model="newMap.pharmarack_product_code" placeholder="Pharmarack code (optional)" aria-label="Pharmarack code" />
+          <button type="button" class="btn b-main" @click="saveMapping()">Save mapping</button>
+        </div>
+        <ul class="divide-y divide-fog" x-show="mappings.length">
+          <template x-for="m in mappings" :key="m.mapping_id">
+            <li class="py-2 flex items-center justify-between gap-3 text-sm">
+              <div>
+                <span class="font-bold" x-text="m.samarth_name"></span>
+                <span class="text-ink/50"> → </span>
+                <span x-text="m.pharmarack_product_name || m.pharmarack_product_code"></span>
+                <span x-show="m.pharmarack_product_code" class="text-xs text-ink/50" x-text="' (' + m.pharmarack_product_code + ')'"></span>
+              </div>
+              <button type="button" class="text-xs font-bold text-coral hover:underline" @click="delMapping(m.mapping_id)">Remove</button>
+            </li>
+          </template>
+        </ul>
+      </div>
     </section>
 
     <!-- ===== WHATSAPP ===== -->
@@ -527,9 +581,14 @@
             <li>3. Scan the code</li>
           </ol>
           <p x-show="waOk()" class="font-semibold text-mint">All set. You can send orders now.</p>
-          <button type="button" class="btn b-coral" x-show="!waOk() && health.openwa?.status !== 'STARTING'"
-            @click="waCtl('start')">Connect</button>
-          <button type="button" class="btn b-line" x-show="waOk()" @click="waCtl('stop')">Disconnect</button>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn b-coral" x-show="!waOk() && health.openwa?.status !== 'STARTING'"
+              :disabled="Boolean(busy.wa)" @click="waCtl('start')">Connect</button>
+            <button type="button" class="btn b-line" x-show="!waOk()"
+              :disabled="Boolean(busy.wa)" @click="waCtl('reset-qr')">New QR / Reset</button>
+            <button type="button" class="btn b-line" x-show="waOk()"
+              :disabled="Boolean(busy.wa)" @click="waCtl('stop')">Disconnect</button>
+          </div>
           <p x-show="health.openwa?.lastError" class="text-sm font-semibold text-coral"
             x-text="health.openwa?.lastError"></p>
         </div>
@@ -576,9 +635,31 @@
             </label>
           </template>
         </div>
-        <button type="submit" class="btn b-main" :disabled="busy.config"
+        <button type="submit" class="btn b-main" :disabled="Boolean(busy.config)"
           x-text="busy.config ? 'Saving…' : 'Save changes'"></button>
       </form>
+    </section>
+
+    <!-- ===== LOGS ===== -->
+    <section x-show="route === 'logs'" class="space-y-4">
+      <div class="flex items-center justify-between gap-3">
+        <h1 class="h text-3xl font-extrabold">Activity logs</h1>
+        <button type="button" class="btn b-line" @click="loadLogs()">Refresh</button>
+      </div>
+      <div class="pane">
+        <p x-show="!logs.length" class="text-center py-6 text-ink/60">No activity recorded yet.</p>
+        <ul class="divide-y divide-fog">
+          <template x-for="l in logs" :key="l.id">
+            <li class="py-2.5 text-sm flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <span class="font-bold" :class="l.level === 'error' ? 'text-coral' : l.level === 'success' ? 'text-mint' : 'text-ink'" x-text="'[' + l.source + ']'"></span>
+                <span class="ml-1" x-text="l.message"></span>
+              </div>
+              <span class="text-xs text-ink/50 shrink-0 font-mono" x-text="(l.created_at || '').slice(11, 19)"></span>
+            </li>
+          </template>
+        </ul>
+      </div>
     </section>
   </main>
 
@@ -611,18 +692,25 @@
     function app() {
       return {
         route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false,
-        fileName: '', offerSearch: '', activeDraftId: '', busy: {},
-        profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [],
+        fileName: '', offerSearch: '', activeDraftId: '', busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false }, extReady: false,
+        profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [], mappings: [], logs: [],
         newOffer: { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' },
-        newDist: { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days' },
+        newDist: { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 },
+        newMap: { samarth_name: '', pharmarack_product_name: '', pharmarack_product_code: '' },
         tabs: [
           { id: 'home', label: 'Home', short: 'Home' }, { id: 'orders', label: 'Orders', short: 'Orders' },
           { id: 'suppliers', label: 'Suppliers & rates', short: 'Suppliers' }, { id: 'whatsapp', label: 'WhatsApp', short: 'WhatsApp' },
-          { id: 'settings', label: 'Settings', short: 'Settings' },
+          { id: 'settings', label: 'Settings', short: 'Settings' }, { id: 'logs', label: 'Logs', short: 'Logs' },
         ],
 
         async init() {
           this.fromHash();
+          this.extReady = document.documentElement.dataset.samarthPharmarackExt === '1';
+          window.addEventListener('message', (e) => {
+            if (e.source === window && e.origin === window.location.origin && e.data?.source === 'samarth-ext' && e.data?.type === 'SAMARTH_EXT_READY') {
+              this.extReady = true;
+            }
+          });
           window.addEventListener('hashchange', () => this.fromHash());
           window.addEventListener('unhandledrejection', (e) => { this.say(e.reason && e.reason.message ? e.reason.message : 'Something went wrong. Please try again.', 'error'); e.preventDefault(); });
           await this.refresh();
@@ -644,15 +732,17 @@
           return d;
         },
         async refresh() {
-          const r = await Promise.allSettled([this.loadConfig(), this.loadHealth(), this.loadApprovals(), this.loadDrafts(), this.loadDists(), this.loadOffers()]);
+          const r = await Promise.allSettled([this.loadConfig(), this.loadHealth(), this.loadApprovals(), this.loadDrafts(), this.loadDists(), this.loadOffers(), this.loadMappings(), this.loadLogs()]);
           if (r.some(x => x.status === 'rejected')) this.say('Could not reach the pharmacy server. Check that it is running.', 'error');
         },
-        async poll() { try { await Promise.all([this.loadHealth(), this.loadApprovals()]); } catch { } },
+        async poll() { try { await Promise.all([this.loadHealth(), this.loadApprovals(), ...(this.route === 'logs' ? [this.loadLogs()] : [])]); } catch { } },
         async loadConfig() { const { profile } = await this.api('/api/config'); if (profile) this.profile = profile; },
         async loadHealth() { this.health = await this.api('/api/health'); },
         async loadApprovals() { const d = await this.api('/api/approvals'); this.approvals = d.approvals || []; this.poLogs = d.po_logs || []; },
         async loadDists() { this.distributors = (await this.api('/api/distributors')).distributors || []; },
         async loadOffers() { this.offers = (await this.api('/api/offers')).offers || []; },
+        async loadMappings() { this.mappings = (await this.api('/api/mappings')).mappings || []; },
+        async loadLogs() { this.logs = (await this.api('/api/logs')).logs || []; },
         async loadDrafts() {
           this.poDrafts = (await this.api('/api/po-drafts')).drafts || [];
           if (this.poDrafts.length && !this.poDrafts.some(d => d.draft_id === this.activeDraftId)) this.activeDraftId = this.poDrafts[0].draft_id;
@@ -679,18 +769,25 @@
           try { await this.api('/api/config', { method: 'PUT', body: JSON.stringify(this.profile) }); await this.loadConfig(); this.say('Settings saved', 'success'); }
           finally { this.busy.config = false; }
         },
-        async waCtl(a) { await this.api('/api/wa/' + a, { method: 'POST', body: '{}' }); await this.loadHealth(); },
+        async waCtl(a) {
+          if (this.busy.wa) return; this.busy.wa = true;
+          try {
+            const res = await this.api('/api/wa/' + a, { method: 'POST', body: '{}' });
+            if (res && res.status) this.health = { ...this.health, openwa: res };
+            await this.loadHealth();
+          } finally { this.busy.wa = false; }
+        },
 
         draft() { return this.poDrafts.find(d => d.draft_id === this.activeDraftId) || null; },
         plan() { const d = this.draft(); if (!d) return { items: [] }; try { return JSON.parse(d.plan_json || '{}'); } catch { return { items: [] }; } },
         pickFile(e) {
           const f = e.target.files && e.target.files[0]; this.fileName = '';
           if (!f) return;
-          if (!/\.(csv|xlsx|xlsm)$/i.test(f.name)) { this.say('Please choose a CSV or Excel file from Samarth.', 'error'); e.target.value = ''; return; }
+          if (!/\.(csv|xlsx|xlsm|xls|tsv|txt)$/i.test(f.name)) { this.say('Please choose a CSV, TSV, or Excel file from Samarth.', 'error'); e.target.value = ''; return; }
           this.fileName = f.name;
         },
         async filePayload(f) {
-          if (/\.(xlsx|xlsm)$/i.test(f.name)) {
+          if (/\.(xlsx|xlsm|xls)$/i.test(f.name)) {
             const b = new Uint8Array(await f.arrayBuffer()); let s = '';
             for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
             return { filename: f.name, file_base64: btoa(s) };
@@ -701,7 +798,7 @@
           const f = (e.dataTransfer || e.target).files[0];
           if (e.target && e.target.value !== undefined) e.target.value = '';
           if (!f) return;
-          if (!/\.(csv|xlsx|xlsm)$/i.test(f.name)) { this.say('Please choose a CSV or Excel file from Samarth.', 'error'); return; }
+          if (!/\.(csv|xlsx|xlsm|xls|tsv|txt)$/i.test(f.name)) { this.say('Please choose a CSV, TSV, or Excel file from Samarth.', 'error'); return; }
           await this.sendFile(f);
         },
         async uploadStock() { const f = document.getElementById('stockFile').files[0]; if (f) { await this.sendFile(f); document.getElementById('stockFile').value = ''; this.fileName = ''; } },
@@ -740,9 +837,39 @@
           const d = this.draft(); if (!d || this.busy.wa) return; this.busy.wa = true;
           try {
             const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id) + '/notify-cart-ready', { method: 'POST', body: '{}' });
-            this.say(r.whatsapp_sent ? 'Cart summary sent on WhatsApp.' : 'Marked Cart Ready (WhatsApp preview only).', 'success');
+            if (r.whatsapp_sent) {
+              this.say('Cart summary sent on WhatsApp.', 'success');
+            } else {
+              this.say('Marked Cart Ready, but WhatsApp summary was NOT sent: ' + (r.wa_error || 'WhatsApp not connected'), 'error');
+            }
             await this.refresh();
           } finally { this.busy.wa = false; }
+        },
+        async runOptionAViaExtension() {
+          const d = this.draft(); if (!d || this.busy.ext) return; this.busy.ext = true;
+          const reqId = 'req-' + Date.now();
+          try {
+            const res = await new Promise((resolve) => {
+              const timer = setTimeout(() => { window.removeEventListener('message', onMsg); resolve({ ok: false, error: 'Timed out waiting for Chrome extension' }); }, 120000);
+              const onMsg = (e) => {
+                if (e.source === window && e.origin === window.location.origin && e.data?.source === 'samarth-ext' && e.data?.requestId === reqId) {
+                  clearTimeout(timer);
+                  window.removeEventListener('message', onMsg);
+                  resolve(e.data.data || { ok: e.data.ok, error: e.data.error });
+                }
+              };
+              window.addEventListener('message', onMsg);
+              window.postMessage({ source: 'samarth-admin', action: 'RUN_OPTION_A', draftId: d.draft_id, requestId: reqId }, window.location.origin);
+            });
+            if (!res.ok) {
+              this.say(res.error || 'Pharmarack extension failed', 'error');
+            } else {
+              const tone = res.failed_count > 0 || !res.whatsapp_sent ? 'error' : 'success';
+              const waMsg = res.whatsapp_sent ? 'WhatsApp summary sent.' : 'WhatsApp NOT sent: ' + (res.wa_error || 'offline');
+              this.say('Pharmarack Cart: ' + res.added_count + ' added, ' + res.skipped_count + ' skipped, ' + res.failed_count + ' failed. ' + waMsg, tone);
+              await this.refresh();
+            }
+          } finally { this.busy.ext = false; }
         },
         async sendAll() {
           const d = this.draft(); if (!d) return;
@@ -758,7 +885,7 @@
 
         async saveDist() {
           await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(this.newDist) });
-          this.newDist = { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days' };
+          this.newDist = { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 };
           this.distModal = false; this.say('Supplier saved', 'success'); await this.loadDists(); await this.loadHealth();
         },
         async updateDist(d) {
@@ -779,6 +906,12 @@
           this.say(r.imported + ' rate(s) added', 'success'); await this.loadOffers();
         },
         async delOffer(id) { await this.api('/api/offers/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Rate removed'); await this.loadOffers(); },
+        async saveMapping() {
+          await this.api('/api/mappings', { method: 'POST', body: JSON.stringify(this.newMap) });
+          this.newMap = { samarth_name: '', pharmarack_product_name: '', pharmarack_product_code: '' };
+          this.say('SKU mapping saved', 'success'); await this.loadMappings();
+        },
+        async delMapping(id) { await this.api('/api/mappings/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Mapping removed'); await this.loadMappings(); },
       };
     }
   </script>

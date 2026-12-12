@@ -97,7 +97,8 @@ async function run() {
   assert.equal(cfg.data.profile.needs_setup, true, 'blank profile reports needs_setup');
   assert.equal(cfg.data.profile.store_name, '', 'no fake store name is prefilled');
   assert.equal(cfg.data.profile.owner_whatsapp, '', 'no fake owner number is prefilled');
-  assert.equal(cfg.data.profile.auto_dispatch_po, true, 'lowest-cost auto-dispatch is enabled by default');
+  assert.equal(cfg.data.profile.auto_dispatch_po, false, 'save-only mode (auto-dispatch off) is enabled by default');
+  assert.equal(cfg.data.profile.auto_unlock_schemes, true, 'auto-unlock nearby schemes is enabled by default');
   assert.equal(cfg.data.profile.only_mapped_distributors, true, 'only mapped distributors are allowed by default');
 
   // --- 3. Profile save clears the setup flag ------------------------------
@@ -107,6 +108,7 @@ async function run() {
   });
   assert.equal(saved.status, 200);
   assert.equal(saved.data.profile.needs_setup, false, 'saving real details clears the banner');
+  assert.equal(saved.data.profile.auto_dispatch_po, false, 'partial profile save preserves auto_dispatch_po');
 
   // --- 4. Distributor master CRUD ----------------------------------------
   const distributor = await request('/api/distributors', {
@@ -152,9 +154,23 @@ async function run() {
     },
   });
   assert.equal(goodUpload.status, 200, 'a valid CSV passes validation and generates a draft PO locally');
-  assert.equal(goodUpload.data.auto_dispatch.triggered, true, 'auto-dispatch runs when auto_dispatch_po is enabled');
-  assert.equal(goodUpload.data.auto_dispatch.reason, 'WA_NOT_CONNECTED', 'auto-dispatch reports honestly when WhatsApp is offline');
+  assert.equal(goodUpload.data.auto_dispatch.triggered, false, 'save-only default does not auto-dispatch POs on upload');
+  assert.equal(goodUpload.data.auto_dispatch.reason, 'AUTO_DISPATCH_DISABLED');
   assert.equal((await request('/api/samarth/latest-export')).status, 200, 'uploaded CSV is stored as the latest export');
+
+  // Verify explicit auto_dispatch_po=true still triggers auto-dispatch & fails honestly when WA is offline
+  await request('/api/config', { method: 'PUT', body: { auto_dispatch_po: true } });
+  const autoUpload = await request('/api/workflows/po-upload', {
+    method: 'POST',
+    body: {
+      filename: 'samarth_auto.csv',
+      csv_text: 'Samarth Pharmacy Export\nGenerated Today\nitem_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,ptr_rate,distributor_name\nP1,Dolo 650,1x15,3,5,60,2,20,Real Distributor\n',
+    },
+  });
+  assert.equal(autoUpload.status, 200, 'banner rows before Samarth CSV header are auto-skipped');
+  assert.equal(autoUpload.data.auto_dispatch.triggered, true, 'auto-dispatch runs when auto_dispatch_po is enabled');
+  assert.equal(autoUpload.data.auto_dispatch.reason, 'WA_NOT_CONNECTED', 'auto-dispatch reports honestly when WhatsApp is offline');
+  await request('/api/config', { method: 'PUT', body: { auto_dispatch_po: false } });
 
   // --- 9b. Multi-distributor CD/TD/Scheme comparison & Draft PO ----------
   await request('/api/distributors', {
@@ -226,6 +242,22 @@ async function run() {
   assert.equal(unlockDraft.status, 201);
   assert.equal(unlockDraft.data.plan.items[0].order_qty, 10, 'auto-unlocks 10+1 scheme when velocity qty (8) is within 30% of 10');
   assert.equal(unlockDraft.data.plan.items[0].free_units, 1, 'awards 1 free strip after scheme unlock');
+
+  // Also test auto-unlocking min-qty percentage scheme (e.g. 6+16.67%)
+  await request('/api/offers', {
+    method: 'POST',
+    body: { distributor_name: 'Scheme Winner Dist', item_code: 'P-PCT', medicine_name: 'Pan-D Pct', ptr_rate: 100, scheme: '6+16.67%', in_stock: 1 },
+  });
+  const pctUnlockDraft = await request('/api/po-drafts/generate', {
+    method: 'POST',
+    body: {
+      filename: 'unlock_pct.csv',
+      csv_text: 'item_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,mrp,ptr_rate\nP-PCT,Pan-D Pct,1x15,1,3,6,0.2,140,100\n',
+    },
+  });
+  assert.equal(pctUnlockDraft.status, 201);
+  assert.equal(pctUnlockDraft.data.plan.items[0].order_qty, 6, 'auto-unlocks 6+16.67% scheme when qty (5) is within 30% of 6');
+  assert.equal(pctUnlockDraft.data.plan.items[0].scheme_applied, true);
   await request('/api/config', { method: 'PUT', body: { auto_unlock_schemes: false } });
 
   const draftSaved = await request(`/api/po-drafts/${draftGen.data.draft.draft_id}`, {
@@ -324,8 +356,113 @@ async function run() {
   });
   assert.equal(cartReady.status, 200);
   assert.equal(cartReady.data.draft.status, 'Pharmarack_Cart_Ready');
+  assert.equal(cartReady.data.whatsapp_sent, false);
+  assert.ok(cartReady.data.wa_error.includes('not connected'), 'reports wa_error clearly when WhatsApp is offline');
   assert.ok(cartReady.data.summary_text.includes('No order has been placed automatically'), 'Option A summary confirms no order was placed');
   assert.ok(cartReady.data.summary_text.includes('\n\n') && cartReady.data.summary_text.includes('₹'), 'Option A summary keeps readable spacing and INR formatting');
+
+  // --- 9b-7. Multi-tier scheme, DiscountPercentScheme precedence, HiddenPTR & Fuzzy Match ---
+  const fuzzyOffers = await request('/api/pharmarack/sync-offers', {
+    method: 'POST',
+    body: {
+      offers: [
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-AUG-625', ProductName: "AUGMENTIN 625 DUO TAB 10'S", Packing: '1*10TAB', MRP: 223.0, PTR: 170.0, HiddenPTR: 150.0, Scheme: '5+1,10+3', DiscountPercentScheme: 16.67, Stock: 500 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-TELMA-H', ProductName: 'TELMA H 40/12.5 TAB 15S', Packing: '1*15TAB', MRP: 280, PTR: 190, Scheme: '', Stock: 500 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-TELMA-20', ProductName: 'TELMA 20MG TAB 15S', Packing: '1*15TAB', MRP: 150, PTR: 95, Scheme: '', Stock: 500 },
+      ],
+    },
+  });
+  assert.equal(fuzzyOffers.status, 200);
+  const fuzzyPlan = await request('/api/ai/prepare-po', {
+    method: 'POST',
+    body: {
+      inventory: [
+        { item_code: 'SM-FUZ-1', medicine_name: 'Augmentin 625 Duo', pack_size: '1x10', current_stock: 0, min_reorder_level: 5, avg_daily_sales: 0.5, ptr_rate: 170 },
+        { item_code: 'SM-FUZ-2', medicine_name: 'Telma 40', pack_size: '1x15', current_stock: 2, min_reorder_level: 5, avg_daily_sales: 0.5, ptr_rate: 165 },
+      ],
+    },
+  });
+  assert.equal(fuzzyPlan.status, 200);
+  const fuzAug = fuzzyPlan.data.plan.items.find((i) => i.medicine_name === 'Augmentin 625 Duo');
+  const fuzTelma = fuzzyPlan.data.plan.items.find((i) => i.medicine_name === 'Telma 40');
+  assert.equal(fuzAug.pharmarack_product_code, 'PR-AUG-625', 'fuzzy matcher links Samarth "Augmentin 625 Duo" to Pharmarack "AUGMENTIN 625 DUO TAB 10\'S"');
+  assert.equal(fuzAug.scheme, '10+3', 'multi-tier scheme evaluates 10+3 over 5+1 & ignores informational DiscountPercentScheme');
+  assert.equal(fuzAug.free_units, 3, '10+3 awards 3 free strips when qty=10 (or >=10)');
+  assert.ok(fuzAug.effective_unit_cost < 100, 'HiddenPTR (150) + CD (20%) + 10+3 lowers effective unit cost');
+  assert.equal(fuzTelma.selected_distributor_name, 'Unassigned Distributor', 'fuzzy matcher must NOT match "Telma 40" to "Telma H 40/12.5" or "Telma 20"');
+
+  // Verify notify-cart-ready does not mark Cart Ready if 0 items succeeded & failures occurred
+  const failedDraftRes = await request('/api/po-drafts/generate', {
+    method: 'POST',
+    body: {
+      filename: 'failed_cart_test.csv',
+      csv_text: 'item_code,medicine_name,pack_size,current_stock,min_reorder_level,sales_last_30d,avg_daily_sales,ptr_rate\nP1,Dolo 650,1x15,1,5,30,1,24\n',
+    },
+  });
+  const failedCartNotify = await request(`/api/po-drafts/${failedDraftRes.data.draft.draft_id}/notify-cart-ready`, {
+    method: 'POST',
+    body: { added_count: 0, skipped_count: 0, added_items: [], failed_items: [{ medicine_name: 'Dolo 650', error: 'HTTP 500' }] },
+  });
+  assert.equal(failedCartNotify.status, 200);
+  assert.equal(failedCartNotify.data.draft.status, 'Draft', 'draft must not become Pharmarack_Cart_Ready when 0 items were added and failures occurred');
+  assert.ok(failedCartNotify.data.summary_text.includes('Failed (1)'), 'summary reports failed items honestly');
+
+  // --- 9b-8. Manual SKU mappings, Pack mismatch warning, MOQ & TSV/HTML-XLS ---
+  const mapAdd = await request('/api/mappings', {
+    method: 'POST',
+    body: { samarth_name: 'Crocin Adv', pharmarack_product_code: 'PR-CROCIN', pharmarack_product_name: 'CROCIN ADVANCE TAB 15S', pack_size: '1x15' },
+  });
+  assert.equal(mapAdd.status, 201);
+  assert.equal((await request('/api/mappings')).data.mappings.length, 1);
+
+  await request('/api/pharmarack/sync-offers', {
+    method: 'POST',
+    body: {
+      offers: [
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-CROCIN', ProductName: 'CROCIN ADVANCE TAB 15S', Packing: '1*15TAB', MRP: 24, PTR: 18, Stock: 200 },
+      ],
+    },
+  });
+  await request('/api/distributors', {
+    method: 'POST',
+    body: { distributor_id: 'PR-18290', distributor_name: 'Chimanlal Sons Medicare', priority: 1, default_cd_pct: 20, min_order_inr: 5000 },
+  });
+
+  const tsvUpload = await request('/api/workflows/po-upload', {
+    method: 'POST',
+    body: {
+      filename: 'samarth.tsv',
+      csv_text: 'Samarth Report\nProduct Name\tPack\tClosing Stock\tMin Level\tAvg Sale\nCrocin Adv\t1x10\t1\t5\t0.5\n',
+    },
+  });
+  assert.equal(tsvUpload.status, 200, 'TSV upload with banner row succeeds');
+  const mappedLine = tsvUpload.data.plan.items[0];
+  assert.equal(mappedLine.pharmarack_product_code, 'PR-CROCIN', 'manual SKU mapping resolves custom Samarth alias');
+  assert.ok(mappedLine.pack_warning.includes('Pack mismatch'), 'flags Samarth 1x10 vs offer 1*15TAB pack mismatch');
+  const distGroup = tsvUpload.data.plan.distributors.find((d) => d.distributor_name === 'Chimanlal Sons Medicare');
+  assert.equal(distGroup.below_min_order, true, 'flags distributor order below min_order_inr');
+  assert.ok(tsvUpload.data.plan.warnings.some((w) => w.includes('minimum order value')), 'adds MOQ warning to plan');
+
+  const htmlXls = '<table><tr><th colspan="4">Samarth Stock</th></tr><tr><th>Product Name</th><th>Closing Stock</th><th>Min Level</th><th>Avg Sale</th></tr><tr><td>Crocin Adv</td><td>1</td><td>5</td><td>0.5</td></tr></table>';
+  const htmlXlsUpload = await request('/api/workflows/po-upload', {
+    method: 'POST',
+    body: { filename: 'samarth_export.xls', file_base64: Buffer.from(htmlXls, 'utf8').toString('base64') },
+  });
+  assert.equal(htmlXlsUpload.status, 200, 'HTML-table .xls export parses cleanly');
+
+  const binXls = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  const binXlsUpload = await request('/api/workflows/po-upload', {
+    method: 'POST',
+    body: { filename: 'legacy.xls', file_base64: binXls.toString('base64') },
+  });
+  assert.equal(binXlsUpload.status, 400);
+  assert.equal(binXlsUpload.data.code, 'UNSUPPORTED_BINARY_XLS', 'binary .xls gives clear actionable error');
+
+  await request(`/api/mappings/${encodeURIComponent(mapAdd.data.mapping.mapping_id)}`, { method: 'DELETE' });
+  await request('/api/distributors', {
+    method: 'POST',
+    body: { distributor_id: 'PR-18290', distributor_name: 'Chimanlal Sons Medicare', priority: 1, default_cd_pct: 20, min_order_inr: 0 },
+  });
 
   // --- 9c. Automatic folder watcher scan ---------------------------------
   const watchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'samarth-watch-'));

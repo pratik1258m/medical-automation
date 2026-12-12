@@ -111,12 +111,18 @@
   </div>
 
   <div class="card">
+    <button id="runAllBtn" class="btn-primary" style="background:#13293d;">⚡ Auto-Run All (1 → 2 → 3)</button>
+    <label style="display:flex;align-items:center;gap:6px;margin:4px 0 8px;cursor:pointer;font-weight:500;">
+      <input id="autoSyncChk" type="checkbox" style="width:auto;margin:0;" />
+      <span>Auto-fill Cart when new Draft PO arrives (1m poll)</span>
+    </label>
     <button id="syncMappedBtn" class="btn-accent">1. Sync Profile &amp; Mapped Distributors</button>
     <button id="syncLowStockBtn" class="btn-primary">2. Sync Low-Stock Rates &amp; Compare</button>
     <button id="pushCartBtn" class="btn-primary" style="background:#047857;">3. Add Winners to Pharmarack Cart (Option
       A)</button>
     <button id="syncQuotesBtn" class="btn-secondary" style="width:100%;font-size:11px;">Fallback: Sync Visible Page
       Quotes</button>
+    <div id="autoRunInfo" class="small" style="margin-top:6px;"></div>
     <p class="small">Mapped distributors only. Option A adds items to Pharmarack Cart + notifies WhatsApp; it NEVER
       places a final order.</p>
   </div>

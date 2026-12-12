@@ -269,12 +269,12 @@ function createRequestHandler({ openwa }) {
           nextGemini,
           nextOpenai,
           String(body.n8n_base_url ?? current.n8n_base_url),
-          body.workflow2_enabled === false ? 0 : 1,
-          body.auto_dispatch_po === false ? 0 : 1,
-          body.auto_unlock_schemes === true ? 1 : 0,
-          body.only_mapped_distributors === false ? 0 : 1,
+          body.workflow2_enabled !== undefined ? (body.workflow2_enabled ? 1 : 0) : (current.workflow2_enabled ? 1 : 0),
+          body.auto_dispatch_po !== undefined ? (body.auto_dispatch_po ? 1 : 0) : (current.auto_dispatch_po ? 1 : 0),
+          body.auto_unlock_schemes !== undefined ? (body.auto_unlock_schemes ? 1 : 0) : (current.auto_unlock_schemes ? 1 : 0),
+          body.only_mapped_distributors !== undefined ? (body.only_mapped_distributors ? 1 : 0) : (current.only_mapped_distributors ? 1 : 0),
           normalizePhone(body.pharmarack_login_phone ?? current.pharmarack_login_phone),
-          body.wa_watchdog_enabled === false ? 0 : 1,
+          body.wa_watchdog_enabled !== undefined ? (body.wa_watchdog_enabled ? 1 : 0) : (current.wa_watchdog_enabled ? 1 : 0),
           Math.max(500, Number(body.wa_cooldown_ms ?? current.wa_cooldown_ms ?? 4000)),
           Math.max(1, Number(body.wa_per_recipient_cooldown_sec ?? current.wa_per_recipient_cooldown_sec ?? 15)),
           Math.max(5, Number(body.wa_hourly_limit ?? current.wa_hourly_limit ?? 40)),
@@ -297,7 +297,7 @@ function createRequestHandler({ openwa }) {
         return sendJson(res, 200, { ok: true, watchdog: openwa.resetCircuit() });
       }
       if (req.method === 'POST' && pathname === '/api/wa/start') {
-        openwa.start().catch(() => { /* tracked in openwa.state */ });
+        openwa.start({ manual: true }).catch(() => { /* tracked in openwa.state */ });
         return sendJson(res, 202, { ok: true, message: 'OpenWA session startup initiated', ...openwa.getPublicState() });
       }
       if (req.method === 'POST' && pathname === '/api/wa/reset-qr') {
@@ -333,10 +333,12 @@ function createRequestHandler({ openwa }) {
         const distributors = Array.isArray(body.distributors) ? body.distributors : db.prepare('SELECT * FROM distributor_master WHERE active = 1').all();
         const inactiveDistributors = db.prepare('SELECT distributor_name FROM distributor_master WHERE active = 0').all();
         const offers = Array.isArray(body.offers) ? body.offers : db.prepare('SELECT * FROM distributor_offers').all();
+        const medicineMappings = db.prepare('SELECT * FROM medicine_mappings').all();
         const plan = buildOptimizedPoPlan(inventoryRows, distributors, offers, {
           autoUnlockSchemes: Boolean(profile?.auto_unlock_schemes),
           onlyMappedDistributors: profile?.only_mapped_distributors !== false,
           inactiveDistributors,
+          medicineMappings,
         });
         return sendJson(res, 200, { ok: true, model_used: 'lowest-cost-cd-td-scheme', plan });
       }
@@ -351,8 +353,8 @@ function createRequestHandler({ openwa }) {
         const b = await readJsonBody(req);
         const id = b.distributor_id || `DIST-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
         db.prepare(`
-          INSERT INTO distributor_master (distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms, lead_time_days, priority, default_cd_pct, active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+          INSERT INTO distributor_master (distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms, lead_time_days, priority, default_cd_pct, min_order_inr, active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
           ON CONFLICT(distributor_id) DO UPDATE SET
             distributor_name = excluded.distributor_name,
             whatsapp_number = excluded.whatsapp_number,
@@ -362,6 +364,7 @@ function createRequestHandler({ openwa }) {
             lead_time_days = excluded.lead_time_days,
             priority = excluded.priority,
             default_cd_pct = excluded.default_cd_pct,
+            min_order_inr = excluded.min_order_inr,
             active = excluded.active
         `).run(
           id,
@@ -372,7 +375,8 @@ function createRequestHandler({ openwa }) {
           String(b.payment_terms || 'Net 30 Days'),
           Number(b.lead_time_days || 1),
           Number(b.priority || 999),
-          Math.max(0, Number(b.default_cd_pct || 0))
+          Math.max(0, Number(b.default_cd_pct || 0)),
+          Math.max(0, Number(b.min_order_inr || 0))
         );
         logActivity('Distributor_Master', 'info', `Saved distributor ${b.distributor_name}`);
         return sendJson(res, 201, { ok: true, distributor: db.prepare('SELECT * FROM distributor_master WHERE distributor_id = ?').get(id) });
@@ -509,16 +513,23 @@ function createRequestHandler({ openwa }) {
           }, distMap);
         }
         let regeneratedDraft = null;
+        let matchedItems = 0;
+        let unassignedItems = 0;
         if (b.regenerate_draft && fs.existsSync(LATEST_EXPORT_PATH)) {
           const parsed = await parseSpreadsheetInput({ csv_text: fs.readFileSync(LATEST_EXPORT_PATH, 'utf8'), filename: 'latest_samarth_export.csv' });
           const resDraft = validateAndGenerateDraftFromParsed(parsed, 'Pharmarack Live Sync');
           regeneratedDraft = { draft: resDraft.draft, plan: resDraft.plan };
+          const planItems = Array.isArray(resDraft.plan?.items) ? resDraft.plan.items : [];
+          unassignedItems = planItems.filter((it) => it.selected_distributor_name === 'Unassigned Distributor' || it.selected_distributor_id === 'UNMAPPED').length;
+          matchedItems = planItems.length - unassignedItems;
         }
         logActivity('Pharmarack_Sync', 'success', `Synced ${mappedCount} mapped + ${nonMappedCount} non-mapped quote(s) from Pharmarack`);
         return sendJson(res, 200, {
           ok: true,
           synced_mapped: mappedCount,
           synced_non_mapped: nonMappedCount,
+          matched_items: matchedItems,
+          unassigned_items: unassignedItems,
           draft: regeneratedDraft ? regeneratedDraft.draft : null,
           plan: regeneratedDraft ? regeneratedDraft.plan : null,
         });
@@ -539,6 +550,42 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'DELETE' && pathname.startsWith('/api/offers/')) {
         const id = decodeURIComponent(pathname.slice('/api/offers/'.length));
         db.prepare('DELETE FROM distributor_offers WHERE offer_id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // 7b-2. Samarth <-> Pharmarack SKU Mappings
+      if (req.method === 'GET' && pathname === '/api/mappings') {
+        const mappings = db.prepare('SELECT * FROM medicine_mappings ORDER BY samarth_name ASC').all();
+        return sendJson(res, 200, { ok: true, mappings });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mappings') {
+        const b = await readJsonBody(req);
+        const samarthName = String(b.samarth_name || '').trim();
+        const pharmarackCode = String(b.pharmarack_product_code || '').trim();
+        const pharmarackName = String(b.pharmarack_product_name || '').trim();
+        if (!samarthName || (!pharmarackCode && !pharmarackName)) {
+          return sendJson(res, 400, { error: 'samarth_name and pharmarack_product_code or pharmarack_product_name are required' });
+        }
+        const samarthKey = normalizeMedKey(samarthName);
+        const mapId = `MAP-${crypto.createHash('sha1').update(samarthKey).digest('hex').slice(0, 8).toUpperCase()}`;
+        db.prepare(`
+          INSERT INTO medicine_mappings (mapping_id, samarth_key, samarth_name, pharmarack_product_code, pharmarack_product_name, pack_size, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(samarth_key) DO UPDATE SET
+            samarth_name = excluded.samarth_name,
+            pharmarack_product_code = excluded.pharmarack_product_code,
+            pharmarack_product_name = excluded.pharmarack_product_name,
+            pack_size = excluded.pack_size,
+            updated_at = excluded.updated_at
+        `).run(mapId, samarthKey, samarthName, pharmarackCode, pharmarackName, String(b.pack_size || '').trim(), nowIstIso());
+        logActivity('MedicineMapping', 'info', `Mapped "${samarthName}" -> "${pharmarackName || pharmarackCode}"`);
+        return sendJson(res, 201, { ok: true, mapping: db.prepare('SELECT * FROM medicine_mappings WHERE mapping_id = ?').get(mapId) });
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/mappings/')) {
+        const id = decodeURIComponent(pathname.slice('/api/mappings/'.length));
+        db.prepare('DELETE FROM medicine_mappings WHERE mapping_id = ?').run(id);
         return sendJson(res, 200, { ok: true });
       }
 
@@ -620,25 +667,42 @@ function createRequestHandler({ openwa }) {
         const row = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId);
         if (!row) return sendJson(res, 404, { error: 'Draft PO not found' });
         const plan = JSON.parse(row.plan_json || '{}');
-        if (!b.dry_run) {
+        const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
+        const totalMappedItems = mappedDists.reduce((acc, d) => acc + (d.items || []).length, 0);
+        const addedItems = Array.isArray(b.added_items) ? b.added_items : null;
+        const skippedItems = Array.isArray(b.skipped_items) ? b.skipped_items : null;
+        const failedItems = Array.isArray(b.failed_items) ? b.failed_items : null;
+        const addedCount = b.added_count !== undefined
+          ? Number(b.added_count)
+          : (addedItems ? addedItems.length : totalMappedItems);
+        const skippedCount = b.skipped_count !== undefined
+          ? Number(b.skipped_count)
+          : (skippedItems ? skippedItems.length : 0);
+        const failedCount = failedItems ? failedItems.length : 0;
+
+        const cartHasItems = addedCount > 0 || (skippedCount > 0 && failedCount === 0);
+        if (!b.dry_run && cartHasItems) {
           db.prepare("UPDATE po_drafts SET status = 'Pharmarack_Cart_Ready', updated_at = ? WHERE draft_id = ?").run(nowIstIso(), draftId);
         }
 
-        const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
-        const totalMappedItems = mappedDists.reduce((acc, d) => acc + (d.items || []).length, 0);
-        const addedCount = b.added_count !== undefined ? Number(b.added_count) : totalMappedItems;
-        const skippedCount = Number(b.skipped_count || 0);
         const profile = getProfile(true) || {};
         const summaryLines = formatCartReadySummary(plan, {
           addedCount,
           skippedCount,
           storeName: profile.store_name || 'Samarth Pharmacy',
+          addedItems,
+          skippedItems,
+          failedItems,
         });
 
         const targetPhone = normalizePhone(b.to || profile.owner_whatsapp || '');
         let whatsappSent = false;
         let waError = '';
-        if (openwa.isLive() && targetPhone) {
+        if (!targetPhone) {
+          waError = 'Owner WhatsApp number is not configured in Settings.';
+        } else if (!openwa.isLive()) {
+          waError = 'WhatsApp is not connected. Scan the QR code on the WhatsApp page first.';
+        } else {
           try {
             await openwa.sendText(targetPhone, summaryLines);
             whatsappSent = true;
@@ -647,7 +711,7 @@ function createRequestHandler({ openwa }) {
             logActivity('PharmarackCart', 'warn', `Cart ready WhatsApp notify failed: ${err.message}`);
           }
         }
-        logActivity('PharmarackCart', 'success', `Option A Cart Ready for ${draftId}: ${addedCount} item(s), WA summary=${whatsappSent ? `sent to ${targetPhone}` : 'preview'}`);
+        logActivity('PharmarackCart', whatsappSent ? 'success' : 'warn', `Option A Cart Ready for ${draftId}: ${addedCount} added, ${skippedCount} skipped, ${failedCount} failed; WA=${whatsappSent ? `sent to ${targetPhone}` : (waError || 'not sent')}`);
         return sendJson(res, 200, {
           ok: true,
           draft: db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId),

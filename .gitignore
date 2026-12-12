@@ -4,7 +4,14 @@ legacy-demo-backup/
 .open-wa/
 .wwebjs_cache/
 .wwebjs_auth/
+.freebuff/
 .env
 *.log
 *.mp4
+*.mov
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
 .DS_Store

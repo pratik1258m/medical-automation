@@ -32,6 +32,128 @@ function normalizeMedKey(name) {
     .trim();
 }
 
+const MED_MODIFIERS = new Set([
+  'h', 'am', 'ct', 'plus', 'forte', 'cold', 'junior', 'jr', 'kids', 'ped',
+  'dsr', 'sr', 'xr', 'cr', 'er', 'xl', 'ls', 'cv', 'duo', 'trio', 'gp',
+  'm', 'd', 'r', 'l', 'iv', 'im', 'dt', 'md', 'od', 'bd', 'ds', 'xt', 'af', 'lc', 'oz', 'lb', 'az',
+]);
+
+const MED_NON_SOLID_FORMS = new Set(['syrup', 'drops', 'injection', 'gel', 'inhaler', 'powder']);
+
+function extractDosageForm(text) {
+  const s = ` ${String(text || '').toLowerCase()} `;
+  if (/\b(drops?|eye\s*drop|ear\s*drop|nasal\s*drop)\b/.test(s)) return 'drops';
+  if (/\b(syp|syrup|susp|suspension|liquid|elixir)\b/.test(s)) return 'syrup';
+  if (/\b(inj|injection|vial|ampoule|amp|infusion)\b/.test(s)) return 'injection';
+  if (/\b(gel|oint|ointment|cream|lotion|paste)\b/.test(s)) return 'gel';
+  if (/\b(inhaler|rotacap|respules?|nasal\s*spray|spray)\b/.test(s)) return 'inhaler';
+  if (/\b(powder|sachet|granules)\b/.test(s)) return 'powder';
+  if (/\b(tab|tabs|tablet|tablets)\b/.test(s)) return 'tablet';
+  if (/\b(cap|caps|capsule|capsules)\b/.test(s)) return 'capsule';
+  return '';
+}
+
+function extractPackCount(packText, nameText = '') {
+  const combined = `${packText || ''} ${nameText || ''}`;
+  const multMatch = combined.match(/\b\d+\s*[*x×]\s*(\d+)/i);
+  if (multMatch) return Number(multMatch[1]);
+  const sMatch = combined.match(/\b(\d+)\s*'?\s*s\b/i);
+  if (sMatch) return Number(sMatch[1]);
+  return 0;
+}
+
+function parseMedDescriptor(name, packSize = '') {
+  const raw = String(name || '').toLowerCase();
+  const form = extractDosageForm(raw) || extractDosageForm(packSize);
+  const packCount = extractPackCount(packSize, raw);
+  const cleaned = raw
+    .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|tablet|cap|caps|capsule|s))?\b/gi, ' ')
+    .replace(/\b\d+\s*'\s*s\b/gi, ' ')
+    .replace(/\b\d+\s*s(?=\b|\s|$)/gi, ' ')
+    .replace(/(\d+(?:\.\d+)?)\s*(?:mg|mcg|gm|g|ml|iu|l)\b/gi, '$1 ')
+    .replace(/[^a-z0-9.]+/g, ' ')
+    .trim();
+
+  const stopWords = new Set([
+    'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules',
+    'syp', 'syrup', 'susp', 'suspension', 'inj', 'injection', 'drop', 'drops',
+    'gel', 'oint', 'ointment', 'cream', 'lotion', 'powder', 'sachet', 'strip',
+    'pack', 'bottle', 'vial', 'amp', 'mg', 'mcg', 'gm', 'g', 'ml', 'iu', 'ip', 'bp', 'usp',
+  ]);
+
+  const rawTokens = cleaned.split(/\s+/).filter(Boolean);
+  const strengths = [];
+  const words = [];
+  for (const tok of rawTokens) {
+    if (stopWords.has(tok)) continue;
+    if (/^\d+(?:\.\d+)?$/.test(tok)) {
+      strengths.push(String(Number(tok)));
+    } else if (/^[a-z]+$/.test(tok)) {
+      words.push(tok);
+    } else {
+      const splitParts = tok.match(/[a-z]+|\d+(?:\.\d+)?/g) || [];
+      for (const p of splitParts) {
+        if (stopWords.has(p)) continue;
+        if (/^\d+(?:\.\d+)?$/.test(p)) strengths.push(String(Number(p)));
+        else words.push(p);
+      }
+    }
+  }
+  const uniqStrengths = Array.from(new Set(strengths)).sort();
+  const uniqWords = Array.from(new Set(words));
+  const modifiers = uniqWords.filter((w) => MED_MODIFIERS.has(w)).sort();
+  const coreWords = uniqWords.filter((w) => !MED_MODIFIERS.has(w));
+  return { form, packCount, strengths: uniqStrengths, words: uniqWords, coreWords, modifiers };
+}
+
+function scoreMedicineMatch(samarthRow, offer) {
+  const rowCode = String(samarthRow.item_code || '').trim().toLowerCase();
+  const offCode = String(offer.item_code || '').trim().toLowerCase();
+  const offPrCode = String(offer.pharmarack_product_code || '').trim().toLowerCase();
+  if (rowCode && (rowCode === offCode || rowCode === offPrCode)) return 1.0;
+
+  const rowKey = normalizeMedKey(samarthRow.medicine_name);
+  const offKey = normalizeMedKey(offer.medicine_name);
+  if (!rowKey || !offKey) return 0;
+  if (rowKey === offKey) return 0.98;
+
+  const a = parseMedDescriptor(samarthRow.medicine_name, samarthRow.pack_size);
+  const b = parseMedDescriptor(offer.medicine_name, offer.pack_size);
+  if (a.words.length === 0 || b.words.length === 0) return 0;
+
+  // Dosage form safety guard
+  if (a.form && b.form && a.form !== b.form) return 0;
+  if (!a.form && b.form && MED_NON_SOLID_FORMS.has(b.form)) return 0;
+
+  // Symmetric combo-modifier guard (e.g. "Telma 40" must not match "Telma 40 H" or "Telma AM")
+  if (a.modifiers.join('|') !== b.modifiers.join('|')) return 0;
+
+  // Strength number guard (e.g. "Dolo 650" must not match "Dolo 500")
+  if (a.strengths.length > 0) {
+    if (a.strengths.join('|') !== b.strengths.join('|')) return 0;
+  } else if (b.strengths.length > 0) {
+    return 0;
+  }
+
+  // Core brand/drug word coverage
+  const checkCores = a.coreWords.length > 0 ? a.coreWords : a.words;
+  const targetWords = b.coreWords.length > 0 ? b.coreWords : b.words;
+  let matchedCores = 0;
+  for (const cw of checkCores) {
+    const hit = targetWords.some((tw) => tw === cw || (cw.length >= 4 && tw.length >= 4 && (tw.startsWith(cw) || cw.startsWith(tw))));
+    if (hit) matchedCores += 1;
+  }
+  if (matchedCores < checkCores.length) return 0;
+
+  const extraWords = targetWords.filter((tw) => !checkCores.some((cw) => tw === cw || (cw.length >= 4 && tw.length >= 4 && (tw.startsWith(cw) || cw.startsWith(tw)))));
+  let score = 0.85 - Math.min(0.25, extraWords.length * 0.12);
+  if (a.packCount > 0 && b.packCount > 0) {
+    score += (a.packCount === b.packCount ? 0.08 : -0.05);
+  }
+  if (a.form && b.form && a.form === b.form) score += 0.03;
+  return score >= 0.72 ? round2(score) : 0;
+}
+
 function csvEscape(value) {
   const str = String(value ?? '');
   if (/[",\r\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
@@ -93,7 +215,31 @@ function cellValueToString(val) {
   return String(val).trim();
 }
 
-function parseCsvLine(line) {
+function detectDelimiter(lines) {
+  const candidates = [',', '\t', ';', '|'];
+  const sample = (lines || []).slice(0, 15);
+  let bestDelim = ',';
+  let bestScore = -1;
+  for (const delim of candidates) {
+    let totalCols = 0;
+    let multiColLines = 0;
+    for (const line of sample) {
+      const cols = parseCsvLine(line, delim);
+      if (cols.length >= 2) {
+        multiColLines += 1;
+        totalCols += cols.length;
+      }
+    }
+    const score = multiColLines * 100 + totalCols;
+    if (multiColLines > 0 && score > bestScore) {
+      bestScore = score;
+      bestDelim = delim;
+    }
+  }
+  return bestDelim;
+}
+
+function parseCsvLine(line, delimiter = ',') {
   const out = [];
   let cur = '';
   let inQuotes = false;
@@ -102,7 +248,7 @@ function parseCsvLine(line) {
     if (ch === '"') {
       if (inQuotes && line[i + 1] === '"') { cur += '"'; i += 1; }
       else inQuotes = !inQuotes;
-    } else if (ch === ',' && !inQuotes) {
+    } else if (ch === delimiter && !inQuotes) {
       out.push(cur.trim());
       cur = '';
     } else {
@@ -113,13 +259,64 @@ function parseCsvLine(line) {
   return out;
 }
 
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseHtmlTableMatrix(htmlText) {
+  const matrix = [];
+  const rowMatches = String(htmlText || '').match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
+  for (const tr of rowMatches) {
+    const cellMatches = tr.match(/<t[hd]\b[^>]*>[\s\S]*?<\/t[hd]>/gi) || [];
+    const cols = cellMatches.map((cell) => decodeHtmlEntities(cell));
+    if (cols.some((c) => c !== '')) matrix.push(cols);
+  }
+  return matrix;
+}
+
+function findHeaderRowIndex(matrix, aliasMap = SAMARTH_HEADER_ALIASES) {
+  if (!Array.isArray(matrix) || matrix.length <= 1) return 0;
+  const knownCanon = new Set(Object.values(aliasMap));
+  let bestIdx = 0;
+  let bestScore = -1;
+  const limit = Math.min(matrix.length, 15);
+  for (let i = 0; i < limit; i++) {
+    const row = Array.isArray(matrix[i]) ? matrix[i] : [];
+    const matched = new Set();
+    for (const cell of row) {
+      const tok = normalizeHeaderToken(cell);
+      if (!tok) continue;
+      const canon = aliasMap[tok];
+      if (canon && knownCanon.has(canon)) matched.add(canon);
+    }
+    const score = matched.size + (matched.has('medicine_name') ? 2 : 0) + (matched.has('current_stock') ? 1 : 0) + (matched.has('ptr_rate') ? 1 : 0);
+    if (matched.size >= 2 && score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 function parseCsvRecords(csvText) {
   const lines = String(csvText || '').split(/\r?\n/).filter((l) => l.trim());
   if (lines.length === 0) return { headers: [], rows: [] };
-  const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().trim());
+  const delimiter = detectDelimiter(lines);
+  const matrix = lines.map((l) => parseCsvLine(l, delimiter));
+  const headerIdx = findHeaderRowIndex(matrix);
+  const headers = matrix[headerIdx].map((h) => h.toLowerCase().trim());
   const rows = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLine(lines[i]);
+  for (let i = headerIdx + 1; i < matrix.length; i++) {
+    const cols = matrix[i];
     if (cols.every((c) => !String(c || '').trim())) continue;
     const row = {};
     headers.forEach((h, idx) => { row[h] = cols[idx] !== undefined ? String(cols[idx]).trim() : ''; });
@@ -136,6 +333,14 @@ async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename
     buf = Buffer.from(cleanB64, 'base64');
   }
   const isZipMagic = buf && buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b;
+  const isOle2BinaryXls = buf && buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+  if (isOle2BinaryXls) {
+    throw new GatewayError(
+      'Legacy binary .xls format detected. Please export or save the file as .xlsx, .csv, or .tsv from Samarth/Excel.',
+      400,
+      'UNSUPPORTED_BINARY_XLS'
+    );
+  }
 
   if (buf && (isXlsxName || isZipMagic)) {
     const wb = new ExcelJS.Workbook();
@@ -153,9 +358,10 @@ async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename
     });
     if (rawMatrix.length === 0) return { headers: [], rows: [], csvText: '' };
 
-    const rawHeaders = rawMatrix[0].map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h));
+    const headerIdx = findHeaderRowIndex(rawMatrix);
+    const rawHeaders = rawMatrix[headerIdx].map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h));
     const rows = [];
-    for (let i = 1; i < rawMatrix.length; i++) {
+    for (let i = headerIdx + 1; i < rawMatrix.length; i++) {
       const cols = rawMatrix[i];
       if (cols.every((c) => !c)) continue;
       const obj = {};
@@ -168,103 +374,176 @@ async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename
   }
 
   const text = buf ? buf.toString('utf8') : String(csv_text || '');
+  if (/<table[\s>]/i.test(text) && /<tr[\s>]/i.test(text)) {
+    const htmlMatrix = parseHtmlTableMatrix(text);
+    if (htmlMatrix.length > 0) {
+      const headerIdx = findHeaderRowIndex(htmlMatrix);
+      const rawHeaders = htmlMatrix[headerIdx].map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h));
+      const rows = [];
+      for (let i = headerIdx + 1; i < htmlMatrix.length; i++) {
+        const cols = htmlMatrix[i];
+        if (cols.every((c) => !c)) continue;
+        const obj = {};
+        rawHeaders.forEach((h, idx) => {
+          if (h) obj[h] = cols[idx] !== undefined ? cols[idx] : '';
+        });
+        rows.push(obj);
+      }
+      return { headers: rawHeaders.filter(Boolean), rows, csvText: rowsToCsvText(rows) };
+    }
+  }
   const parsed = parseCsvRecords(text);
   const mappedRows = parsed.rows.map((r) => mapCanonicalRow(r));
   const mappedHeaders = Array.from(new Set(parsed.headers.map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h))));
   return { headers: mappedHeaders, rows: mappedRows, csvText: mappedRows.length ? rowsToCsvText(mappedRows) : text };
 }
 
-function parseSchemeSpec(rawScheme, explicitBuy = 0, explicitFree = 0, explicitPct = 0) {
-  let buy = Math.max(0, Math.floor(Number(explicitBuy) || 0));
-  let free = Math.max(0, Math.floor(Number(explicitFree) || 0));
-  let pct = clampPct(explicitPct);
-  const text = String(rawScheme || '').trim();
-  if (text && buy === 0 && free === 0 && pct === 0) {
-    const firstTier = text.split(',')[0].trim();
-    const minPlusPct = firstTier.match(/^(\d+)\s*\+\s*(\d+(?:\.\d+)?)\s*%$/);
-    if (minPlusPct) {
-      buy = Math.max(0, Number(minPlusPct[1]));
-      pct = clampPct(minPlusPct[2]);
-    } else {
-      const pctMatch = firstTier.match(/(\d+(?:\.\d+)?)\s*%/);
-      if (pctMatch) {
-        pct = clampPct(pctMatch[1]);
-      } else {
-        const plusMatch = firstTier.match(/(\d+)\s*\+\s*(\d+)/);
-        if (plusMatch) {
-          buy = Math.max(0, Number(plusMatch[1]));
-          free = Math.max(0, Number(plusMatch[2]));
-        }
-      }
-    }
+function parseSingleSchemeTier(tierText) {
+  const t = String(tierText || '').trim();
+  if (!t || /^(none|no|na|nil|-)$/i.test(t)) return null;
+  const minPlusPct = t.match(/^(\d+)\s*\+\s*(\d+(?:\.\d+)?)\s*%$/);
+  if (minPlusPct) {
+    const buy = Math.max(0, Number(minPlusPct[1]));
+    const pct = clampPct(minPlusPct[2]);
+    return buy > 0 || pct > 0 ? { scheme_buy: buy, scheme_free: 0, scheme_pct: pct, scheme_label: buy > 0 ? `${buy}+${pct}%` : `${pct}%` } : null;
   }
-  const label = buy > 0 && free > 0
-    ? `${buy}+${free}`
-    : (buy > 0 && pct > 0 ? `${buy}+${pct}%` : (pct > 0 ? `${pct}%` : 'None'));
-  return { scheme_buy: buy, scheme_free: free, scheme_pct: pct, scheme_label: label };
+  const pctMatch = t.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (pctMatch) {
+    const pct = clampPct(pctMatch[1]);
+    return pct > 0 ? { scheme_buy: 0, scheme_free: 0, scheme_pct: pct, scheme_label: `${pct}%` } : null;
+  }
+  const plusMatch = t.match(/(\d+)\s*\+\s*(\d+)/);
+  if (plusMatch) {
+    const buy = Math.max(0, Number(plusMatch[1]));
+    const free = Math.max(0, Number(plusMatch[2]));
+    return buy > 0 && free > 0 ? { scheme_buy: buy, scheme_free: free, scheme_pct: 0, scheme_label: `${buy}+${free}` } : null;
+  }
+  return null;
+}
+
+function parseSchemeTiers(rawScheme, explicitBuy = 0, explicitFree = 0, explicitPct = 0) {
+  const buy = Math.max(0, Math.floor(Number(explicitBuy) || 0));
+  const free = Math.max(0, Math.floor(Number(explicitFree) || 0));
+  const pct = clampPct(explicitPct);
+  const text = String(rawScheme || '').trim();
+  const parsedTiers = text
+    ? text.split(/[,;/|]+/).map(parseSingleSchemeTier).filter(Boolean)
+    : [];
+
+  // Prefer parsed text tiers when present (so multi-tier "5+1,10+3" isn't shadowed by
+  // cached single-tier columns or informational DiscountPercentScheme).
+  if (parsedTiers.length > 0) {
+    return parsedTiers.sort((a, b) => a.scheme_buy - b.scheme_buy);
+  }
+  if (buy > 0 && free > 0) {
+    return [{ scheme_buy: buy, scheme_free: free, scheme_pct: 0, scheme_label: `${buy}+${free}` }];
+  }
+  if (buy > 0 && pct > 0) {
+    return [{ scheme_buy: buy, scheme_free: 0, scheme_pct: pct, scheme_label: `${buy}+${pct}%` }];
+  }
+  if (pct > 0) {
+    return [{ scheme_buy: 0, scheme_free: 0, scheme_pct: pct, scheme_label: `${pct}%` }];
+  }
+  return [];
+}
+
+function parseSchemeSpec(rawScheme, explicitBuy = 0, explicitFree = 0, explicitPct = 0) {
+  const tiers = parseSchemeTiers(rawScheme, explicitBuy, explicitFree, explicitPct);
+  if (tiers.length === 0) {
+    return { scheme_buy: 0, scheme_free: 0, scheme_pct: 0, scheme_label: 'None', tiers: [] };
+  }
+  const primary = tiers[0];
+  const fullLabel = tiers.length > 1 ? tiers.map((t) => t.scheme_label).join(',') : primary.scheme_label;
+  return { ...primary, scheme_label: fullLabel, tiers };
+}
+
+function evalTierAtQty(tier, qty, netRateBeforeScheme) {
+  let freeUnits = 0;
+  let effectiveUnitCost = netRateBeforeScheme;
+  let billedLineOverride = null;
+  let applied = false;
+
+  if (tier.scheme_buy > 0 && tier.scheme_free > 0 && qty >= tier.scheme_buy) {
+    freeUnits = Math.floor(qty / tier.scheme_buy) * tier.scheme_free;
+    effectiveUnitCost = (qty * netRateBeforeScheme) / (qty + freeUnits);
+    applied = true;
+  } else if (tier.scheme_pct > 0 && (tier.scheme_buy <= 0 || qty >= tier.scheme_buy)) {
+    effectiveUnitCost = netRateBeforeScheme * (1 - tier.scheme_pct / 100);
+    billedLineOverride = round2(qty * effectiveUnitCost);
+    applied = true;
+  }
+
+  return { tier, freeUnits, effectiveUnitCost, billedLineOverride, applied };
 }
 
 function computeOfferEffectiveCost(offer, orderQty) {
   const qty = Math.max(1, Math.floor(Number(orderQty) || 1));
-  const ptr = Math.max(0, Number(offer.ptr_rate) || 0);
+  const rawPtr = Math.max(0, Number(offer.ptr_rate) || 0);
+  const hiddenPtr = Math.max(0, Number(offer.hidden_ptr) || 0);
+  const netRateFallback = Math.max(0, Number(offer.net_rate) || 0);
+  const basePtr = (hiddenPtr > 0 && (rawPtr === 0 || hiddenPtr < rawPtr))
+    ? hiddenPtr
+    : (rawPtr > 0 ? rawPtr : netRateFallback);
   const mrp = Math.max(0, Number(offer.mrp) || 0);
   const tdPct = clampPct(offer.td_pct);
   const cdPct = clampPct(offer.cd_pct);
   const scheme = parseSchemeSpec(offer.scheme, offer.scheme_buy, offer.scheme_free, offer.scheme_pct);
+  const tiers = scheme.tiers || [];
 
-  const afterTd = ptr * (1 - tdPct / 100);
+  const afterTd = basePtr * (1 - tdPct / 100);
   const netRateBeforeScheme = afterTd * (1 - cdPct / 100);
 
-  let freeUnits = 0;
-  let effectiveUnitCost = netRateBeforeScheme;
-  let schemeApplied = false;
-  let schemeNudge = '';
-  let billedLineOverride = null;
-
-  if (scheme.scheme_buy > 0 && scheme.scheme_free > 0) {
-    if (qty >= scheme.scheme_buy) {
-      freeUnits = Math.floor(qty / scheme.scheme_buy) * scheme.scheme_free;
-      effectiveUnitCost = (qty * netRateBeforeScheme) / (qty + freeUnits);
-      schemeApplied = true;
-    } else {
-      const gap = scheme.scheme_buy - qty;
-      if (gap <= Math.max(3, Math.ceil(scheme.scheme_buy * 0.3))) {
-        const potentialUnit = (scheme.scheme_buy * netRateBeforeScheme) / (scheme.scheme_buy + scheme.scheme_free);
-        schemeNudge = `Order ${scheme.scheme_buy} (+${gap}) to unlock ${scheme.scheme_label} free scheme (Rs.${round2(potentialUnit)}/unit)`;
-      }
+  let best = { tier: scheme, freeUnits: 0, effectiveUnitCost: netRateBeforeScheme, billedLineOverride: null, applied: false };
+  for (const t of tiers) {
+    const candidate = evalTierAtQty(t, qty, netRateBeforeScheme);
+    if (candidate.applied && (!best.applied || candidate.effectiveUnitCost < best.effectiveUnitCost)) {
+      best = candidate;
     }
-  } else if (scheme.scheme_pct > 0) {
-    if (scheme.scheme_buy <= 0 || qty >= scheme.scheme_buy) {
-      effectiveUnitCost = netRateBeforeScheme * (1 - scheme.scheme_pct / 100);
-      billedLineOverride = round2(qty * effectiveUnitCost);
-      schemeApplied = true;
-    } else {
-      const gap = scheme.scheme_buy - qty;
-      if (gap <= Math.max(3, Math.ceil(scheme.scheme_buy * 0.3))) {
-        const potentialUnit = netRateBeforeScheme * (1 - scheme.scheme_pct / 100);
-        schemeNudge = `Order ${scheme.scheme_buy} (+${gap}) to unlock ${scheme.scheme_label} discount (Rs.${round2(potentialUnit)}/unit)`;
+  }
+
+  let schemeNudge = '';
+  let nextUnlockQty = 0;
+  let nextUnlockScheme = '';
+  const higherTiers = tiers
+    .filter((t) => t.scheme_buy > qty && (t.scheme_free > 0 || t.scheme_pct > 0))
+    .sort((a, b) => a.scheme_buy - b.scheme_buy);
+  for (const ht of higherTiers) {
+    const gap = ht.scheme_buy - qty;
+    if (gap <= Math.max(3, Math.ceil(ht.scheme_buy * 0.3))) {
+      const atMin = evalTierAtQty(ht, ht.scheme_buy, netRateBeforeScheme);
+      if (atMin.effectiveUnitCost < best.effectiveUnitCost) {
+        const tag = ht.scheme_free > 0 ? 'free scheme' : 'discount';
+        schemeNudge = `Order ${ht.scheme_buy} (+${gap}) to unlock ${ht.scheme_label} ${tag} (Rs.${round2(atMin.effectiveUnitCost)}/unit)`;
+        nextUnlockQty = ht.scheme_buy;
+        nextUnlockScheme = ht.scheme_label;
+        break;
       }
     }
   }
 
-  const billedTotal = billedLineOverride !== null ? billedLineOverride : round2(qty * netRateBeforeScheme);
-  const grossTotal = round2(qty * ptr);
+  const activeTier = best.applied ? best.tier : scheme;
+  const billedTotal = best.billedLineOverride !== null ? best.billedLineOverride : round2(qty * netRateBeforeScheme);
+  const grossTotal = round2(qty * (rawPtr || basePtr));
 
   return {
-    ptr_rate: round2(ptr),
+    ptr_rate: round2(rawPtr || basePtr),
+    hidden_ptr: round2(hiddenPtr),
     mrp: round2(mrp),
     td_pct: round2(tdPct),
     cd_pct: round2(cdPct),
-    scheme_buy: scheme.scheme_buy,
-    scheme_free: scheme.scheme_free,
-    scheme_pct: round2(scheme.scheme_pct),
-    scheme: scheme.scheme_label,
-    scheme_applied: schemeApplied,
+    scheme_buy: activeTier.scheme_buy || 0,
+    scheme_free: activeTier.scheme_free || 0,
+    scheme_pct: round2(activeTier.scheme_pct || 0),
+    scheme: best.applied ? activeTier.scheme_label : scheme.scheme_label,
+    raw_scheme: String(offer.scheme || scheme.scheme_label || ''),
+    scheme_applied: best.applied,
     scheme_nudge: schemeNudge,
-    free_units: freeUnits,
-    total_received_units: qty + freeUnits,
+    next_unlock_qty: nextUnlockQty,
+    next_unlock_scheme: nextUnlockScheme,
+    free_units: best.freeUnits,
+    total_received_units: qty + best.freeUnits,
     net_rate_before_scheme: round2(netRateBeforeScheme),
-    effective_unit_cost: round2(effectiveUnitCost),
+    effective_unit_cost: round2(best.effectiveUnitCost),
     gross_line_cost: grossTotal,
     billed_line_cost: billedTotal,
     estimated_line_cost: billedTotal,
@@ -312,6 +591,8 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
         whatsapp_number: matched ? matched.whatsapp_number : '',
         email: matched ? matched.email : '',
         payment_terms: matched ? matched.payment_terms : '',
+        min_order_inr: matched ? round2(matched.min_order_inr || 0) : 0,
+        below_min_order: false,
         total_units: 0,
         total_free_units: 0,
         gross_total_inr: 0,
@@ -330,6 +611,7 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
     g.total_free_units += Number(item.free_units || 0);
     g.gross_total_inr = round2(g.gross_total_inr + Number(item.gross_line_cost || 0));
     g.estimated_total_inr = round2(g.estimated_total_inr + Number(item.estimated_line_cost || 0));
+    g.below_min_order = g.min_order_inr > 0 && g.estimated_total_inr < g.min_order_inr;
     g.mrp_total_inr = round2(g.mrp_total_inr + lineMrpVal);
     g.expected_profit_inr = round2(g.expected_profit_inr + lineProfit);
     g.profit_margin_pct = g.mrp_total_inr > 0 ? round2((g.expected_profit_inr / g.mrp_total_inr) * 100) : 0;
@@ -373,16 +655,31 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
   for (const off of (offers || [])) {
     const distKey = String(off.distributor_name || '').trim().toLowerCase();
     if (distKey && inactiveNames.has(distKey)) continue;
-    const codeKey = String(off.item_code || '').trim().toLowerCase();
-    const medKey = normalizeMedKey(off.medicine_name);
+    const normalizedOff = off.scheme ? off : (off.scheme_text ? { ...off, scheme: off.scheme_text } : off);
+    const codeKey = String(normalizedOff.item_code || '').trim().toLowerCase();
+    const prCodeKey = String(normalizedOff.pharmarack_product_code || '').trim().toLowerCase();
+    const medKey = normalizeMedKey(normalizedOff.medicine_name);
     if (codeKey) {
       if (!offersByCode.has(codeKey)) offersByCode.set(codeKey, []);
-      offersByCode.get(codeKey).push(off);
+      offersByCode.get(codeKey).push(normalizedOff);
+    }
+    if (prCodeKey && prCodeKey !== codeKey) {
+      if (!offersByCode.has(prCodeKey)) offersByCode.set(prCodeKey, []);
+      offersByCode.get(prCodeKey).push(normalizedOff);
     }
     if (medKey) {
       if (!offersByMed.has(medKey)) offersByMed.set(medKey, []);
-      offersByMed.get(medKey).push(off);
+      offersByMed.get(medKey).push(normalizedOff);
     }
+  }
+  const activeOfferList = (offers || [])
+    .filter((off) => !inactiveNames.has(String(off.distributor_name || '').trim().toLowerCase()))
+    .map((off) => (off.scheme ? off : (off.scheme_text ? { ...off, scheme: off.scheme_text } : off)));
+
+  const mappingByMedKey = new Map();
+  for (const m of (opts.medicineMappings || [])) {
+    const sk = normalizeMedKey(m.samarth_key || m.samarth_name);
+    if (sk) mappingByMedKey.set(sk, m);
   }
 
   const warnings = [];
@@ -411,15 +708,36 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     const medKey = normalizeMedKey(medicineName);
     const candidateMap = new Map();
 
-    const addCandidate = (off) => {
+    const addCandidate = (off, matchScore = 1.0) => {
       const distName = String(off.distributor_name || '').trim();
       if (!distName || inactiveNames.has(distName.toLowerCase())) return;
       const key = distName.toLowerCase();
-      if (!candidateMap.has(key)) candidateMap.set(key, off);
+      const prev = candidateMap.get(key);
+      if (!prev || matchScore > prev._matchScore) {
+        candidateMap.set(key, { ...off, _matchScore: matchScore });
+      }
     };
 
-    if (codeKey && offersByCode.has(codeKey)) offersByCode.get(codeKey).forEach(addCandidate);
-    if (medKey && offersByMed.has(medKey)) offersByMed.get(medKey).forEach(addCandidate);
+    if (codeKey && offersByCode.has(codeKey)) offersByCode.get(codeKey).forEach((o) => addCandidate(o, 1.0));
+    if (medKey && offersByMed.has(medKey)) offersByMed.get(medKey).forEach((o) => addCandidate(o, 0.98));
+
+    const manualMapping = medKey ? mappingByMedKey.get(medKey) : null;
+    if (manualMapping) {
+      const mCode = String(manualMapping.pharmarack_product_code || '').trim().toLowerCase();
+      const mMed = normalizeMedKey(manualMapping.pharmarack_product_name);
+      if (mCode && offersByCode.has(mCode)) offersByCode.get(mCode).forEach((o) => addCandidate(o, 0.99));
+      if (mMed && offersByMed.has(mMed)) offersByMed.get(mMed).forEach((o) => addCandidate(o, 0.97));
+    }
+
+    if (activeOfferList.length > 0) {
+      for (const off of activeOfferList) {
+        const key = String(off.distributor_name || '').trim().toLowerCase();
+        const existing = candidateMap.get(key);
+        if (existing && existing._matchScore >= 0.98) continue;
+        const sc = scoreMedicineMatch(row, off);
+        if (sc > 0) addCandidate(off, sc);
+      }
+    }
 
     if (String(row.distributor_name || '').trim()) {
       addCandidate({
@@ -474,6 +792,9 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         offer_id: cand.offer_id || '',
         distributor_id: distInfo ? distInfo.distributor_id : (cand.distributor_id || 'UNMAPPED'),
         distributor_name: distInfo ? distInfo.distributor_name : String(cand.distributor_name).trim(),
+        medicine_name: String(cand.medicine_name || ''),
+        pack_size: String(cand.pack_size || ''),
+        net_rate: Number(cand.net_rate || 0),
         pharmarack_store_id: String(cand.pharmarack_store_id || distInfo?.pharmarack_store_id || ''),
         pharmarack_product_code: String(cand.pharmarack_product_code || ''),
         gst_pct: Number(cand.gst_pct || 0),
@@ -534,14 +855,15 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
 
     let unlockedSchemeNote = '';
     const topCand = pool[0];
-    if (opts.autoUnlockSchemes && topCand && topCand.scheme_buy > orderQty && topCand.scheme_free > 0) {
-      const gap = topCand.scheme_buy - orderQty;
-      const canSupply = topCand.available_qty < 0 || topCand.available_qty >= topCand.scheme_buy;
-      if (canSupply && gap <= Math.max(3, Math.ceil(topCand.scheme_buy * 0.3))) {
-        const bumped = computeOfferEffectiveCost(topCand, topCand.scheme_buy);
+    if (opts.autoUnlockSchemes && topCand && topCand.next_unlock_qty > orderQty) {
+      const targetUnlockQty = topCand.next_unlock_qty;
+      const gap = targetUnlockQty - orderQty;
+      const canSupply = topCand.available_qty < 0 || topCand.available_qty >= targetUnlockQty;
+      if (canSupply && gap <= Math.max(3, Math.ceil(targetUnlockQty * 0.3))) {
+        const bumped = computeOfferEffectiveCost({ ...topCand, scheme: topCand.raw_scheme || topCand.scheme }, targetUnlockQty);
         if (bumped.effective_unit_cost < topCand.effective_unit_cost) {
-          unlockedSchemeNote = `Auto-bumped ${orderQty}->${topCand.scheme_buy} to unlock ${topCand.scheme}`;
-          orderQty = topCand.scheme_buy;
+          unlockedSchemeNote = `Auto-bumped ${orderQty}->${targetUnlockQty} to unlock ${topCand.next_unlock_scheme || bumped.scheme}`;
+          orderQty = targetUnlockQty;
         }
       }
     }
@@ -555,7 +877,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       const cap = cand.available_qty >= 0 ? cand.available_qty : remainingToAllocate;
       if (cap <= 0 && pool.length > 1 && idx < pool.length - 1) continue;
       const allocQty = cand.available_qty >= 0 ? Math.min(remainingToAllocate, Math.max(1, cap)) : remainingToAllocate;
-      const allocCalc = computeOfferEffectiveCost(cand, allocQty);
+      const allocCalc = computeOfferEffectiveCost({ ...cand, scheme: cand.raw_scheme || cand.scheme }, allocQty);
       allocations.push({ cand, allocQty, allocCalc });
       remainingToAllocate -= allocQty;
       if (cand.available_qty < 0) break;
@@ -584,11 +906,22 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         ? `Beat ${pool.length - 1} other quote(s); next best ${pool[1].distributor_name} @ Rs.${pool[1].effective_unit_cost}/u`
         : 'Single available quote';
 
+      const rowPackCount = extractPackCount(packSize, medicineName);
+      const candPackCount = extractPackCount(cand.pack_size, cand.medicine_name);
+      let packWarning = '';
+      if (rowPackCount > 0 && candPackCount > 0 && rowPackCount !== candPackCount && cand.distributor_name !== 'Unassigned Distributor') {
+        packWarning = `Pack mismatch: Samarth ${packSize || rowPackCount} vs ${cand.distributor_name} ${cand.pack_size || candPackCount}`;
+        warnings.push(`${medicineName}: ${packWarning}`);
+      }
+
       lineItems.push({
         line_id: `LINE-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
         item_code: itemCode,
         medicine_name: medicineName,
         pack_size: packSize,
+        offer_pack_size: cand.pack_size || '',
+        pack_warning: packWarning,
+        net_rate: Number(cand.net_rate || 0),
         current_stock: currentStock,
         min_reorder_level: minReorder,
         sales_last_30d: salesLast30d,
@@ -609,6 +942,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         td_pct: allocCalc.td_pct,
         cd_pct: allocCalc.cd_pct,
         scheme: allocCalc.scheme,
+        raw_scheme: allocCalc.raw_scheme || allocCalc.scheme,
         scheme_buy: allocCalc.scheme_buy,
         scheme_free: allocCalc.scheme_free,
         scheme_pct: allocCalc.scheme_pct,
@@ -629,13 +963,19 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     });
   }
 
-  return groupPlanByDistributor(lineItems, lookup, {
+  const plan = groupPlanByDistributor(lineItems, lookup, {
     generated_at_ist: nowIstIso(),
     total_items_scanned: (inventoryRows || []).length,
     low_stock_items_count: lineItems.length,
     skipped_above_threshold_count: skippedAboveThreshold,
     warnings,
   });
+  for (const d of plan.distributors) {
+    if (d.below_min_order) {
+      plan.warnings.push(`${d.distributor_name}: Order Rs.${d.estimated_total_inr} is below minimum order value Rs.${d.min_order_inr}.`);
+    }
+  }
+  return plan;
 }
 
 function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
@@ -654,13 +994,13 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
     const quotes = Array.isArray(item.quotes) ? item.quotes : [];
     const recalculatedQuotes = quotes.map((q) => ({
       ...q,
-      ...computeOfferEffectiveCost(q, nextQty),
+      ...computeOfferEffectiveCost({ ...q, scheme: q.raw_scheme || q.scheme }, nextQty),
     }));
 
     const picked = recalculatedQuotes.find((q) => q.distributor_name.toLowerCase() === requestedDist.toLowerCase()) || {
       distributor_id: item.selected_distributor_id,
       distributor_name: requestedDist,
-      ...computeOfferEffectiveCost(item, nextQty),
+      ...computeOfferEffectiveCost({ ...item, scheme: item.raw_scheme || item.scheme }, nextQty),
     };
 
     const inStockQuotes = recalculatedQuotes.filter((q) => q.in_stock);
@@ -838,11 +1178,43 @@ async function buildDraftXlsxBuffer(plan, draftId) {
   return wb.xlsx.writeBuffer();
 }
 
-function formatCartReadySummary(plan, { addedCount, skippedCount = 0, storeName = 'Samarth Pharmacy' } = {}) {
+function formatCartReadySummary(plan, {
+  addedCount,
+  skippedCount = 0,
+  storeName = 'Samarth Pharmacy',
+  addedItems = null,
+  skippedItems = null,
+  failedItems = null,
+} = {}) {
   const formatInr = (val) => Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
+
+  let displayDists = mappedDists;
+  let totalBill = Number(plan.net_total_inr || 0);
+  let totalSavings = Number(plan.total_savings_inr || 0);
+
+  if (Array.isArray(addedItems)) {
+    const addedLineIds = new Set(addedItems.map((x) => x && x.line_id).filter(Boolean));
+    const addedKeys = new Set(addedItems.map((x) => `${String(x?.distributor || '').toLowerCase()}|${String(x?.medicine_name || '').toLowerCase()}`));
+    displayDists = [];
+    totalBill = 0;
+    totalSavings = 0;
+    for (const d of mappedDists) {
+      const matchedItems = (d.items || []).filter((it) => (
+        (it.line_id && addedLineIds.has(it.line_id))
+        || addedKeys.has(`${String(d.distributor_name || '').toLowerCase()}|${String(it.medicine_name || '').toLowerCase()}`)
+      ));
+      if (matchedItems.length === 0) continue;
+      const distBill = round2(matchedItems.reduce((sum, it) => sum + Number(it.estimated_line_cost || 0), 0));
+      const distSav = round2(matchedItems.reduce((sum, it) => sum + Number(it.savings_inr || 0), 0));
+      totalBill = round2(totalBill + distBill);
+      totalSavings = round2(totalSavings + distSav);
+      displayDists.push({ ...d, estimated_total_inr: distBill, total_savings_inr: distSav, items: matchedItems });
+    }
+  }
+
   const distBlocks = [];
-  mappedDists.forEach((d, i) => {
+  displayDists.forEach((d, i) => {
     if (i > 0) distBlocks.push('');
     distBlocks.push(`*${i + 1}. ${d.distributor_name}* — Approx. Bill: *₹${formatInr(d.estimated_total_inr)}*`);
     for (const it of (d.items || []).slice(0, 8)) {
@@ -856,14 +1228,25 @@ function formatCartReadySummary(plan, { addedCount, skippedCount = 0, storeName 
     }
   });
 
+  const failedList = Array.isArray(failedItems) ? failedItems : [];
+  const skippedList = Array.isArray(skippedItems) ? skippedItems : [];
+  const notes = [];
+  if (skippedList.length > 0) {
+    notes.push(`*Skipped (${skippedList.length}):* ${skippedList.slice(0, 5).map((s) => `${s.medicine_name} (${s.reason})`).join('; ')}${skippedList.length > 5 ? ` +${skippedList.length - 5} more` : ''}`);
+  }
+  if (failedList.length > 0) {
+    notes.push(`*Failed (${failedList.length}):* ${failedList.slice(0, 5).map((f) => `${f.medicine_name} (${f.error})`).join('; ')}${failedList.length > 5 ? ` +${failedList.length - 5} more` : ''}`);
+  }
+
   return [
     `*Pharmarack Cart Ready — ${storeName}*`,
-    `Added *${addedCount} item(s)*${skippedCount ? ` (${skippedCount} skipped)` : ''} from your lowest-cost mapped distributors:`,
+    `Added *${addedCount} item(s)*${skippedCount ? ` (${skippedCount} skipped)` : ''}${failedList.length ? ` (${failedList.length} failed)` : ''} from your lowest-cost mapped distributors:`,
     '',
     ...(distBlocks.length ? distBlocks : ['No mapped distributor items added.']),
+    ...(notes.length ? ['', ...notes] : []),
     '',
-    `*Total Approx. Bill:* ₹${formatInr(plan.net_total_inr)}`,
-    Number(plan.total_savings_inr || 0) > 0 ? `*Total Savings:* ₹${formatInr(plan.total_savings_inr)}` : null,
+    `*Total Approx. Bill:* ₹${formatInr(totalBill)}`,
+    totalSavings > 0 ? `*Total Savings:* ₹${formatInr(totalSavings)}` : null,
     '',
     '*No order has been placed automatically.*',
     'Review and confirm your order in Pharmarack Cart:',
@@ -914,11 +1297,13 @@ function validateAndGenerateDraftFromParsed({ headers, rows, csvText }, sourceLa
   const distributors = db.prepare('SELECT * FROM distributor_master WHERE active = 1').all();
   const inactiveDistributors = db.prepare('SELECT distributor_name FROM distributor_master WHERE active = 0').all();
   const offers = db.prepare('SELECT * FROM distributor_offers').all();
+  const medicineMappings = db.prepare('SELECT * FROM medicine_mappings').all();
   const profile = getProfile(true) || {};
   const plan = buildOptimizedPoPlan(rows, distributors, offers, {
     autoUnlockSchemes: Boolean(profile.auto_unlock_schemes),
     onlyMappedDistributors: profile.only_mapped_distributors !== false,
     inactiveDistributors,
+    medicineMappings,
   });
   const draft = savePoDraft(plan, sourceLabel);
   return { draft, plan, rows };
@@ -960,10 +1345,10 @@ function upsertOfferRecord(b, distMap = null) {
   db.prepare(`
     INSERT INTO distributor_offers (
       offer_id, distributor_id, distributor_name, item_code, medicine_name, pack_size,
-      mrp, ptr_rate, td_pct, cd_pct, scheme_buy, scheme_free, scheme_pct, in_stock, available_qty,
+      mrp, ptr_rate, td_pct, cd_pct, scheme_buy, scheme_free, scheme_pct, scheme_text, in_stock, available_qty,
       is_mapped, pharmarack_store_id, pharmarack_product_code, gst_pct, hidden_ptr, priority_id, net_rate,
       notes, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(offer_id) DO UPDATE SET
       distributor_id = excluded.distributor_id,
       distributor_name = excluded.distributor_name,
@@ -977,6 +1362,7 @@ function upsertOfferRecord(b, distMap = null) {
       scheme_buy = excluded.scheme_buy,
       scheme_free = excluded.scheme_free,
       scheme_pct = excluded.scheme_pct,
+      scheme_text = excluded.scheme_text,
       in_stock = excluded.in_stock,
       available_qty = excluded.available_qty,
       is_mapped = excluded.is_mapped,
@@ -1002,6 +1388,7 @@ function upsertOfferRecord(b, distMap = null) {
     scheme.scheme_buy,
     scheme.scheme_free,
     scheme.scheme_pct,
+    scheme.scheme_label === 'None' ? '' : scheme.scheme_label,
     inStock,
     availQty,
     isMapped,
@@ -1201,7 +1588,7 @@ async function scanSamarthExportFolder({ force = false, openwa = null } = {}) {
     return { scanned: false, reason: `Folder does not exist: ${resolved}` };
   }
   const files = fs.readdirSync(resolved)
-    .filter((f) => /\.(csv|xlsx|xlsm)$/i.test(f))
+    .filter((f) => /\.(csv|xlsx|xlsm|xls|tsv|txt)$/i.test(f))
     .map((f) => {
       const full = path.join(resolved, f);
       const st = fs.statSync(full);

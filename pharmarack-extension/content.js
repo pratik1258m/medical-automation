@@ -77,20 +77,26 @@
     return { ok: true, total: stores.length, stores, profile };
   };
 
+  function simplifySearchKeyword(kw) {
+    return String(kw || '')
+      .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|cap|caps|s))?\b/gi, ' ')
+      .replace(/\b(tablet|tablets|tab|tabs|capsule|capsules|cap|caps|syrup|syp|suspension|susp|drops?|injection|inj|ointment|oint|cream|gel|pack|strip)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   window.__pharmarackSearchQuotes = async (keywords = []) => {
     const headers = getAuthHeaders();
     const offers = [];
     const seen = new Set();
     const uniqueTerms = Array.from(new Set((keywords || []).map((k) => String(k || '').trim()).filter(Boolean)));
 
-    for (let i = 0; i < uniqueTerms.length; i += 1) {
-      const kw = uniqueTerms[i];
-      if (i > 0) await sleep(750);
+    const runQuery = async (term) => {
       const resp = await fetch(PR_SEARCH, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          SearchKeyword: kw,
+          SearchKeyword: term,
           StoreId: [],
           NonMappedStoreId: [],
           Count: 50,
@@ -104,8 +110,21 @@
         }),
       });
       const json = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(json.Message || `Search failed for "${kw}" (HTTP ${resp.status})`);
-      const rows = Array.isArray(json.data) ? json.data : [];
+      if (!resp.ok) throw new Error(json.Message || `Search failed for "${term}" (HTTP ${resp.status})`);
+      return Array.isArray(json.data) ? json.data : [];
+    };
+
+    for (let i = 0; i < uniqueTerms.length; i += 1) {
+      const kw = uniqueTerms[i];
+      if (i > 0) await sleep(650);
+      let rows = await runQuery(kw);
+      if (rows.length === 0) {
+        const simplified = simplifySearchKeyword(kw);
+        if (simplified && simplified.toLowerCase() !== kw.toLowerCase()) {
+          await sleep(350);
+          rows = await runQuery(simplified);
+        }
+      }
       for (const r of rows) {
         const storeId = String(r.StoreId ?? '').trim();
         const storeName = String(r.StoreName || '').trim();
@@ -130,6 +149,8 @@
           PTR: Number(r.PTR || 0),
           HiddenPTR: Number(r.HiddenPTR || r.PTR || 0),
           NetRate: Number(r.NetRate || 0),
+          td_pct: Number(r.TradeDiscount ?? r.TD ?? r.td_pct ?? 0),
+          cd_pct: Number(r.CashDiscount ?? r.CD ?? r.cd_pct ?? 0),
           Scheme: String(r.Scheme || '').trim(),
           DiscountPercentScheme: Number(r.DiscountPercentScheme || 0),
           StoreProductGST: Number(r.StoreProductGST || 0),
@@ -147,11 +168,11 @@
     const headers = getAuthHeaders();
     const cartResp = await fetch(`${PR_API}/cart/api/v1/GetUserCartDetails`, { method: 'GET', headers });
     const cartData = await cartResp.json().catch(() => ({}));
-    const existingKeys = new Set();
+    const existingMap = new Map();
     if (cartResp.ok && Array.isArray(cartData.IList)) {
       for (const distGroup of cartData.IList) {
         for (const li of (distGroup.lineItems || [])) {
-          existingKeys.add(`${String(li.StoreId)}|${String(li.ProductCode)}`);
+          existingMap.set(`${String(li.StoreId)}|${String(li.ProductCode)}`, Number(li.Quantity || 0));
         }
       }
     }
@@ -167,8 +188,13 @@
         continue;
       }
       const key = `${String(it.pharmarack_store_id)}|${String(it.pharmarack_product_code)}`;
-      if (existingKeys.has(key)) {
-        skipped.push({ medicine_name: it.medicine_name, reason: 'Already in Pharmarack cart' });
+      if (existingMap.has(key)) {
+        const prevQty = existingMap.get(key);
+        const plannedQty = Number(it.order_qty || 1);
+        const reason = prevQty === plannedQty
+          ? `Already in Pharmarack cart (qty ${prevQty})`
+          : `Already in Pharmarack cart with qty ${prevQty} (planned ${plannedQty} — adjust in cart)`;
+        skipped.push({ medicine_name: it.medicine_name, reason });
         continue;
       }
       if (i > 0) await sleep(500);
@@ -193,10 +219,25 @@
         body: JSON.stringify(payload),
       });
       const addJson = await addResp.json().catch(() => ({}));
-      if (addResp.ok && Number(addJson.code ?? addJson.StatusCode ?? 200) === 200) {
-        added.push({ medicine_name: it.medicine_name, distributor: it.selected_distributor_name, qty: it.order_qty });
+      const codeVal = addJson.code ?? addJson.StatusCode ?? addJson.status;
+      const isAddOk = addResp.ok && (
+        Number(codeVal) === 200
+        || addJson.isSuccess === true
+        || addJson.success === true
+        || (codeVal === undefined && !addJson.error && !addJson.ErrorMessage)
+      );
+      if (isAddOk) {
+        existingMap.set(key, Number(it.order_qty || 1));
+        added.push({
+          line_id: it.line_id || '',
+          medicine_name: it.medicine_name,
+          distributor: it.selected_distributor_name,
+          store_id: String(it.pharmarack_store_id),
+          product_code: String(it.pharmarack_product_code),
+          qty: Number(it.order_qty || 1),
+        });
       } else {
-        errors.push({ medicine_name: it.medicine_name, error: addJson.Message || addJson.message || `HTTP ${addResp.status}` });
+        errors.push({ medicine_name: it.medicine_name, error: addJson.Message || addJson.message || addJson.ErrorMessage || `HTTP ${addResp.status}` });
       }
     }
 

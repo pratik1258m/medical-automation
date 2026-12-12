@@ -144,6 +144,16 @@ db.exec(`
     message TEXT NOT NULL,
     meta_json TEXT NOT NULL DEFAULT '{}'
   );
+
+  CREATE TABLE IF NOT EXISTS medicine_mappings (
+    mapping_id TEXT PRIMARY KEY,
+    samarth_key TEXT NOT NULL UNIQUE,
+    samarth_name TEXT NOT NULL,
+    pharmarack_product_code TEXT NOT NULL DEFAULT '',
+    pharmarack_product_name TEXT NOT NULL DEFAULT '',
+    pack_size TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  );
 `);
 
 function ensureProfileColumns() {
@@ -167,14 +177,16 @@ function ensureProfileColumns() {
   if (!offerCols.has('hidden_ptr')) db.exec('ALTER TABLE distributor_offers ADD COLUMN hidden_ptr REAL NOT NULL DEFAULT 0');
   if (!offerCols.has('priority_id')) db.exec('ALTER TABLE distributor_offers ADD COLUMN priority_id INTEGER NOT NULL DEFAULT 0');
   if (!offerCols.has('net_rate')) db.exec('ALTER TABLE distributor_offers ADD COLUMN net_rate REAL NOT NULL DEFAULT 0');
+  if (!offerCols.has('scheme_text')) db.exec("ALTER TABLE distributor_offers ADD COLUMN scheme_text TEXT NOT NULL DEFAULT ''");
   const distCols = new Set(db.prepare('PRAGMA table_info(distributor_master)').all().map((c) => c.name));
   if (!distCols.has('pharmarack_store_id')) db.exec("ALTER TABLE distributor_master ADD COLUMN pharmarack_store_id TEXT NOT NULL DEFAULT ''");
   if (!distCols.has('party_code')) db.exec("ALTER TABLE distributor_master ADD COLUMN party_code TEXT NOT NULL DEFAULT ''");
   if (!distCols.has('priority')) db.exec('ALTER TABLE distributor_master ADD COLUMN priority INTEGER NOT NULL DEFAULT 999');
   if (!distCols.has('default_cd_pct')) db.exec('ALTER TABLE distributor_master ADD COLUMN default_cd_pct REAL NOT NULL DEFAULT 0');
+  if (!distCols.has('min_order_inr')) db.exec('ALTER TABLE distributor_master ADD COLUMN min_order_inr REAL NOT NULL DEFAULT 0');
   if (!cols.has('last_watched_export_key')) db.exec("ALTER TABLE business_profile ADD COLUMN last_watched_export_key TEXT NOT NULL DEFAULT ''");
-  if (!cols.has('auto_dispatch_po')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_dispatch_po INTEGER NOT NULL DEFAULT 1');
-  if (!cols.has('auto_unlock_schemes')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_unlock_schemes INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('auto_dispatch_po')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_dispatch_po INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('auto_unlock_schemes')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_unlock_schemes INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('only_mapped_distributors')) db.exec('ALTER TABLE business_profile ADD COLUMN only_mapped_distributors INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('pharmarack_login_phone')) db.exec("ALTER TABLE business_profile ADD COLUMN pharmarack_login_phone TEXT NOT NULL DEFAULT ''");
 }
@@ -212,8 +224,8 @@ function initDefaults() {
         id, store_name, owner_name, owner_whatsapp, drug_license_no, gstin, address,
         samarth_version, samarth_export_dir, default_refill_cycle_days, refill_reminder_lead_days,
         ai_provider, groq_api_key, groq_model, groq_vision_model, gemini_api_key, openai_api_key, n8n_base_url,
-        workflow1_enabled, refill_enabled, workflow2_enabled, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?)
+        workflow1_enabled, refill_enabled, workflow2_enabled, auto_dispatch_po, auto_unlock_schemes, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?, ?, ?)
     `).run(
       String(process.env.STORE_NAME || '').trim(),
       String(process.env.OWNER_NAME || '').trim(),
@@ -232,6 +244,8 @@ function initDefaults() {
       String(process.env.GEMINI_API_KEY || '').trim(),
       String(process.env.OPENAI_API_KEY || '').trim(),
       N8N_BASE_URL,
+      process.env.AUTO_DISPATCH_PO === 'true' ? 1 : 0,
+      process.env.AUTO_UNLOCK_SCHEMES === 'false' ? 0 : 1,
       nowIstIso()
     );
     logActivity('Gateway', 'info', 'Created blank business profile. Complete it in Admin Panel > Settings.');
@@ -255,7 +269,7 @@ function getProfile(includeSecrets = false) {
     workflow1_enabled: false,
     refill_enabled: false,
     workflow2_enabled: Boolean(row.workflow2_enabled),
-    auto_dispatch_po: row.auto_dispatch_po !== 0,
+    auto_dispatch_po: Boolean(row.auto_dispatch_po),
     auto_unlock_schemes: Boolean(row.auto_unlock_schemes),
     only_mapped_distributors: row.only_mapped_distributors !== 0,
     pharmarack_login_phone: String(row.pharmarack_login_phone || ''),

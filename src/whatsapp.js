@@ -121,9 +121,10 @@ class OpenWAManager {
   hasPersistedSession() {
     const dir = this.getSessionDir();
     try {
-      if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0) return true;
-    } catch { /* ignore */ }
-    return fs.existsSync(path.join(WA_SESSION_DIR, `${SESSION_ID}.data.json`));
+      return fs.existsSync(dir) && fs.readdirSync(dir).length > 0;
+    } catch {
+      return false;
+    }
   }
 
   cleanStaleChromeLocks() {
@@ -154,7 +155,7 @@ class OpenWAManager {
     const dir = this.getSessionDir();
     if (fs.existsSync(dir)) {
       try {
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
         cleared = true;
       } catch { /* best effort cleanup */ }
     }
@@ -182,10 +183,14 @@ class OpenWAManager {
     this.state.qrDataUrl = null;
     this.state.qrUpdatedAt = null;
     this.state.lastError = null;
+    this.state.watchdog.circuitOpen = false;
+    this.state.watchdog.circuitOpenReason = '';
+    this.state.watchdog.consecutiveSendErrors = 0;
+    this.state.watchdog.reconnectAttempts = 0;
     if (this.clearSessionStorage()) {
       logActivity('OpenWA', 'info', 'Logged out and cleared saved WhatsApp session for fresh QR code');
     }
-    this.start().catch(() => { /* tracked in openwa.state */ });
+    this.start({ manual: true, allowFreshFallback: false }).catch(() => { /* tracked in openwa.state */ });
     return this.getPublicState();
   }
 
@@ -381,14 +386,22 @@ class OpenWAManager {
     logActivity('OpenWA', 'info', 'WhatsApp QR code ready for scanning');
   }
 
-  async start() {
+  async start({ manual = false, allowFreshFallback = true } = {}) {
     this.desiredActive = true;
     if (this.client) return this.state;
     if (this.startPromise && (this.state.status === 'STARTING' || this.state.status === 'QR_READY')) {
       return this.startPromise;
     }
 
+    if (manual) {
+      this.state.watchdog.circuitOpen = false;
+      this.state.watchdog.circuitOpenReason = '';
+      this.state.watchdog.consecutiveSendErrors = 0;
+      this.state.watchdog.reconnectAttempts = 0;
+    }
+
     const myGen = ++this.startGeneration;
+    const hadSavedSession = this.hasPersistedSession();
     this.clearStartupWatch();
     this.state.status = 'STARTING';
     this.state.lastError = null;
@@ -397,15 +410,16 @@ class OpenWAManager {
     this.state.qrDataUrl = null;
     this.state.qrUpdatedAt = null;
     this.startWatchdog();
-    logActivity('OpenWA', 'info', `Starting persistent WhatsApp session "${SESSION_ID}" (${this.hasPersistedSession() ? 'restoring saved profile' : 'waiting for QR scan'})`);
+    logActivity('OpenWA', 'info', `Starting persistent WhatsApp session "${SESSION_ID}" (${hadSavedSession ? 'restoring saved profile' : 'waiting for QR scan'})`);
 
-    const startupTimeoutMs = Math.max(45_000, Number(process.env.OPENWA_STARTUP_TIMEOUT_MS || 90_000));
+    const authTimeoutMs = Math.max(45_000, Number(process.env.WA_AUTH_TIMEOUT_MS || 60_000));
+    const startupTimeoutMs = Math.max(authTimeoutMs + 30_000, Number(process.env.OPENWA_STARTUP_TIMEOUT_MS || 90_000));
     this.startupWatchTimer = setTimeout(() => {
       if (this.startGeneration !== myGen || this.state.status !== 'STARTING') return;
       this.startGeneration += 1;
       this.startPromise = null;
       this.state.status = 'ERROR';
-      this.state.lastError = 'Timed out waiting for WhatsApp Web startup. Click Start / Generate QR to retry.';
+      this.state.lastError = 'Timed out waiting for WhatsApp Web startup. Click New QR / Reset to retry.';
       this.state.watchdog.health = 'IDLE';
       logActivity('OpenWA', 'error', this.state.lastError);
       this.killPendingBrowser().catch(() => {});
@@ -429,7 +443,7 @@ class OpenWAManager {
 
         wwebClient = new Client({
           authStrategy: new LocalAuth({ clientId: SESSION_ID, dataPath: WA_SESSION_DIR }),
-          authTimeoutMs: 0,
+          authTimeoutMs,
           qrMaxRetries: 0,
           puppeteer: {
             headless: process.env.OPENWA_HEADLESS !== 'false',
@@ -602,7 +616,34 @@ class OpenWAManager {
           }
         });
 
+        const resolveSenderDetails = async (rawSender, rawMsg) => {
+          const jid = String(rawSender || '');
+          if (jid.endsWith('@c.us') || jid.endsWith('@s.whatsapp.net')) {
+            return { id: jid, pn: jid, phoneNumber: '' };
+          }
+          let pn = '';
+          let phoneNumber = '';
+          if (typeof wwebClient.getContactLidAndPhone === 'function' && jid) {
+            try {
+              const res = await wwebClient.getContactLidAndPhone([jid]);
+              if (Array.isArray(res) && res[0]?.pn) pn = String(res[0].pn);
+            } catch { /* ignore */ }
+          }
+          if (!pn && rawMsg && typeof rawMsg.getContact === 'function') {
+            try {
+              const contact = await rawMsg.getContact();
+              if (contact?.id?._serialized && /@c\.us$/i.test(contact.id._serialized)) {
+                pn = contact.id._serialized;
+              } else if (contact?.number && String(contact.number) !== jid.replace(/@.*$/, '')) {
+                phoneNumber = String(contact.number);
+              }
+            } catch { /* ignore */ }
+          }
+          return { id: jid, pn, phoneNumber };
+        };
+
         wwebClient.on('message', async (m) => {
+          const senderDetails = await resolveSenderDetails(m.author || m.from, m);
           const wrapped = {
             from: m.from,
             fromMe: Boolean(m.fromMe),
@@ -611,7 +652,7 @@ class OpenWAManager {
             filename: m._data?.filename || '',
             caption: m._data?.caption || '',
             body: m.body || '',
-            sender: { id: m.author || m.from },
+            sender: senderDetails,
             _raw: m,
           };
           await this.handleIncomingMessage(wrapped);
@@ -626,6 +667,14 @@ class OpenWAManager {
         this.rawClient = null;
         if (this.startGeneration !== myGen || !this.desiredActive) {
           return this.state;
+        }
+        const isStaleSessionTimeout = /waiting failed|auth timeout|session rejected/i.test(String(err && err.message ? err.message : err));
+        if (allowFreshFallback && hadSavedSession && !this.state.qrRaw && !this.state.qrDataUrl && isStaleSessionTimeout) {
+          logActivity('OpenWA', 'warn', 'Saved WhatsApp session stalled on startup; clearing stale profile and retrying fresh QR');
+          this.clearSessionStorage();
+          this.startPromise = null;
+          this.state.status = 'STOPPED';
+          return this.start({ manual, allowFreshFallback: false });
         }
         this.state.status = 'ERROR';
         this.state.lastError = err.message;
@@ -674,9 +723,31 @@ class OpenWAManager {
   async handleIncomingMessage(msg) {
     try {
       if (!msg || msg.fromMe || msg.isGroupMsg || msg.from === 'status@broadcast') return;
-      const rawPhoneCandidate = [msg.sender?.pn, msg.sender?.phoneNumber, msg.sender?.id, msg.from]
-        .find((v) => v && /@c\.us$/i.test(String(v))) || msg.sender?.pn || msg.sender?.id || msg.from;
+      let resolvedPn = msg.sender?.pn || '';
+      let resolvedNumber = msg.sender?.phoneNumber || '';
+      const rawSenderId = String(msg.sender?.id || msg.from || '');
+      if (!resolvedPn && !resolvedNumber && rawSenderId && !/@c\.us$/i.test(rawSenderId) && this.rawClient) {
+        if (typeof this.rawClient.getContactLidAndPhone === 'function') {
+          try {
+            const lidRes = await this.rawClient.getContactLidAndPhone([rawSenderId]);
+            if (Array.isArray(lidRes) && lidRes[0]?.pn) resolvedPn = String(lidRes[0].pn);
+          } catch { /* ignore */ }
+        }
+        if (!resolvedPn && msg._raw && typeof msg._raw.getContact === 'function') {
+          try {
+            const contact = await msg._raw.getContact();
+            if (contact?.id?._serialized && /@c\.us$/i.test(contact.id._serialized)) {
+              resolvedPn = contact.id._serialized;
+            } else if (contact?.number && String(contact.number) !== rawSenderId.replace(/@.*$/, '')) {
+              resolvedNumber = String(contact.number);
+            }
+          } catch { /* ignore */ }
+        }
+      }
+      const rawPhoneCandidate = [resolvedPn, resolvedNumber, msg.sender?.id, msg.from]
+        .find((v) => v && /@c\.us$/i.test(String(v))) || resolvedPn || resolvedNumber || msg.sender?.id || msg.from;
       const senderPhone = normalizePhone(rawPhoneCandidate);
+      const replyTarget = (resolvedPn && /@c\.us$/i.test(resolvedPn)) ? resolvedPn : (senderPhone ? `${senderPhone}@c.us` : msg.from);
       if (!this.checkInboundSpam(senderPhone || String(msg.from))) return;
       this.state.messagesIn += 1;
 
@@ -705,7 +776,7 @@ class OpenWAManager {
               distributorName: activeDist.distributor_name,
             });
             logActivity('Distributor_Offers', 'success', `WhatsApp rate sheet from ${activeDist.distributor_name} (${msg.filename}): imported ${imported} quote(s)`);
-            await this.sendText(msg.from, `Received rate sheet *${msg.filename}* — updated *${imported}* quote(s) for *${activeDist.distributor_name}*.`).catch(() => {});
+            await this.sendText(replyTarget, `Received rate sheet *${msg.filename}* — updated *${imported}* quote(s) for *${activeDist.distributor_name}*.`).catch(() => {});
             return;
           }
         } catch (docErr) {
