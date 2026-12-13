@@ -67,6 +67,11 @@ function ensureSession() {
   if (!sessionReady) {
     ensureSessionTable();
     sessionReady = true;
+    const cur = db.prepare('SELECT token FROM pharmarack_session WHERE id = 1').get();
+    const envTok = String(process.env.PHARMARACK_TOKEN || '').trim();
+    if ((!cur || !cur.token) && envTok) {
+      saveSession(envTok, String(process.env.PHARMARACK_LOGIN_PHONE || '').trim());
+    }
   }
 }
 
@@ -614,6 +619,8 @@ async function addToCart(items = []) {
 
   return { ok: errors.length === 0, added, skipped, errors };
 }
+
+ensureSession();
 
 module.exports = {
   AUTH_STATUS,

@@ -36,6 +36,7 @@ const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
     STORE_ADDRESS: '',
     SAMARTH_VERSION: '',
     SAMARTH_EXPORT_DIR: '',
+    PHARMARACK_TOKEN: '',
     GROQ_API_KEY: '',
     GEMINI_API_KEY: '',
     OPENAI_API_KEY: '',
