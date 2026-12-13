@@ -195,6 +195,12 @@
 
   <main id="main" class="lg:ml-60 px-4 sm:px-8 pt-6 pb-40 lg:pb-32 max-w-5xl space-y-6">
 
+    <div x-show="!online" x-cloak role="alert"
+      class="flex items-center justify-between gap-3 rounded-2xl bg-coral/10 text-coral px-4 py-3 text-sm font-bold">
+      <span>Cannot reach the pharmacy server — data below may be stale. Retrying…</span>
+      <button type="button" class="btn b-line !py-1 !text-sm" @click="refresh()">Retry now</button>
+    </div>
+
     <!-- ===== HOME ===== -->
     <section x-show="route === 'home'" class="space-y-6">
       <div class="rounded-[1.75rem] bg-ink text-white p-6 sm:p-9 space-y-5">
@@ -324,7 +330,7 @@
         <div x-show="(plan().items || []).some(it => it.selected_distributor_name === 'Unassigned Distributor')"
           class="pane !p-3.5 border-2 border-coral/60 bg-coral/10 text-sm">
           <span class="font-bold">Some items have no mapped supplier quote yet.</span>
-          <span class="text-ink/80"> Sync mapped suppliers &amp; rates using the Pharmarack Chrome extension or upload a supplier rate sheet under Suppliers &amp; rates.</span>
+          <span class="text-ink/80"> Click <strong>Auto-Fill Pharmarack Cart</strong> below or <strong>Sync live rates</strong> under Suppliers to pull quotes automatically.</span>
         </div>
         <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3" x-show="(plan().distributors || []).length">
           <template x-for="g in (plan().distributors || [])" :key="g.distributor_name">
@@ -423,14 +429,16 @@
               target="_blank" rel="noopener" class="btn b-line !py-2">Excel</a>
             <a href="https://retailers.pharmarack.com/cart" target="_blank" rel="noopener"
               class="btn b-line !py-2">Pharmarack Cart</a>
-            <button type="button" x-show="!profile.auto_dispatch_po && extReady" class="btn b-coral !py-2" :disabled="Boolean(busy.ext)"
-              @click="runOptionAViaExtension()"
+            <button type="button" x-show="!profile.auto_dispatch_po" class="btn b-coral !py-2" :disabled="Boolean(busy.ext)"
+              @click="runOptionA()"
               x-text="busy.ext ? 'Syncing Pharmarack…' : '⚡ Auto-Fill Pharmarack Cart'"></button>
             <button type="button" x-show="!profile.auto_dispatch_po" class="btn b-main !py-2" :disabled="!waOk() || Boolean(busy.wa)"
               :title="waOk() ? '' : 'Connect WhatsApp first'" @click="notifyCartReady()"
               x-text="busy.wa ? 'Sending…' : 'Send Cart Summary'"></button>
-            <button type="button" x-show="profile.auto_dispatch_po" class="btn b-coral !py-2" :disabled="!waOk()"
-              :title="waOk() ? '' : 'Connect WhatsApp first'" @click="sendAll()">Send on WhatsApp</button>
+            <button type="button" x-show="profile.auto_dispatch_po" class="btn b-coral !py-2"
+              :disabled="!waOk() || Boolean(busy.dispatch)"
+              :title="waOk() ? '' : 'Connect WhatsApp first'" @click="sendAll()"
+              x-text="busy.dispatch ? 'Sending…' : 'Send on WhatsApp'"></button>
           </div>
         </div>
       </div>
@@ -442,6 +450,35 @@
         <h1 class="h text-3xl font-extrabold">Suppliers &amp; rates</h1>
         <button type="button" class="btn b-main" @click="distModal = true">Add supplier</button>
       </div>
+      <div class="pane">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <h2 class="h text-lg font-bold">Pharmarack</h2>
+              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full"
+                :class="prStatus.connected ? 'bg-mint/15 text-mint' : (prStatus.auth_status === 'EXPIRED' ? 'bg-coral/10 text-coral' : 'bg-fog text-ink/60')"
+                x-text="prStatusLabel()"></span>
+            </div>
+            <p class="text-sm text-ink/60 mt-1" x-text="prStatusText()"></p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <a class="btn b-line" href="https://retailers.pharmarack.com" target="_blank" rel="noopener noreferrer">Open
+              Pharmarack</a>
+            <button type="button" class="btn b-main" :disabled="busy.prSync"
+              @click="prSync()" x-text="busy.prSync ? 'Syncing…' : 'Sync live rates'"></button>
+            <button type="button" class="btn b-line" x-show="prStatus.connected" :disabled="busy.prDisc"
+              @click="prDisconnect()">Disconnect</button>
+          </div>
+        </div>
+        <p x-show="!prStatus.connected" class="mt-3 text-sm text-ink/60 bg-fog rounded-xl px-3 py-2">
+          Log in once at retailers.pharmarack.com — the extension copies your session to the gateway automatically.
+          After that the gateway calls Pharmarack directly and <strong>no tab needs to stay open</strong>.
+        </p>
+        <div x-show="prStatus.auth_status === 'EXPIRED' || prStatus.auth_status === 'ERROR'"
+          class="mt-3 text-sm text-coral bg-coral/10 rounded-xl px-3 py-2" role="alert"
+          x-text="prStatus.last_error || 'Pharmarack login expired. Open Pharmarack and log in again to resume live syncing.'"></div>
+      </div>
+
       <div class="pane">
         <p x-show="!distributors.length" class="text-center py-6 text-ink/60">No suppliers yet. Add the first one to
           begin.</p>
@@ -515,7 +552,11 @@
                 <span class="font-bold" :class="!o.in_stock && 'text-coral'"
                   x-text="o.in_stock ? '₹' + o.effective_unit_cost : 'Out of stock'"></span>
                 <button type="button" class="text-sm font-bold text-coral hover:underline"
-                  @click="delOffer(o.offer_id)">Remove</button>
+                  x-show="confirmId !== o.offer_id" @click="confirmId = o.offer_id">Remove</button>
+                <button type="button" class="text-sm font-bold text-coral hover:underline"
+                  x-show="confirmId === o.offer_id" @click="delOffer(o.offer_id)">Yes, remove</button>
+                <button type="button" class="text-sm font-bold text-ink/60 hover:underline"
+                  x-show="confirmId === o.offer_id" @click="confirmId = null">Keep</button>
               </div>
             </li>
           </template>
@@ -542,7 +583,14 @@
                 <span x-text="m.pharmarack_product_name || m.pharmarack_product_code"></span>
                 <span x-show="m.pharmarack_product_code" class="text-xs text-ink/50" x-text="' (' + m.pharmarack_product_code + ')'"></span>
               </div>
-              <button type="button" class="text-xs font-bold text-coral hover:underline" @click="delMapping(m.mapping_id)">Remove</button>
+              <div class="flex items-center gap-3 shrink-0">
+                <button type="button" class="text-xs font-bold text-coral hover:underline"
+                  x-show="confirmId !== m.mapping_id" @click="confirmId = m.mapping_id">Remove</button>
+                <button type="button" class="text-xs font-bold text-coral hover:underline"
+                  x-show="confirmId === m.mapping_id" @click="delMapping(m.mapping_id)">Yes, remove</button>
+                <button type="button" class="text-xs font-bold text-ink/60 hover:underline"
+                  x-show="confirmId === m.mapping_id" @click="confirmId = null">Keep</button>
+              </div>
             </li>
           </template>
         </ul>
@@ -642,14 +690,25 @@
 
     <!-- ===== LOGS ===== -->
     <section x-show="route === 'logs'" class="space-y-4">
-      <div class="flex items-center justify-between gap-3">
+      <div class="flex items-center justify-between gap-3 flex-wrap">
         <h1 class="h text-3xl font-extrabold">Activity logs</h1>
-        <button type="button" class="btn b-line" @click="loadLogs()">Refresh</button>
+        <div class="flex items-center gap-2">
+          <select class="inp !py-1.5 !text-sm" x-model="logFilter" aria-label="Filter logs by level">
+            <option value="all">All levels</option>
+            <option value="error">Errors only</option>
+            <option value="warn">Warnings + errors</option>
+            <option value="success">Success only</option>
+            <option value="info">Info only</option>
+          </select>
+          <button type="button" class="btn b-line" @click="loadLogs()">Refresh</button>
+        </div>
       </div>
       <div class="pane">
         <p x-show="!logs.length" class="text-center py-6 text-ink/60">No activity recorded yet.</p>
+        <p x-show="logs.length && !filteredLogs().length" class="text-center py-6 text-ink/60">No entries match this filter.</p>
+        <p x-show="logs.length" class="text-xs text-ink/50 pb-2" x-text="'Showing ' + filteredLogs().length + ' of ' + logs.length + ' entries'"></p>
         <ul class="divide-y divide-fog">
-          <template x-for="l in logs" :key="l.id">
+          <template x-for="l in filteredLogs()" :key="l.id">
             <li class="py-2.5 text-sm flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <span class="font-bold" :class="l.level === 'error' ? 'text-coral' : l.level === 'success' ? 'text-mint' : 'text-ink'" x-text="'[' + l.source + ']'"></span>
@@ -664,9 +723,9 @@
   </main>
 
   <!-- Add supplier -->
-  <div x-show="distModal" x-cloak @keydown.escape.window="distModal = false" @click.self="distModal = false"
+  <div x-show="distModal" x-cloak x-effect="modalEffect($el)" @keydown.escape.window="distModal = false" @click.self="distModal = false"
     class="fixed inset-0 z-40 bg-ink/60 grid place-items-center p-4">
-    <form role="dialog" aria-modal="true" aria-labelledby="dt" @submit.prevent="saveDist()"
+    <form role="dialog" aria-modal="true" aria-labelledby="dt" @submit.prevent="saveDist()" @keydown.tab="trapTab($event, $el)"
       class="bg-white rounded-3xl p-6 w-full max-w-md space-y-4 shadow-xl">
       <h3 id="dt" class="h text-2xl font-bold">Add supplier</h3>
       <label class="block text-sm font-bold">Name (same as in Samarth)<input class="inp mt-1 font-normal"
@@ -681,7 +740,7 @@
 
   <!-- Toast -->
   <div x-show="toast" x-cloak x-transition role="status" aria-live="polite"
-    :class="tone === 'error' ? 'bg-coral text-ink' : tone === 'success' ? 'bg-mint text-white' : 'bg-ink text-white'"
+    :class="tone === 'error' || tone === 'warn' ? 'bg-coral text-ink' : tone === 'success' ? 'bg-mint text-white' : 'bg-ink text-white'"
     class="fixed right-4 top-4 z-50 max-w-sm px-4 py-3 rounded-2xl text-sm font-bold shadow-lg flex gap-3">
     <span class="flex-1" x-text="toast"></span>
     <button type="button" @click="toast = ''" aria-label="Dismiss">✕</button>
@@ -691,8 +750,11 @@
     const API_BASE = window.location.protocol === 'file:' ? 'http://localhost:3001' : '';
     function app() {
       return {
-        route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false,
-        fileName: '', offerSearch: '', activeDraftId: '', busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false }, extReady: false,
+        route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false, logFilter: 'all', modalOpener: null,
+        fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '',
+        busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false },
+        extReady: false,
+        prStatus: {},
         profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [], mappings: [], logs: [],
         newOffer: { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' },
         newDist: { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 },
@@ -723,6 +785,32 @@
         fromHash() { const h = location.hash.replace(/^#\/?/, ''); this.route = this.tabs.some(t => t.id === h) ? h : 'home'; },
         go(r) { this.route = r; location.hash = '#/' + r; window.scrollTo({ top: 0 }); },
         say(m, t = 'info') { this.toast = m; this.tone = t; clearTimeout(this.timer); this.timer = setTimeout(() => this.toast = '', t === 'error' ? 8000 : 4000); },
+        // Focus moves into the dialog on open, is cycled by Tab inside it, and
+        // returns to the button that opened it on close — otherwise keyboard
+        // users are dropped at the top of the page every time.
+        modalEffect(el) {
+          if (this.distModal) {
+            if (!this.modalOpener) this.modalOpener = document.activeElement;
+            this.$nextTick(() => { const f = el.querySelector('input'); if (f) f.focus(); });
+          } else if (this.modalOpener) {
+            try { this.modalOpener.focus(); } catch { /* opener may be gone */ }
+            this.modalOpener = null;
+          }
+        },
+        trapTab(e, el) {
+          const nodes = Array.from(el.querySelectorAll('button, [href], input, select, textarea'))
+            .filter((n) => !n.disabled && n.offsetParent !== null);
+          if (!nodes.length) return;
+          const first = nodes[0], last = nodes[nodes.length - 1];
+          if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        },
+        filteredLogs() {
+          const f = this.logFilter;
+          if (f === 'all') return this.logs;
+          if (f === 'warn') return this.logs.filter((l) => l.level === 'warn' || l.level === 'error');
+          return this.logs.filter((l) => l.level === f);
+        },
         greeting() { const h = new Date().getHours(); return (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening') + (this.profile.owner_name ? ', ' + this.profile.owner_name : ''); },
 
         async api(path, o = {}) {
@@ -732,10 +820,36 @@
           return d;
         },
         async refresh() {
-          const r = await Promise.allSettled([this.loadConfig(), this.loadHealth(), this.loadApprovals(), this.loadDrafts(), this.loadDists(), this.loadOffers(), this.loadMappings(), this.loadLogs()]);
-          if (r.some(x => x.status === 'rejected')) this.say('Could not reach the pharmacy server. Check that it is running.', 'error');
+          const loaders = ['loadConfig', 'loadHealth', 'loadApprovals', 'loadDrafts', 'loadDists', 'loadOffers', 'loadMappings', 'loadLogs', 'loadPrStatus'];
+          const r = await Promise.allSettled(loaders.map((k) => this[k]()));
+          const failed = r.filter((x) => x.status === 'rejected').length;
+          // Only claim the server is unreachable when literally everything failed —
+          // a single broken endpoint must not masquerade as a total outage.
+          if (failed === loaders.length) {
+            this.online = false;
+            this.say('Could not reach the pharmacy server. Check that it is running.', 'error');
+          } else if (failed > 0) {
+            this.online = true;
+            this.say(`Some data could not be loaded (${failed} of ${loaders.length} sections).`, 'error');
+          } else {
+            this.online = true;
+            this.lastLoadedAt = new Date().toLocaleTimeString();
+          }
         },
-        async poll() { try { await Promise.all([this.loadHealth(), this.loadApprovals(), ...(this.route === 'logs' ? [this.loadLogs()] : [])]); } catch { } },
+        async poll() {
+          const r = await Promise.allSettled([
+            this.loadHealth(), this.loadApprovals(), this.loadPrStatus(),
+            ...(this.route === 'logs' ? [this.loadLogs()] : []),
+          ]);
+          const healthFailed = r[0].status === 'rejected';
+          if (healthFailed) {
+            // Surface a lost connection instead of silently freezing the UI.
+            if (this.online) this.say('Lost contact with the pharmacy server — retrying…', 'error');
+            this.online = false;
+          } else {
+            this.online = true;
+          }
+        },
         async loadConfig() { const { profile } = await this.api('/api/config'); if (profile) this.profile = profile; },
         async loadHealth() { this.health = await this.api('/api/health'); },
         async loadApprovals() { const d = await this.api('/api/approvals'); this.approvals = d.approvals || []; this.poLogs = d.po_logs || []; },
@@ -743,16 +857,73 @@
         async loadOffers() { this.offers = (await this.api('/api/offers')).offers || []; },
         async loadMappings() { this.mappings = (await this.api('/api/mappings')).mappings || []; },
         async loadLogs() { this.logs = (await this.api('/api/logs')).logs || []; },
+        async loadPrStatus() { this.prStatus = await this.api('/api/pharmarack/status'); },
         async loadDrafts() {
           this.poDrafts = (await this.api('/api/po-drafts')).drafts || [];
           if (this.poDrafts.length && !this.poDrafts.some(d => d.draft_id === this.activeDraftId)) this.activeDraftId = this.poDrafts[0].draft_id;
         },
 
         waOk() { return this.health.openwa?.status === 'CONNECTED'; },
+        prStatusLabel() {
+          if (this.prStatus.connected) return 'Connected';
+          if (this.prStatus.auth_status === 'EXPIRED') return 'Login expired';
+          if (this.prStatus.auth_status === 'ERROR') return 'Error';
+          if (this.prStatus.auth_status) return 'Not connected';
+          return 'Checking…';
+        },
+        prStatusText() {
+          const s = this.prStatus;
+          if (!s || !s.auth_status) return 'Checking Pharmarack connection…';
+          if (s.connected) {
+            const sync = s.last_sync_at ? 'Last synced ' + new Date(s.last_sync_at).toLocaleString() : 'Not synced yet';
+            const exp = s.token_expires_at ? ' · session valid to ' + new Date(s.token_expires_at).toLocaleDateString() : '';
+            return sync + exp + '. The gateway calls Pharmarack directly — no tab required.';
+          }
+          if (s.auth_status === 'EXPIRED') return s.last_error || 'The saved Pharmarack login expired. Open Pharmarack and log in again.';
+          if (s.auth_status === 'ERROR') return s.last_error || 'Pharmarack request failed.';
+          return 'Open Pharmarack and log in — the extension copies the session here automatically.';
+        },
+        async prSync() {
+          if (this.busy.prSync) return;
+          this.busy.prSync = true;
+          try {
+            const r = await this.api('/api/pharmarack/sync-live', { method: 'POST', body: JSON.stringify({}) });
+            const stores = r.stores ? r.stores.mapped_synced : 0;
+            const quotes = r.offers ? r.offers.mapped + r.offers.non_mapped : 0;
+            const draftNote = r.draft ? ` Regenerated ${r.draft.draft_id}.` : '';
+            this.say(`Synced ${stores} supplier(s) and ${quotes} live rate(s).${draftNote}`, 'success');
+            await this.refresh();
+          } catch (e) {
+            this.say(e.message, 'error');
+            await this.loadPrStatus().catch(() => { });
+          } finally {
+            this.busy.prSync = false;
+          }
+        },
+        async prDisconnect() {
+          if (this.busy.prDisc) return;
+          if (!window.confirm('Disconnect Pharmarack? Live rate syncing stops until you capture a login again.')) return;
+          this.busy.prDisc = true;
+          try {
+            await this.api('/api/pharmarack/session', { method: 'DELETE' });
+            this.say('Pharmarack disconnected.', 'info');
+            await this.loadPrStatus();
+          } catch (e) {
+            this.say(e.message, 'error');
+          } finally {
+            this.busy.prDisc = false;
+          }
+        },
         pending() { return this.approvals.filter(a => a.status === 'Pending'); },
         groups(j) { try { const p = JSON.parse(j || '{}'); return Array.isArray(p.distributors) ? p.distributors : []; } catch { return []; } },
         safeSvg(s) { if (typeof s !== 'string') return ''; const t = s.trim(); return (!t.startsWith('<svg') || /<script|on\w+=/i.test(t)) ? '' : t; },
-        stage() { return !this.draft() ? 0 : (this.poLogs.length && this.draft().status === 'Sent') ? 2 : 1; },
+        // Stepper state must come from the CURRENT draft. The old version read the
+        // global poLogs, so any previously-sent PO wrongly advanced the stepper.
+        stage() {
+          const d = this.draft();
+          if (!d) return 0;
+          return ['Sent', 'Dispatched', 'Partially Sent'].includes(d.status) ? 2 : 1;
+        },
         steps() {
           return [
             { n: 1, done: !this.profile.needs_setup, title: 'Add pharmacy details', cta: 'Open', act: () => this.go('settings') },
@@ -845,73 +1016,111 @@
             await this.refresh();
           } finally { this.busy.wa = false; }
         },
-        async runOptionAViaExtension() {
+        async runOptionA() {
           const d = this.draft(); if (!d || this.busy.ext) return; this.busy.ext = true;
-          const reqId = 'req-' + Date.now();
           try {
-            const res = await new Promise((resolve) => {
-              const timer = setTimeout(() => { window.removeEventListener('message', onMsg); resolve({ ok: false, error: 'Timed out waiting for Chrome extension' }); }, 120000);
-              const onMsg = (e) => {
-                if (e.source === window && e.origin === window.location.origin && e.data?.source === 'samarth-ext' && e.data?.requestId === reqId) {
-                  clearTimeout(timer);
-                  window.removeEventListener('message', onMsg);
-                  resolve(e.data.data || { ok: e.data.ok, error: e.data.error });
-                }
-              };
-              window.addEventListener('message', onMsg);
-              window.postMessage({ source: 'samarth-admin', action: 'RUN_OPTION_A', draftId: d.draft_id, requestId: reqId }, window.location.origin);
-            });
+            let res;
+            try {
+              res = await this.api('/api/pharmarack/run-option-a', { method: 'POST', body: JSON.stringify({ draft_id: d.draft_id }) });
+            } catch (e) {
+              if (this.extReady && /not connected|expired/i.test(e.message)) {
+                res = await this.triggerExtensionOptionA(d.draft_id);
+              } else {
+                throw e;
+              }
+            }
             if (!res.ok) {
-              this.say(res.error || 'Pharmarack extension failed', 'error');
+              this.say(res.error || 'Pharmarack sync failed', 'error');
             } else {
               const tone = res.failed_count > 0 || !res.whatsapp_sent ? 'error' : 'success';
               const waMsg = res.whatsapp_sent ? 'WhatsApp summary sent.' : 'WhatsApp NOT sent: ' + (res.wa_error || 'offline');
               this.say('Pharmarack Cart: ' + res.added_count + ' added, ' + res.skipped_count + ' skipped, ' + res.failed_count + ' failed. ' + waMsg, tone);
               await this.refresh();
             }
+          } catch (e) {
+            this.say(e.message || 'Pharmarack sync failed', 'error');
           } finally { this.busy.ext = false; }
         },
+        triggerExtensionOptionA(draftId) {
+          const reqId = 'req-' + Date.now();
+          return new Promise((resolve) => {
+            const timer = setTimeout(() => { window.removeEventListener('message', onMsg); resolve({ ok: false, error: 'Timed out waiting for Chrome extension' }); }, 120000);
+            const onMsg = (e) => {
+              if (e.source === window && e.origin === window.location.origin && e.data?.source === 'samarth-ext' && e.data?.requestId === reqId) {
+                clearTimeout(timer);
+                window.removeEventListener('message', onMsg);
+                resolve(e.data.data || { ok: e.data.ok, error: e.data.error });
+              }
+            };
+            window.addEventListener('message', onMsg);
+            window.postMessage({ source: 'samarth-admin', action: 'RUN_OPTION_A', draftId, requestId: reqId }, window.location.origin);
+          });
+        },
         async sendAll() {
-          const d = this.draft(); if (!d) return;
-          const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id) + '/dispatch-whatsapp', { method: 'POST', body: '{}' });
-          const skipped = r.skipped?.length ? ' (' + r.skipped.length + ' skipped)' : '';
-          this.say('Sent to ' + (r.dispatched?.length || 0) + ' supplier(s)' + skipped + '.', 'success'); await this.refresh();
+          const d = this.draft(); if (!d || this.busy.dispatch) return;
+          // One click used to fire N WhatsApp sends with nothing stopping a
+          // second click mid-batch, which produced duplicate POs.
+          const n = (this.plan().distributors || []).length;
+          if (!window.confirm(`Send this PO to ${n} supplier(s) on WhatsApp? This cannot be undone.`)) return;
+          this.busy.dispatch = true;
+          try {
+            const r = await this.api('/api/po-drafts/' + encodeURIComponent(d.draft_id) + '/dispatch-whatsapp', { method: 'POST', body: '{}' });
+            const skipped = r.skipped?.length ? ' (' + r.skipped.length + ' skipped)' : '';
+            const failed = r.failed?.length ? ', ' + r.failed.length + ' failed' : '';
+            this.say('Sent to ' + (r.dispatched?.length || 0) + ' supplier(s)' + skipped + failed + '.', r.failed?.length ? 'warn' : 'success');
+            await this.refresh();
+          } finally { this.busy.dispatch = false; }
         },
         async decide(id, action) {
-          if (this.deciding) return; this.deciding = id;
+          if (this.deciding) return;
+          if (action === 'approve' && !window.confirm('Approve and send these orders now?')) return;
+          this.deciding = id;
           try { await this.api('/api/approvals/' + encodeURIComponent(id) + '/decision', { method: 'POST', body: JSON.stringify({ action }) }); this.say(action === 'approve' ? 'Approved. Orders are going out.' : 'Order cancelled.', action === 'approve' ? 'success' : 'info'); await this.refresh(); }
           finally { this.deciding = ''; }
         },
 
         async saveDist() {
-          await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(this.newDist) });
-          this.newDist = { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 };
-          this.distModal = false; this.say('Supplier saved', 'success'); await this.loadDists(); await this.loadHealth();
+          if (this.busy.mutate) return; this.busy.mutate = true;
+          try {
+            await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(this.newDist) });
+            this.newDist = { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 };
+            this.distModal = false; this.say('Supplier saved', 'success'); await this.loadDists(); await this.loadHealth();
+          } finally { this.busy.mutate = false; }
         },
         async updateDist(d) {
-          await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(d) });
-          this.say('Updated ' + d.distributor_name, 'success'); await this.loadDists();
+          if (this.busy.mutate) return; this.busy.mutate = true;
+          try { await this.api('/api/distributors', { method: 'POST', body: JSON.stringify(d) }); this.say('Updated ' + d.distributor_name, 'success'); await this.loadDists(); }
+          finally { this.busy.mutate = false; }
         },
-        async delDist(id) { this.confirmId = null; await this.api('/api/distributors/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Supplier removed'); await this.loadDists(); },
+        async delDist(id) { if (this.busy.mutate) return; this.busy.mutate = true; try { this.confirmId = null; await this.api('/api/distributors/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Supplier removed'); await this.loadDists(); } finally { this.busy.mutate = false; } },
         filteredOffers() { const q = this.offerSearch.trim().toLowerCase(); return q ? this.offers.filter(o => (o.medicine_name + ' ' + o.distributor_name).toLowerCase().includes(q)) : this.offers; },
         async saveOffer() {
-          await this.api('/api/offers', { method: 'POST', body: JSON.stringify(this.newOffer) });
-          this.newOffer = { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' };
-          this.say('Rate saved', 'success'); await this.loadOffers();
+          if (this.busy.mutate) return; this.busy.mutate = true;
+          try {
+            await this.api('/api/offers', { method: 'POST', body: JSON.stringify(this.newOffer) });
+            this.newOffer = { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' };
+            this.say('Rate saved', 'success'); await this.loadOffers();
+          } finally { this.busy.mutate = false; }
         },
         async importRates(e) {
-          const f = e.target.files && e.target.files[0]; if (!f) return;
-          const p = await this.filePayload(f); e.target.value = '';
-          const r = await this.api('/api/offers/import-file', { method: 'POST', body: JSON.stringify(p) });
-          this.say(r.imported + ' rate(s) added', 'success'); await this.loadOffers();
+          const f = e.target.files && e.target.files[0]; if (!f || this.busy.mutate) return;
+          this.busy.mutate = true;
+          try {
+            const p = await this.filePayload(f); e.target.value = '';
+            const r = await this.api('/api/offers/import-file', { method: 'POST', body: JSON.stringify(p) });
+            this.say((r.imported || 0) + ' rate(s) added' + (r.skipped ? ', ' + r.skipped + ' row(s) skipped' : ''), 'success'); await this.loadOffers();
+          } finally { this.busy.mutate = false; }
         },
-        async delOffer(id) { await this.api('/api/offers/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Rate removed'); await this.loadOffers(); },
+        async delOffer(id) { if (this.busy.mutate) return; this.busy.mutate = true; try { this.confirmId = null; await this.api('/api/offers/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Rate removed'); await this.loadOffers(); } finally { this.busy.mutate = false; } },
         async saveMapping() {
-          await this.api('/api/mappings', { method: 'POST', body: JSON.stringify(this.newMap) });
-          this.newMap = { samarth_name: '', pharmarack_product_name: '', pharmarack_product_code: '' };
-          this.say('SKU mapping saved', 'success'); await this.loadMappings();
+          if (this.busy.mutate) return; this.busy.mutate = true;
+          try {
+            await this.api('/api/mappings', { method: 'POST', body: JSON.stringify(this.newMap) });
+            this.newMap = { samarth_name: '', pharmarack_product_name: '', pharmarack_product_code: '' };
+            this.say('SKU mapping saved', 'success'); await this.loadMappings();
+          } finally { this.busy.mutate = false; }
         },
-        async delMapping(id) { await this.api('/api/mappings/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Mapping removed'); await this.loadMappings(); },
+        async delMapping(id) { if (this.busy.mutate) return; this.busy.mutate = true; try { this.confirmId = null; await this.api('/api/mappings/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Mapping removed'); await this.loadMappings(); } finally { this.busy.mutate = false; } },
       };
     }
   </script>

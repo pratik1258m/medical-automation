@@ -8,6 +8,7 @@ const db = new DatabaseSync(path.join(DATA_DIR, 'pharmacy.sqlite'));
 
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 5000;
 
   CREATE TABLE IF NOT EXISTS business_profile (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -213,9 +214,45 @@ function logActivity(source, level, message, meta = {}) {
   }
 }
 
+const ACTIVITY_LOG_HARD_CAP = 5000;
+
+/**
+ * Keep the activity log readable.
+ *
+ * WhatsApp re-emits its QR challenge roughly every 20 seconds, which filled the
+ * table with over a thousand identical rows and made the log useless. Two rules:
+ * collapse any message that has repeated more than 20 times down to its 5 most
+ * recent entries, and never let the table grow past a hard cap.
+ */
+function pruneActivityLogs() {
+  try {
+    // The collapse is a single scan and is cheap at any realistic size, so it runs
+    // every start — that is what clears the QR spam already sitting in the table.
+    db.exec(`
+      DELETE FROM activity_logs WHERE id IN (
+        SELECT id FROM (
+          SELECT id,
+                 ROW_NUMBER() OVER (PARTITION BY source, level, message ORDER BY id DESC) AS rn,
+                 COUNT(*) OVER (PARTITION BY source, level, message) AS cnt
+          FROM activity_logs
+        )
+        WHERE cnt > 20 AND rn > 5
+      )
+    `);
+    const after = Number(db.prepare('SELECT COUNT(*) AS n FROM activity_logs').get().n || 0);
+    if (after > ACTIVITY_LOG_HARD_CAP) {
+      db.prepare('DELETE FROM activity_logs WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT ?)')
+        .run(ACTIVITY_LOG_HARD_CAP);
+    }
+  } catch (err) {
+    console.error('Activity log prune failed:', err.message);
+  }
+}
+
 function initDefaults() {
   ensureProfileColumns();
   purgeDemoRecords();
+  pruneActivityLogs();
 
   const existingProfile = db.prepare('SELECT * FROM business_profile WHERE id = 1').get();
   if (!existingProfile) {

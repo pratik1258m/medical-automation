@@ -111,6 +111,17 @@
   </div>
 
   <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:12px;">Pharmarack connection</strong>
+      <span id="prPill" style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:99px;background:#e2e8f0;color:#475569;">…</span>
+    </div>
+    <div id="prDetail" class="small" style="margin-top:6px;">Checking gateway…</div>
+    <button id="captureBtn" class="btn-primary" style="background:#13293d;margin-top:8px;">Capture login (one time)</button>
+    <p class="small">Log in at retailers.pharmarack.com once, then capture. The gateway keeps the session and
+      calls Pharmarack's API itself — no tab needs to stay open afterwards.</p>
+  </div>
+
+  <div class="card">
     <button id="runAllBtn" class="btn-primary" style="background:#13293d;">⚡ Auto-Run All (1 → 2 → 3)</button>
     <label style="display:flex;align-items:center;gap:6px;margin:4px 0 8px;cursor:pointer;font-weight:500;">
       <input id="autoSyncChk" type="checkbox" style="width:auto;margin:0;" />

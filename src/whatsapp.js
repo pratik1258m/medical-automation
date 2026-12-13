@@ -383,7 +383,19 @@ class OpenWAManager {
         logActivity('OpenWA', 'warn', `Failed to render QR SVG (len=${qrPayload.length})`);
       }
     }
-    logActivity('OpenWA', 'info', 'WhatsApp QR code ready for scanning');
+    // WhatsApp re-issues its QR challenge every ~20 seconds. Logging each one
+    // produced more than a thousand identical rows and drowned out everything
+    // else in the activity log — announce it once per start, then at most
+    // occasionally when it actually rotates.
+    const nowMs = Date.now();
+    if (this._qrLoggedGen !== this.startGeneration) {
+      this._qrLoggedGen = this.startGeneration;
+      this._qrLastLoggedAt = nowMs;
+      logActivity('OpenWA', 'info', 'WhatsApp QR code ready for scanning');
+    } else if (!this._qrLastLoggedAt || nowMs - this._qrLastLoggedAt > 10 * 60 * 1000) {
+      this._qrLastLoggedAt = nowMs;
+      logActivity('OpenWA', 'info', 'WhatsApp QR code refreshed — scan the new code on the WhatsApp page');
+    }
   }
 
   async start({ manual = false, allowFreshFallback = true } = {}) {

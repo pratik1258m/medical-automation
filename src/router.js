@@ -19,6 +19,7 @@ const {
   safeFileName,
 } = require('./config');
 const { db, logActivity, getProfile } = require('./db');
+const pharmarack = require('./pharmarack');
 const {
   round2,
   clampPct,
@@ -31,7 +32,6 @@ const {
   recalculateDraftPlan,
   buildPharmarackCsv,
   buildDraftXlsxBuffer,
-  formatCartReadySummary,
   validateAndGenerateDraftFromParsed,
   validateAndGenerateDraftFromCsv,
   upsertOfferRecord,
@@ -39,6 +39,12 @@ const {
   dispatchDraftToDistributors,
   maybeAutoDispatchDraft,
   scanSamarthExportFolder,
+  applyPharmarackStores,
+  applyPharmarackOffers,
+  regenerateDraftFromLatestExport,
+  collectDraftKeywords,
+  notifyCartReadyForDraft,
+  runOptionAPipeline,
 } = require('./procurement');
 
 function allowedCorsOrigin(req) {
@@ -66,28 +72,78 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
+/**
+ * Stream a file to the response with an error handler attached.
+ * `fs.existsSync()` followed by `createReadStream()` has a race: if the file
+ * disappears in between, the stream emits 'error' with no listener, which escapes
+ * the request try/catch (streams are async) and trips uncaughtException — killing
+ * the gateway and the WhatsApp session with it.
+ */
+function pipeFile(res, filePath, headers) {
+  const stream = fs.createReadStream(filePath);
+  const fail = () => {
+    if (!res.headersSent) {
+      try { res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' }); } catch { /* headers already out */ }
+    }
+    try { res.end(JSON.stringify({ ok: false, error: 'File is no longer available', code: 'FILE_ERROR' })); } catch { /* closed */ }
+  };
+  stream.on('error', fail);
+  res.on('close', () => stream.destroy());
+  try {
+    res.writeHead(200, headers);
+  } catch (err) {
+    stream.destroy();
+    return;
+  }
+  stream.pipe(res);
+}
+
 function readRawBody(req, maxBytes = 15 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      // Stop reading rather than killing the socket outright, so the caller can
+      // still send a proper 413 before the connection is torn down.
+      req.pause();
+      reject(err);
+    };
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('Payload too large'));
-        req.destroy();
+        fail(new GatewayError('Payload too large', 413, 'PAYLOAD_TOO_LARGE'));
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => fail(err));
   });
 }
 
 async function readJsonBody(req) {
   const buf = await readRawBody(req);
   const str = buf.toString('utf8').trim();
-  return str ? JSON.parse(str) : {};
+  if (!str) return {};
+  try {
+    return JSON.parse(str);
+  } catch {
+    // A malformed body is a client mistake, not a server fault.
+    throw new GatewayError('Request body is not valid JSON', 400, 'BAD_JSON');
+  }
+}
+
+/** True only for this machine — never the LAN. */
+function isLoopbackOnly(req) {
+  const ip = String(req.socket?.remoteAddress || '');
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
 function isLocalLoopbackOrVm(req) {
@@ -137,8 +193,12 @@ function createRequestHandler({ openwa }) {
     const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
     const pathname = parsedUrl.pathname;
 
-    if (pathname.startsWith('/api/') && !pathname.startsWith('/api/media/') && !pathname.startsWith('/api/po-sheets/') && !requireGatewayAuth(req)) {
-      return sendJson(res, 401, { error: 'Unauthorized request' });
+    // Every /api/* route requires auth — including prescription images and PO CSVs.
+    // Those two were previously exempt, which exposed PHI and supplier pricing to
+    // anyone who could reach the port. The admin panel still works because same-origin
+    // GETs (img tags, download links) carry no Origin header and come from loopback.
+    if (pathname.startsWith('/api/') && !requireGatewayAuth(req)) {
+      return sendJson(res, 401, { ok: false, error: 'Unauthorized request', code: 'UNAUTHORIZED' });
     }
 
     try {
@@ -147,8 +207,7 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'GET' && spaRoutes.has(pathname)) {
         const htmlPath = path.join(ROOT_DIR, 'index.html');
         if (!fs.existsSync(htmlPath)) return sendJson(res, 404, { error: 'index.html not found' });
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-        return fs.createReadStream(htmlPath).pipe(res);
+        return pipeFile(res, htmlPath, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       }
 
       // 2. Media & PO CSV File Serving
@@ -159,8 +218,7 @@ function createRequestHandler({ openwa }) {
         if (!fs.existsSync(filePath)) return sendJson(res, 404, { error: 'Media not found' });
         const ext = path.extname(safe).toLowerCase();
         const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.pdf' ? 'application/pdf' : 'image/jpeg';
-        res.writeHead(200, { 'Content-Type': mime });
-        return fs.createReadStream(filePath).pipe(res);
+        return pipeFile(res, filePath, { 'Content-Type': mime, 'Cache-Control': 'private, max-age=300' });
       }
 
       if (req.method === 'GET' && pathname.startsWith('/api/po-sheets/')) {
@@ -168,11 +226,10 @@ function createRequestHandler({ openwa }) {
         if (!safe) return sendJson(res, 400, { error: 'Invalid sheet filename' });
         const filePath = path.join(PO_EXPORT_DIR, safe);
         if (!fs.existsSync(filePath)) return sendJson(res, 404, { error: 'PO sheet not found' });
-        res.writeHead(200, {
+        return pipeFile(res, filePath, {
           'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': `attachment; filename="${safe}"`,
         });
-        return fs.createReadStream(filePath).pipe(res);
       }
 
       // 3. Health & Config
@@ -227,8 +284,14 @@ function createRequestHandler({ openwa }) {
         return sendJson(res, 200, { ok: true, profile: getProfile(false) });
       }
 
+      // Hands the shared secret to the Chrome extension. Loopback only — a device on
+      // the LAN must never be able to read the master secret with a single request.
       if (req.method === 'GET' && pathname === '/api/config/extension-secret') {
-        if (!isLocalLoopbackOrVm(req)) return sendJson(res, 401, { error: 'Local access only' });
+        if (!isLoopbackOnly(req)) return sendJson(res, 401, { ok: false, error: 'Local access only', code: 'NOT_LOOPBACK' });
+        const origin = String(req.headers.origin || '');
+        if (origin && origin !== `http://localhost:${PORT}` && origin !== `http://127.0.0.1:${PORT}` && !origin.startsWith('chrome-extension://')) {
+          return sendJson(res, 403, { ok: false, error: 'Origin not allowed', code: 'BAD_ORIGIN' });
+        }
         return sendJson(res, 200, { ok: true, gateway_secret: GATEWAY_SECRET, gateway_url: `http://localhost:${PORT}` });
       }
 
@@ -410,129 +473,105 @@ function createRequestHandler({ openwa }) {
         const b = await readJsonBody(req);
         const stores = Array.isArray(b.stores) ? b.stores : [];
         if (stores.length === 0) return sendJson(res, 400, { error: 'stores array is required' });
-        const upsertDist = db.prepare(`
-          INSERT INTO distributor_master (
-            distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms,
-            lead_time_days, active, pharmarack_store_id, party_code, priority
-          ) VALUES (?, ?, ?, '', '', 'Pharmarack Mapped', 1, 1, ?, ?, ?)
-          ON CONFLICT(distributor_id) DO UPDATE SET
-            distributor_name = excluded.distributor_name,
-            whatsapp_number = CASE WHEN excluded.whatsapp_number != '' THEN excluded.whatsapp_number ELSE distributor_master.whatsapp_number END,
-            active = 1,
-            pharmarack_store_id = excluded.pharmarack_store_id,
-            party_code = excluded.party_code,
-            priority = excluded.priority
-        `);
-        const mappedMap = new Map();
-        let skippedNonMapped = 0;
-        for (const s of stores) {
-          const rawMapped = s.IsMapped ?? s.Ismapped ?? s.is_mapped ?? 0;
-          const isMapped = rawMapped === true || Number(rawMapped) === 1;
-          const name = String(s.StoreName || s.distributor_name || '').trim();
-          const storeId = String(s.StoreId ?? s.pharmarack_store_id ?? '').trim();
-          if (!name || !storeId) continue;
-          if (!isMapped) {
-            skippedNonMapped += 1;
-            continue;
-          }
-          const distId = `PR-${storeId}`;
-          const phone = normalizePhone(s.MobileNumber || s.whatsapp_number || '');
-          const partyCode = String(s.PartyCode || '').trim();
-          const priority = Number(s.Priority || 999);
-          const prev = mappedMap.get(distId);
-          if (prev) {
-            if (partyCode && !prev.partyCodes.includes(partyCode)) prev.partyCodes.push(partyCode);
-            if (priority < prev.priority) prev.priority = priority;
-            if (!prev.phone && phone) prev.phone = phone;
-          } else {
-            mappedMap.set(distId, { distId, name, storeId, phone, partyCodes: partyCode ? [partyCode] : [], priority });
-          }
-        }
-        const mappedIds = Array.from(mappedMap.keys());
-        for (const item of mappedMap.values()) {
-          const mergedPartyCode = item.partyCodes.join(' / ');
-          const existingByName = db.prepare('SELECT distributor_id, whatsapp_number FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(item.name);
-          if (existingByName && existingByName.distributor_id !== item.distId) {
-            db.prepare("UPDATE distributor_master SET pharmarack_store_id = ?, party_code = ?, priority = ?, whatsapp_number = CASE WHEN ? != '' THEN ? ELSE whatsapp_number END, active = 1 WHERE distributor_id = ?")
-              .run(item.storeId, mergedPartyCode, item.priority, item.phone, item.phone, existingByName.distributor_id);
-          } else {
-            upsertDist.run(item.distId, item.name, item.phone, item.storeId, mergedPartyCode, item.priority);
-          }
-        }
-        if (mappedIds.length > 0) {
-          const existingPr = db.prepare("SELECT distributor_id FROM distributor_master WHERE distributor_id LIKE 'PR-%'").all();
-          const mappedSet = new Set(mappedIds);
-          for (const r of existingPr) {
-            if (!mappedSet.has(r.distributor_id)) {
-              db.prepare('UPDATE distributor_master SET active = 0 WHERE distributor_id = ?').run(r.distributor_id);
-            }
-          }
-        }
-        let profileSynced = false;
-        const rp = b.retailer_profile && typeof b.retailer_profile === 'object' ? b.retailer_profile : null;
-        if (rp && String(rp.store_name || '').trim()) {
-          const cur = getProfile(true) || {};
-          db.prepare(`
-            UPDATE business_profile SET
-              store_name = ?, owner_name = ?, owner_whatsapp = ?, pharmarack_login_phone = ?,
-              drug_license_no = ?, gstin = ?, address = ?,
-              only_mapped_distributors = 1, auto_dispatch_po = 0, updated_at = ?
-            WHERE id = 1
-          `).run(
-            String(rp.store_name || cur.store_name).trim(),
-            String(rp.owner_name || cur.owner_name).trim(),
-            normalizePhone(rp.owner_whatsapp || cur.owner_whatsapp || ''),
-            normalizePhone(rp.pharmarack_login_phone || cur.pharmarack_login_phone || ''),
-            String(rp.drug_license_no || cur.drug_license_no || '').trim(),
-            String(rp.gstin || cur.gstin || '').trim(),
-            String(rp.address || cur.address || '').trim(),
-            nowIstIso()
-          );
-          profileSynced = true;
-        }
-        logActivity('Pharmarack_Sync', 'success', `Synced ${profileSynced ? 'store profile + ' : ''}${mappedIds.length} mapped Pharmarack distributor(s) (blocked ${skippedNonMapped} non-mapped)`);
-        return sendJson(res, 200, { ok: true, profile_synced: profileSynced, mapped_synced: mappedIds.length, skipped_non_mapped: skippedNonMapped });
+        const result = applyPharmarackStores(stores, b.retailer_profile);
+        return sendJson(res, 200, { ok: true, ...result });
       }
 
       if (req.method === 'POST' && pathname === '/api/pharmarack/sync-offers') {
         const b = await readJsonBody(req);
         const offers = Array.isArray(b.offers) ? b.offers : [];
         if (offers.length === 0) return sendJson(res, 400, { error: 'offers array is required' });
-        const distRows = db.prepare('SELECT distributor_id, distributor_name FROM distributor_master WHERE active = 1').all();
-        const distMap = new Map(distRows.map((d) => [d.distributor_name.toLowerCase(), d.distributor_id]));
-        let mappedCount = 0;
-        let nonMappedCount = 0;
-        for (const off of offers) {
-          const isMapped = Number(off.is_mapped ?? off.IsMapped ?? 0) !== 0;
-          if (isMapped) mappedCount += 1;
-          else nonMappedCount += 1;
-          upsertOfferRecord({
-            ...off,
-            is_mapped: isMapped ? 1 : 0,
-            notes: off.notes || (isMapped ? 'Pharmarack Live (Mapped)' : 'Pharmarack Live (Non-Mapped)'),
-          }, distMap);
-        }
+        const counts = applyPharmarackOffers(offers);
         let regeneratedDraft = null;
-        let matchedItems = 0;
-        let unassignedItems = 0;
-        if (b.regenerate_draft && fs.existsSync(LATEST_EXPORT_PATH)) {
-          const parsed = await parseSpreadsheetInput({ csv_text: fs.readFileSync(LATEST_EXPORT_PATH, 'utf8'), filename: 'latest_samarth_export.csv' });
-          const resDraft = validateAndGenerateDraftFromParsed(parsed, 'Pharmarack Live Sync');
-          regeneratedDraft = { draft: resDraft.draft, plan: resDraft.plan };
-          const planItems = Array.isArray(resDraft.plan?.items) ? resDraft.plan.items : [];
-          unassignedItems = planItems.filter((it) => it.selected_distributor_name === 'Unassigned Distributor' || it.selected_distributor_id === 'UNMAPPED').length;
-          matchedItems = planItems.length - unassignedItems;
+        if (b.regenerate_draft) {
+          regeneratedDraft = await regenerateDraftFromLatestExport('Pharmarack Live Sync');
         }
-        logActivity('Pharmarack_Sync', 'success', `Synced ${mappedCount} mapped + ${nonMappedCount} non-mapped quote(s) from Pharmarack`);
         return sendJson(res, 200, {
           ok: true,
-          synced_mapped: mappedCount,
-          synced_non_mapped: nonMappedCount,
-          matched_items: matchedItems,
-          unassigned_items: unassignedItems,
+          synced_mapped: counts.mapped,
+          synced_non_mapped: counts.non_mapped,
+          matched_items: regeneratedDraft ? regeneratedDraft.matched_items : 0,
+          unassigned_items: regeneratedDraft ? regeneratedDraft.unassigned_items : 0,
           draft: regeneratedDraft ? regeneratedDraft.draft : null,
           plan: regeneratedDraft ? regeneratedDraft.plan : null,
         });
+      }
+
+      // --- Tab-free Pharmarack session + live sync -------------------------
+      // These are the endpoints the admin panel and the one-time extension handshake
+      // use. They need no open Pharmarack tab: the gateway holds the bearer token.
+
+      if (req.method === 'GET' && pathname === '/api/pharmarack/status') {
+        return sendJson(res, 200, { ok: true, ...pharmarack.getStatus() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/pharmarack/session') {
+        const b = await readJsonBody(req);
+        const token = String(b.token || '').trim();
+        if (!token) return sendJson(res, 400, { error: 'token is required' });
+        const status = pharmarack.saveSession(token, b.retailer_phone || '');
+        return sendJson(res, 200, { ok: true, ...status });
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/pharmarack/session') {
+        return sendJson(res, 200, { ok: true, ...pharmarack.clearSession('Disconnected from panel') });
+      }
+
+      // Option A: add winning lines to the Pharmarack cart directly. Cart only — this
+      // never calls an order-placement endpoint.
+      if (req.method === 'POST' && pathname === '/api/pharmarack/cart') {
+        const b = await readJsonBody(req);
+        const items = Array.isArray(b.items) ? b.items : [];
+        if (items.length === 0) return sendJson(res, 400, { error: 'items array is required' });
+        const result = await pharmarack.addToCart(items);
+        return sendJson(res, 200, result);
+      }
+
+      // Full pipeline executed by the gateway itself: stores -> live quotes -> draft.
+      if (req.method === 'POST' && pathname === '/api/pharmarack/sync-live') {
+        const b = await readJsonBody(req);
+        const withStores = b.with_stores !== false;
+        const withQuotes = b.with_quotes !== false;
+        const regenerate = b.regenerate_draft !== false;
+
+        const result = { ok: true, stores: null, offers: null, draft: null, plan: null };
+        if (withStores) {
+          const storeData = await pharmarack.syncMappedStores();
+          result.stores = applyPharmarackStores(storeData.stores, storeData.profile);
+        }
+        if (withQuotes) {
+          const keywords = Array.isArray(b.keywords) && b.keywords.length
+            ? b.keywords
+            : collectDraftKeywords();
+          if (keywords.length > 0) {
+            const search = await pharmarack.searchQuotes(keywords);
+            result.offers = applyPharmarackOffers(search.offers);
+            result.searched = search.searched;
+          } else {
+            result.offers = { mapped: 0, non_mapped: 0, searched: 0 };
+            result.searched = 0;
+          }
+          if (regenerate) result.draft = await regenerateDraftFromLatestExport('Pharmarack Live Sync');
+        }
+        pharmarack.markSynced();
+        logActivity('Pharmarack_Sync', 'success',
+          `Tab-free live sync complete (stores=${result.stores ? result.stores.mapped_synced : 'skipped'}, quotes=${result.offers ? result.offers.mapped + result.offers.non_mapped : 0})`);
+        return sendJson(res, 200, result);
+      }
+
+      // Full Option A pipeline on the server (zero Pharmarack tab needed):
+      // sync stores -> live quotes -> regenerate draft -> add to Pharmarack cart -> WhatsApp summary.
+      if (req.method === 'POST' && pathname === '/api/pharmarack/run-option-a') {
+        const b = await readJsonBody(req);
+        const result = await runOptionAPipeline({
+          openwa,
+          draftId: String(b.draft_id || ''),
+          withStores: b.with_stores !== false,
+          withQuotes: b.with_quotes !== false,
+          updateDraftInPlace: Boolean(b.update_in_place),
+          trigger: 'Admin Panel Direct',
+        });
+        return sendJson(res, 200, result);
       }
 
       if (req.method === 'POST' && (pathname === '/api/offers/import-csv' || pathname === '/api/offers/import-file')) {
@@ -664,62 +703,8 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'POST' && pathname.startsWith('/api/po-drafts/') && pathname.endsWith('/notify-cart-ready')) {
         const draftId = decodeURIComponent(pathname.slice('/api/po-drafts/'.length, -'/notify-cart-ready'.length));
         const b = await readJsonBody(req);
-        const row = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId);
-        if (!row) return sendJson(res, 404, { error: 'Draft PO not found' });
-        const plan = JSON.parse(row.plan_json || '{}');
-        const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
-        const totalMappedItems = mappedDists.reduce((acc, d) => acc + (d.items || []).length, 0);
-        const addedItems = Array.isArray(b.added_items) ? b.added_items : null;
-        const skippedItems = Array.isArray(b.skipped_items) ? b.skipped_items : null;
-        const failedItems = Array.isArray(b.failed_items) ? b.failed_items : null;
-        const addedCount = b.added_count !== undefined
-          ? Number(b.added_count)
-          : (addedItems ? addedItems.length : totalMappedItems);
-        const skippedCount = b.skipped_count !== undefined
-          ? Number(b.skipped_count)
-          : (skippedItems ? skippedItems.length : 0);
-        const failedCount = failedItems ? failedItems.length : 0;
-
-        const cartHasItems = addedCount > 0 || (skippedCount > 0 && failedCount === 0);
-        if (!b.dry_run && cartHasItems) {
-          db.prepare("UPDATE po_drafts SET status = 'Pharmarack_Cart_Ready', updated_at = ? WHERE draft_id = ?").run(nowIstIso(), draftId);
-        }
-
-        const profile = getProfile(true) || {};
-        const summaryLines = formatCartReadySummary(plan, {
-          addedCount,
-          skippedCount,
-          storeName: profile.store_name || 'Samarth Pharmacy',
-          addedItems,
-          skippedItems,
-          failedItems,
-        });
-
-        const targetPhone = normalizePhone(b.to || profile.owner_whatsapp || '');
-        let whatsappSent = false;
-        let waError = '';
-        if (!targetPhone) {
-          waError = 'Owner WhatsApp number is not configured in Settings.';
-        } else if (!openwa.isLive()) {
-          waError = 'WhatsApp is not connected. Scan the QR code on the WhatsApp page first.';
-        } else {
-          try {
-            await openwa.sendText(targetPhone, summaryLines);
-            whatsappSent = true;
-          } catch (err) {
-            waError = err.message;
-            logActivity('PharmarackCart', 'warn', `Cart ready WhatsApp notify failed: ${err.message}`);
-          }
-        }
-        logActivity('PharmarackCart', whatsappSent ? 'success' : 'warn', `Option A Cart Ready for ${draftId}: ${addedCount} added, ${skippedCount} skipped, ${failedCount} failed; WA=${whatsappSent ? `sent to ${targetPhone}` : (waError || 'not sent')}`);
-        return sendJson(res, 200, {
-          ok: true,
-          draft: db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId),
-          whatsapp_sent: whatsappSent,
-          target_phone: targetPhone,
-          wa_error: waError,
-          summary_text: summaryLines,
-        });
+        const result = await notifyCartReadyForDraft(openwa, draftId, b);
+        return sendJson(res, 200, result);
       }
 
       if (req.method === 'PATCH' && pathname.startsWith('/api/po-drafts/')) {
@@ -873,11 +858,10 @@ function createRequestHandler({ openwa }) {
         if (!fs.existsSync(LATEST_EXPORT_PATH)) {
           return sendJson(res, 404, { error: 'No Samarth inventory export has been uploaded yet' });
         }
-        res.writeHead(200, {
+        return pipeFile(res, LATEST_EXPORT_PATH, {
           'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': 'attachment; filename="samarth_low_stock_export.csv"',
         });
-        return fs.createReadStream(LATEST_EXPORT_PATH).pipe(res);
       }
 
       if (req.method === 'POST' && pathname === '/api/workflows/po-upload') {
@@ -1046,12 +1030,18 @@ function createRequestHandler({ openwa }) {
         return sendJson(res, result.ok ? 200 : 500, { ok: result.ok, output: result.stdout || result.stderr });
       }
 
-      return sendJson(res, 404, { error: 'Not found' });
+      return sendJson(res, 404, { ok: false, error: 'Not found', code: 'NOT_FOUND' });
     } catch (err) {
       const status = err instanceof GatewayError ? err.status : 500;
       const code = err instanceof GatewayError ? err.code : 'INTERNAL_ERROR';
       logActivity('Gateway', status >= 500 ? 'error' : 'warn', `${status} ${code}: ${err.message}`);
-      return sendJson(res, status, { ok: false, error: err.message, code });
+      sendJson(res, status, { ok: false, error: err.message, code });
+      // An oversized body is still streaming in. Answer first, then drop the
+      // connection so the socket does not keep buffering the rest of it.
+      if (code === 'PAYLOAD_TOO_LARGE') {
+        try { req.destroy(); } catch { /* already gone */ }
+      }
+      return;
     }
   };
 }

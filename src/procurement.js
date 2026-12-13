@@ -14,15 +14,36 @@ const {
   normalizePhone,
 } = require('./config');
 const { db, logActivity, getProfile } = require('./db');
+const pharmarack = require('./pharmarack');
 
 function round2(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
+  // Goes through toNum so formatted spreadsheet values ("₹34.50", "1,200")
+  // resolve instead of collapsing to 0 or Infinity.
+  const num = toNum(n, 0);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
 }
 
-function clampPct(v) {
-  const num = Number(v);
-  if (!Number.isFinite(num)) return 0;
-  return Math.min(95, Math.max(0, num));
+/**
+ * Read a number out of spreadsheet data.
+ *
+ * Exports routinely contain "1,000", "₹224", "10%" or a blank cell. A bare
+ * Number() turns all of those into NaN, which then either silently dropped the
+ * row from the PO or priced it at Rs.0 and let it win as "lowest cost".
+ * Returns `fallback` (null by default) when the value is not readable.
+ */
+function toNum(v, fallback = null) {
+  if (v === null || v === undefined) return fallback;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : fallback;
+  const s = String(v).replace(/[₹,\s_]/g, '').replace(/%$/, '').trim();
+  if (!s || s === '-' || s.toLowerCase() === 'na' || s.toLowerCase() === 'n/a') return fallback;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clampPct(v, max = 95) {
+  const num = toNum(v, 0);
+  return Math.min(max, Math.max(0, num));
 }
 
 function normalizeMedKey(name) {
@@ -57,20 +78,28 @@ function extractPackCount(packText, nameText = '') {
   const combined = `${packText || ''} ${nameText || ''}`;
   const multMatch = combined.match(/\b\d+\s*[*x×]\s*(\d+)/i);
   if (multMatch) return Number(multMatch[1]);
+  const formBeforeMatch = combined.match(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+(\d+)\b/i);
+  if (formBeforeMatch) return Number(formBeforeMatch[1]);
+  const countBeforeFormMatch = combined.match(/\b(\d+)\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/i);
+  if (countBeforeFormMatch) return Number(countBeforeFormMatch[1]);
   const sMatch = combined.match(/\b(\d+)\s*'?\s*s\b/i);
   if (sMatch) return Number(sMatch[1]);
   return 0;
 }
+
+/** Dose units that must match exactly when both sides carry one. */
+const STRENGTH_UNITS = new Set(['mg', 'mcg', 'ug', 'g', 'gm', 'ml', 'iu', 'meq', 'l']);
 
 function parseMedDescriptor(name, packSize = '') {
   const raw = String(name || '').toLowerCase();
   const form = extractDosageForm(raw) || extractDosageForm(packSize);
   const packCount = extractPackCount(packSize, raw);
   const cleaned = raw
-    .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|tablet|cap|caps|capsule|s))?\b/gi, ' ')
+    .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s))?\b/gi, ' ')
+    .replace(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+\d+(?:\s*'\s*s|s)?(?=\b|\s|$)/gi, ' ')
+    .replace(/\b\d+\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)(?=\b|\s|$)/gi, ' ')
     .replace(/\b\d+\s*'\s*s\b/gi, ' ')
     .replace(/\b\d+\s*s(?=\b|\s|$)/gi, ' ')
-    .replace(/(\d+(?:\.\d+)?)\s*(?:mg|mcg|gm|g|ml|iu|l)\b/gi, '$1 ')
     .replace(/[^a-z0-9.]+/g, ' ')
     .trim();
 
@@ -78,8 +107,18 @@ function parseMedDescriptor(name, packSize = '') {
     'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules',
     'syp', 'syrup', 'susp', 'suspension', 'inj', 'injection', 'drop', 'drops',
     'gel', 'oint', 'ointment', 'cream', 'lotion', 'powder', 'sachet', 'strip',
-    'pack', 'bottle', 'vial', 'amp', 'mg', 'mcg', 'gm', 'g', 'ml', 'iu', 'ip', 'bp', 'usp',
+    'pack', 'bottle', 'vial', 'amp', 'ip', 'bp', 'usp',
+    'mg', 'mcg', 'ug', 'microgram', 'gm', 'g', 'ml', 'iu', 'meq', 'l',
   ]);
+
+  // Dose units are captured straight from the raw name: "500mcg" and "500mg"
+  // produce the same numeric strength, so the unit has to be tracked separately
+  // or the two would look identical to the matcher.
+  const units = [];
+  for (const m of raw.matchAll(/(\d+(?:\.\d+)?)\s*(mcg|ug|microgram|mg|gm|g|ml|iu|meq|l)\b/gi)) {
+    const u = String(m[2]).toLowerCase();
+    if (STRENGTH_UNITS.has(u)) units.push(u === 'microgram' ? 'mcg' : u);
+  }
 
   const rawTokens = cleaned.split(/\s+/).filter(Boolean);
   const strengths = [];
@@ -99,59 +138,114 @@ function parseMedDescriptor(name, packSize = '') {
       }
     }
   }
-  const uniqStrengths = Array.from(new Set(strengths)).sort();
+  const uniqStrengths = Array.from(new Set(strengths)).sort(compareNumeric);
+  const uniqUnits = Array.from(new Set(units)).sort();
   const uniqWords = Array.from(new Set(words));
   const modifiers = uniqWords.filter((w) => MED_MODIFIERS.has(w)).sort();
   const coreWords = uniqWords.filter((w) => !MED_MODIFIERS.has(w));
-  return { form, packCount, strengths: uniqStrengths, words: uniqWords, coreWords, modifiers };
+  return { form, packCount, strengths: uniqStrengths, units: uniqUnits, words: uniqWords, coreWords, modifiers };
 }
 
+/** Sort strengths numerically — lexicographic order put "10" before "5". */
+function compareNumeric(a, b) {
+  const na = Number(a);
+  const nb = Number(b);
+  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+  return String(a).localeCompare(String(b));
+}
+
+/**
+ * Prefix relation between two brand tokens.
+ * Requires near-identity (>= 90% length overlap). The original 4-character rule
+ * let "Azithral" match "Azithralcin" and any other short prefix match outright,
+ * which is exactly how a neighbouring brand gets bought by mistake.
+ */
+function wordsRelated(a, b) {
+  if (a === b) return true;
+  if (a.length < 5 || b.length < 5) return false;
+  const shorter = Math.min(a.length, b.length);
+  const longer = Math.max(a.length, b.length);
+  if (shorter / longer < 0.9) return false;
+  return a.startsWith(b) || b.startsWith(a);
+}
+
+/**
+ * Score a Samarth row against a distributor offer.
+ *
+ * Safety rule: this decides which drug gets purchased, so a false negative
+ * (item left unassigned, fixed later with a manual SKU mapping) is always
+ * preferred over a false positive (buying the wrong salt or strength).
+ */
 function scoreMedicineMatch(samarthRow, offer) {
   const rowCode = String(samarthRow.item_code || '').trim().toLowerCase();
   const offCode = String(offer.item_code || '').trim().toLowerCase();
   const offPrCode = String(offer.pharmarack_product_code || '').trim().toLowerCase();
-  if (rowCode && (rowCode === offCode || rowCode === offPrCode)) return 1.0;
+
+  const a = parseMedDescriptor(samarthRow.medicine_name, samarthRow.pack_size);
+  const b = parseMedDescriptor(offer.medicine_name, offer.pack_size);
+
+  const codesMatch = Boolean(rowCode) && (rowCode === offCode || rowCode === offPrCode);
+  if (codesMatch) {
+    // A shared item code is a strong signal, but codes collide across catalogues
+    // (both sides using "SM-101" for different products). Only trust it outright
+    // when the descriptors do not contradict each other.
+    if (descriptorsCompatible(a, b)) return 1.0;
+    return 0;
+  }
 
   const rowKey = normalizeMedKey(samarthRow.medicine_name);
   const offKey = normalizeMedKey(offer.medicine_name);
   if (!rowKey || !offKey) return 0;
   if (rowKey === offKey) return 0.98;
 
-  const a = parseMedDescriptor(samarthRow.medicine_name, samarthRow.pack_size);
-  const b = parseMedDescriptor(offer.medicine_name, offer.pack_size);
   if (a.words.length === 0 || b.words.length === 0) return 0;
-
-  // Dosage form safety guard
-  if (a.form && b.form && a.form !== b.form) return 0;
-  if (!a.form && b.form && MED_NON_SOLID_FORMS.has(b.form)) return 0;
-
-  // Symmetric combo-modifier guard (e.g. "Telma 40" must not match "Telma 40 H" or "Telma AM")
-  if (a.modifiers.join('|') !== b.modifiers.join('|')) return 0;
-
-  // Strength number guard (e.g. "Dolo 650" must not match "Dolo 500")
-  if (a.strengths.length > 0) {
-    if (a.strengths.join('|') !== b.strengths.join('|')) return 0;
-  } else if (b.strengths.length > 0) {
-    return 0;
-  }
+  if (!descriptorsCompatible(a, b)) return 0;
 
   // Core brand/drug word coverage
   const checkCores = a.coreWords.length > 0 ? a.coreWords : a.words;
   const targetWords = b.coreWords.length > 0 ? b.coreWords : b.words;
-  let matchedCores = 0;
   for (const cw of checkCores) {
-    const hit = targetWords.some((tw) => tw === cw || (cw.length >= 4 && tw.length >= 4 && (tw.startsWith(cw) || cw.startsWith(tw))));
-    if (hit) matchedCores += 1;
+    if (!targetWords.some((tw) => wordsRelated(cw, tw))) return 0;
   }
-  if (matchedCores < checkCores.length) return 0;
 
-  const extraWords = targetWords.filter((tw) => !checkCores.some((cw) => tw === cw || (cw.length >= 4 && tw.length >= 4 && (tw.startsWith(cw) || cw.startsWith(tw)))));
-  let score = 0.85 - Math.min(0.25, extraWords.length * 0.12);
+  // THE critical guard: the offer must not name a core word Samarth does not.
+  // "Ecosprin 75" must never buy "Ecosprin-A 75" (aspirin + clopidogrel),
+  // "Dolo 650" must never buy "Dolo PM 650" (paracetamol + doxylamine), and
+  // "Monocef 500" must never buy "Monocef-O 500" (cefixime + ofloxacin).
+  const extraWords = targetWords.filter((tw) => !checkCores.some((cw) => wordsRelated(cw, tw)));
+  if (extraWords.length > 0) return 0;
+
+  let score = 0.85;
   if (a.packCount > 0 && b.packCount > 0) {
     score += (a.packCount === b.packCount ? 0.08 : -0.05);
   }
   if (a.form && b.form && a.form === b.form) score += 0.03;
   return score >= 0.72 ? round2(score) : 0;
+}
+
+/** True when two parsed descriptors cannot be describing different products. */
+function descriptorsCompatible(a, b) {
+  // Dosage form safety guard
+  if (a.form && b.form && a.form !== b.form) return false;
+  if (!a.form && b.form && MED_NON_SOLID_FORMS.has(b.form)) return false;
+
+  // Symmetric combo-modifier guard (e.g. "Telma 40" must not match "Telma 40 H")
+  if (a.modifiers.join('|') !== b.modifiers.join('|')) return false;
+
+  // Unit guard: "500mcg" must never match "500mg" even though the number is equal.
+  // Only a demonstrated conflict rejects — a missing unit on one side is treated as
+  // unknown rather than as a mismatch, or common names like "Telma 40" would stop
+  // matching "TELMA 40 TAB".
+  const aUnits = (a.units || []).slice().sort().join('|');
+  const bUnits = (b.units || []).slice().sort().join('|');
+  if (aUnits && bUnits && aUnits !== bUnits) return false;
+
+  // Strength guard.
+  if (a.strengths.length !== b.strengths.length) return false;
+  for (let i = 0; i < a.strengths.length; i++) {
+    if (Number(a.strengths[i]) !== Number(b.strengths[i])) return false;
+  }
+  return true;
 }
 
 function csvEscape(value) {
@@ -325,11 +419,39 @@ function parseCsvRecords(csvText) {
   return { headers, rows };
 }
 
+/**
+ * Decode a text buffer from whatever encoding the export used.
+ * Excel on Windows frequently writes CP1252 or UTF-16; decoding those as UTF-8
+ * produced mojibake medicine names (and UTF-16 produced binary garbage that
+ * failed header detection with a misleading "missing column" error).
+ */
+function decodeTextBuffer(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.toString('utf16le');
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    if (buf.length % 2 === 0) {
+      const swapped = Buffer.from(buf);
+      swapped.swap16();
+      return swapped.toString('utf16le');
+    }
+    return buf.toString('utf8');
+  }
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return buf.toString('utf8', 3);
+  }
+  const utf8 = buf.toString('utf8');
+  if (utf8.includes('\uFFFD')) return buf.toString('latin1');
+  return utf8;
+}
+
 async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename = '' } = {}) {
   const isXlsxName = /\.(xlsx|xlsm)$/i.test(String(filename || ''));
   let buf = null;
   if (file_base64) {
-    const cleanB64 = String(file_base64).replace(/^data:[^;]+;base64,/, '');
+    // `[^,]*` not `[^;]+`: data URIs may carry parameters such as
+    // `data:text/csv;charset=utf-8;base64,...`, and the old pattern stopped at the
+    // first semicolon, leaving `;base64,` in place so the whole string got
+    // base64-decoded as garbage.
+    const cleanB64 = String(file_base64).replace(/^data:[^,]*;base64,/i, '');
     buf = Buffer.from(cleanB64, 'base64');
   }
   const isZipMagic = buf && buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b;
@@ -345,35 +467,55 @@ async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename
   if (buf && (isXlsxName || isZipMagic)) {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
-    const sheet = wb.worksheets.find((ws) => ws && ws.rowCount > 0);
-    if (!sheet) return { headers: [], rows: [], csvText: '' };
+    // Prefer a sheet that actually looks like an inventory export. The first
+    // sheet with any data is often a cover/notes page, which used to be mistaken
+    // for the data sheet and produced nonsense rows.
+    const nonEmpty = wb.worksheets.filter((ws) => ws && ws.rowCount > 0);
+    if (nonEmpty.length === 0) return { headers: [], rows: [], csvText: '' };
 
-    const rawMatrix = [];
-    sheet.eachRow({ includeEmpty: false }, (row) => {
-      const vals = [];
-      for (let c = 1; c <= row.cellCount; c++) {
-        vals.push(cellValueToString(row.getCell(c).value));
-      }
-      if (vals.some((v) => v !== '')) rawMatrix.push(vals);
+    const readMatrix = (sheet) => {
+      const m = [];
+      sheet.eachRow({ includeEmpty: false }, (row) => {
+        const vals = [];
+        for (let c = 1; c <= row.cellCount; c++) {
+          vals.push(cellValueToString(row.getCell(c).value));
+        }
+        if (vals.some((v) => v !== '')) m.push(vals);
+      });
+      return m;
+    };
+
+    const candidates = nonEmpty.map((sheet) => {
+      const matrix = readMatrix(sheet);
+      const headerIdx = matrix.length > 0 ? findHeaderRowIndex(matrix) : 0;
+      const headerTokens = matrix.length > 0
+        ? matrix[headerIdx].map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h))
+        : [];
+      const score = ['medicine_name', 'current_stock', 'min_reorder_level']
+        .reduce((n, req) => n + (headerTokens.includes(req) ? 1 : 0), 0);
+      return { sheet, matrix, headerIdx, headerTokens, score };
     });
+    candidates.sort((a, b) => b.score - a.score);
+    const chosen = candidates[0];
+    const { matrix: rawMatrix, headerIdx, headerTokens: rawHeaders } = chosen;
     if (rawMatrix.length === 0) return { headers: [], rows: [], csvText: '' };
 
-    const headerIdx = findHeaderRowIndex(rawMatrix);
-    const rawHeaders = rawMatrix[headerIdx].map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h));
     const rows = [];
     for (let i = headerIdx + 1; i < rawMatrix.length; i++) {
       const cols = rawMatrix[i];
       if (cols.every((c) => !c)) continue;
       const obj = {};
       rawHeaders.forEach((h, idx) => {
-        if (h) obj[h] = cols[idx] !== undefined ? cols[idx] : '';
+        // First non-empty value wins, matching the CSV path — otherwise the same
+        // file produced different data depending on whether it was .csv or .xlsx.
+        if (h && (obj[h] === undefined || obj[h] === '')) obj[h] = cols[idx] !== undefined ? cols[idx] : '';
       });
       rows.push(obj);
     }
     return { headers: rawHeaders.filter(Boolean), rows, csvText: rowsToCsvText(rows) };
   }
 
-  const text = buf ? buf.toString('utf8') : String(csv_text || '');
+  const text = buf ? decodeTextBuffer(buf) : String(csv_text || '');
   if (/<table[\s>]/i.test(text) && /<tr[\s>]/i.test(text)) {
     const htmlMatrix = parseHtmlTableMatrix(text);
     if (htmlMatrix.length > 0) {
@@ -385,7 +527,7 @@ async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename
         if (cols.every((c) => !c)) continue;
         const obj = {};
         rawHeaders.forEach((h, idx) => {
-          if (h) obj[h] = cols[idx] !== undefined ? cols[idx] : '';
+          if (h && (obj[h] === undefined || obj[h] === '')) obj[h] = cols[idx] !== undefined ? cols[idx] : '';
         });
         rows.push(obj);
       }
@@ -404,12 +546,14 @@ function parseSingleSchemeTier(tierText) {
   const minPlusPct = t.match(/^(\d+)\s*\+\s*(\d+(?:\.\d+)?)\s*%$/);
   if (minPlusPct) {
     const buy = Math.max(0, Number(minPlusPct[1]));
-    const pct = clampPct(minPlusPct[2]);
+    // A scheme can legitimately be 100% (full free-goods offer), so the TD/CD
+    // cap of 95 does not apply here.
+    const pct = clampPct(minPlusPct[2], 100);
     return buy > 0 || pct > 0 ? { scheme_buy: buy, scheme_free: 0, scheme_pct: pct, scheme_label: buy > 0 ? `${buy}+${pct}%` : `${pct}%` } : null;
   }
   const pctMatch = t.match(/(\d+(?:\.\d+)?)\s*%/);
   if (pctMatch) {
-    const pct = clampPct(pctMatch[1]);
+    const pct = clampPct(pctMatch[1], 100);
     return pct > 0 ? { scheme_buy: 0, scheme_free: 0, scheme_pct: pct, scheme_label: `${pct}%` } : null;
   }
   const plusMatch = t.match(/(\d+)\s*\+\s*(\d+)/);
@@ -422,9 +566,9 @@ function parseSingleSchemeTier(tierText) {
 }
 
 function parseSchemeTiers(rawScheme, explicitBuy = 0, explicitFree = 0, explicitPct = 0) {
-  const buy = Math.max(0, Math.floor(Number(explicitBuy) || 0));
-  const free = Math.max(0, Math.floor(Number(explicitFree) || 0));
-  const pct = clampPct(explicitPct);
+  const buy = Math.max(0, Math.floor(toNum(explicitBuy, 0)));
+  const free = Math.max(0, Math.floor(toNum(explicitFree, 0)));
+  const pct = clampPct(explicitPct, 100);
   const text = String(rawScheme || '').trim();
   const parsedTiers = text
     ? text.split(/[,;/|]+/).map(parseSingleSchemeTier).filter(Boolean)
@@ -477,18 +621,25 @@ function evalTierAtQty(tier, qty, netRateBeforeScheme) {
 }
 
 function computeOfferEffectiveCost(offer, orderQty) {
-  const qty = Math.max(1, Math.floor(Number(orderQty) || 1));
-  const rawPtr = Math.max(0, Number(offer.ptr_rate) || 0);
-  const hiddenPtr = Math.max(0, Number(offer.hidden_ptr) || 0);
-  const netRateFallback = Math.max(0, Number(offer.net_rate) || 0);
+  const qty = Math.max(1, Math.floor(toNum(orderQty, 1) || 1));
+  const rawPtr = Math.max(0, toNum(offer.ptr_rate, 0));
+  const hiddenPtr = Math.max(0, toNum(offer.hidden_ptr, 0));
+  const netRateFallback = Math.max(0, toNum(offer.net_rate, 0));
   const basePtr = (hiddenPtr > 0 && (rawPtr === 0 || hiddenPtr < rawPtr))
     ? hiddenPtr
     : (rawPtr > 0 ? rawPtr : netRateFallback);
-  const mrp = Math.max(0, Number(offer.mrp) || 0);
+  const mrp = Math.max(0, toNum(offer.mrp, 0));
+  // Indian GST slabs stop at 28%. Anything larger is a data-entry error and
+  // would silently multiply the payable by a absurd factor.
+  const gstPct = Math.min(28, Math.max(0, toNum(offer.gst_pct, 0)));
   const tdPct = clampPct(offer.td_pct);
   const cdPct = clampPct(offer.cd_pct);
   const scheme = parseSchemeSpec(offer.scheme, offer.scheme_buy, offer.scheme_free, offer.scheme_pct);
   const tiers = scheme.tiers || [];
+
+  // A quote with no readable PTR is not "free" — it is unpriceable. Returning a
+  // Rs.0 cost here used to make it win every lowest-cost comparison.
+  const priced = basePtr > 0;
 
   const afterTd = basePtr * (1 - tdPct / 100);
   const netRateBeforeScheme = afterTd * (1 - cdPct / 100);
@@ -525,16 +676,28 @@ function computeOfferEffectiveCost(offer, orderQty) {
   const billedTotal = best.billedLineOverride !== null ? best.billedLineOverride : round2(qty * netRateBeforeScheme);
   const grossTotal = round2(qty * (rawPtr || basePtr));
 
+  // PTR is GST-exclusive while MRP is GST-inclusive, so the invoice you actually
+  // pay is billed + GST. Profit is therefore taxable sales minus taxable
+  // purchases: MRP/(1+gst) − billed.
+  const gstAmount = round2((billedTotal * gstPct) / 100);
+  const payableTotal = round2(billedTotal + gstAmount);
+
   return {
+    priced,
     ptr_rate: round2(rawPtr || basePtr),
     hidden_ptr: round2(hiddenPtr),
     mrp: round2(mrp),
+    gst_pct: round2(gstPct),
+    gst_amount: gstAmount,
     td_pct: round2(tdPct),
     cd_pct: round2(cdPct),
     scheme_buy: activeTier.scheme_buy || 0,
     scheme_free: activeTier.scheme_free || 0,
     scheme_pct: round2(activeTier.scheme_pct || 0),
-    scheme: best.applied ? activeTier.scheme_label : scheme.scheme_label,
+    // Only an actually-earned scheme may be advertised. Printing the full label
+    // when the qty never reached the threshold put "10+1" on POs that paid for
+    // 10 and received 0 free.
+    scheme: best.applied ? activeTier.scheme_label : '',
     raw_scheme: String(offer.scheme || scheme.scheme_label || ''),
     scheme_applied: best.applied,
     scheme_nudge: schemeNudge,
@@ -546,7 +709,7 @@ function computeOfferEffectiveCost(offer, orderQty) {
     effective_unit_cost: round2(best.effectiveUnitCost),
     gross_line_cost: grossTotal,
     billed_line_cost: billedTotal,
-    estimated_line_cost: billedTotal,
+    estimated_line_cost: payableTotal,
   };
 }
 
@@ -574,6 +737,7 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
   let grossTotal = 0;
   let netTotal = 0;
   let mrpTotal = 0;
+  let taxableRetailTotal = 0;
   let expectedProfitTotal = 0;
   let totalSavings = 0;
   let totalUnits = 0;
@@ -605,38 +769,46 @@ function groupPlanByDistributor(lineItems, lookup, meta) {
       });
     }
     const g = groups.get(groupKey);
-    const lineMrpVal = Number(item.expected_retail_value_inr || (item.mrp > 0 ? round2(item.mrp * (item.total_received_units || item.order_qty || 0)) : 0));
-    const lineProfit = Number(item.expected_profit_inr || (lineMrpVal > 0 ? round2(Math.max(0, lineMrpVal - Number(item.estimated_line_cost || 0))) : 0));
-    g.total_units += Number(item.order_qty || 0);
-    g.total_free_units += Number(item.free_units || 0);
-    g.gross_total_inr = round2(g.gross_total_inr + Number(item.gross_line_cost || 0));
-    g.estimated_total_inr = round2(g.estimated_total_inr + Number(item.estimated_line_cost || 0));
+    const lineMrpVal = toNum(item.expected_retail_value_inr, item.mrp > 0 ? round2(item.mrp * (toNum(item.total_received_units, toNum(item.order_qty, 0)) ?? 0)) : 0) ?? 0;
+    const gstPct = toNum(item.gst_pct, 0) ?? 0;
+    const taxableLineRetail = lineMrpVal > 0 ? round2(lineMrpVal / (1 + gstPct / 100)) : 0;
+    // `??` not `||`: a genuine zero profit is a fact, not a missing value.
+    const lineProfit = item.expected_profit_inr !== undefined && item.expected_profit_inr !== null
+      ? toNum(item.expected_profit_inr, 0) ?? 0
+      : (taxableLineRetail > 0 ? round2(taxableLineRetail - (toNum(item.billed_line_cost, toNum(item.estimated_line_cost, 0)) ?? 0)) : 0);
+    g.total_units += toNum(item.order_qty, 0) ?? 0;
+    g.total_free_units += toNum(item.free_units, 0) ?? 0;
+    g.gross_total_inr = round2(g.gross_total_inr + (toNum(item.gross_line_cost, 0) ?? 0));
+    g.estimated_total_inr = round2(g.estimated_total_inr + (toNum(item.estimated_line_cost, 0) ?? 0));
     g.below_min_order = g.min_order_inr > 0 && g.estimated_total_inr < g.min_order_inr;
     g.mrp_total_inr = round2(g.mrp_total_inr + lineMrpVal);
+    g.taxable_retail_inr = round2((g.taxable_retail_inr || 0) + taxableLineRetail);
     g.expected_profit_inr = round2(g.expected_profit_inr + lineProfit);
-    g.profit_margin_pct = g.mrp_total_inr > 0 ? round2((g.expected_profit_inr / g.mrp_total_inr) * 100) : 0;
-    g.total_savings_inr = round2(g.total_savings_inr + Number(item.savings_inr || 0));
+    g.profit_margin_pct = g.taxable_retail_inr > 0 ? round2((g.expected_profit_inr / g.taxable_retail_inr) * 100) : 0;
+    g.total_savings_inr = round2(g.total_savings_inr + (toNum(item.savings_inr, 0) ?? 0));
     g.items.push(item);
 
-    totalUnits += Number(item.order_qty || 0);
-    grossTotal = round2(grossTotal + Number(item.gross_line_cost || 0));
-    netTotal = round2(netTotal + Number(item.estimated_line_cost || 0));
+    totalUnits += toNum(item.order_qty, 0) ?? 0;
+    grossTotal = round2(grossTotal + (toNum(item.gross_line_cost, 0) ?? 0));
+    netTotal = round2(netTotal + (toNum(item.estimated_line_cost, 0) ?? 0));
     mrpTotal = round2(mrpTotal + lineMrpVal);
+    taxableRetailTotal = round2(taxableRetailTotal + taxableLineRetail);
     expectedProfitTotal = round2(expectedProfitTotal + lineProfit);
-    totalSavings = round2(totalSavings + Number(item.savings_inr || 0));
+    totalSavings = round2(totalSavings + (toNum(item.savings_inr, 0) ?? 0));
   }
 
   return {
     generated_at_ist: meta.generated_at_ist || nowIstIso(),
-    total_items_scanned: Number(meta.total_items_scanned || 0),
-    low_stock_items_count: Number(meta.low_stock_items_count || lineItems.length),
-    skipped_above_threshold_count: Number(meta.skipped_above_threshold_count || 0),
+    total_items_scanned: toNum(meta.total_items_scanned, 0) ?? 0,
+    low_stock_items_count: meta.low_stock_items_count ?? lineItems.length,
+    skipped_above_threshold_count: toNum(meta.skipped_above_threshold_count, 0) ?? 0,
     total_units: totalUnits,
     gross_total_inr: grossTotal,
     net_total_inr: netTotal,
     mrp_total_inr: mrpTotal,
+    taxable_retail_inr: taxableRetailTotal,
     expected_profit_inr: expectedProfitTotal,
-    profit_margin_pct: mrpTotal > 0 ? round2((expectedProfitTotal / mrpTotal) * 100) : 0,
+    profit_margin_pct: taxableRetailTotal > 0 ? round2((expectedProfitTotal / taxableRetailTotal) * 100) : 0,
     total_savings_inr: totalSavings,
     warnings: Array.isArray(meta.warnings) ? meta.warnings : [],
     items: lineItems,
@@ -691,18 +863,27 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     if (!medicineName) continue;
     const itemCode = String(row.item_code || '').trim();
     const packSize = String(row.pack_size || '').trim();
-    const currentStock = Number(row.current_stock ?? 0);
-    const minReorder = Number(row.min_reorder_level ?? 0);
+    // Blank means zero (a low-stock row with no figure is treated as empty), but a
+    // present-and-unreadable value ("N/A", "₹224") is a broken export and must not
+    // silently become NaN, which used to drop the medicine from the PO with no warning.
+    const rawStock = row.current_stock;
+    const stockMissing = rawStock === null || rawStock === undefined || String(rawStock).trim() === '';
+    const currentStock = stockMissing ? 0 : toNum(rawStock, null);
+    const minReorder = toNum(row.min_reorder_level, 0) ?? 0;
+    if (currentStock === null) {
+      warnings.push(`${medicineName}: Stock value "${rawStock}" is not a number — skipped. Fix the export and re-run.`);
+      continue;
+    }
     if (currentStock > minReorder) {
       skippedAboveThreshold += 1;
       continue;
     }
 
-    const salesLast30d = Number(row.sales_last_30d || 0);
-    const rawDaily = Number(row.avg_daily_sales || 0);
+    const salesLast30d = toNum(row.sales_last_30d, 0) ?? 0;
+    const rawDaily = toNum(row.avg_daily_sales, 0) ?? 0;
     const avgDaily = rawDaily > 0 ? rawDaily : (salesLast30d > 0 ? round2(salesLast30d / 30) : 0);
     const targetStock = Math.max(minReorder * 2, Math.ceil(avgDaily * 21));
-    let orderQty = Math.max(1, targetStock - currentStock);
+    let orderQty = Math.max(1, Math.ceil(targetStock - currentStock));
 
     const codeKey = itemCode.toLowerCase();
     const medKey = normalizeMedKey(medicineName);
@@ -729,8 +910,19 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       if (mMed && offersByMed.has(mMed)) offersByMed.get(mMed).forEach((o) => addCandidate(o, 0.97));
     }
 
+    const refPtrForFilter = toNum(row.ptr_rate, 0) ?? 0;
+    const isPromoPlaceholder = (off) => {
+      const mName = String(off.medicine_name || '').trim();
+      if (/\s%$/.test(mName)) return true;
+      const p = toNum(off.ptr_rate, 0) ?? 0;
+      const hp = toNum(off.hidden_ptr, 0) ?? 0;
+      const effPtr = hp > 0 ? Math.min(p || hp, hp) : p;
+      return effPtr > 0 && effPtr < 0.5 && refPtrForFilter >= 5;
+    };
+
     if (activeOfferList.length > 0) {
       for (const off of activeOfferList) {
+        if (isPromoPlaceholder(off)) continue;
         const key = String(off.distributor_name || '').trim().toLowerCase();
         const existing = candidateMap.get(key);
         if (existing && existing._matchScore >= 0.98) continue;
@@ -746,14 +938,15 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         item_code: itemCode,
         medicine_name: medicineName,
         pack_size: packSize,
-        mrp: Number(row.mrp || 0),
-        ptr_rate: Number(row.ptr_rate || 0),
-        td_pct: Number(row.td_pct || 0),
-        cd_pct: Number(row.cd_pct || 0),
+        mrp: toNum(row.mrp, 0) ?? 0,
+        ptr_rate: toNum(row.ptr_rate, 0) ?? 0,
+        td_pct: toNum(row.td_pct, 0) ?? 0,
+        cd_pct: toNum(row.cd_pct, 0) ?? 0,
+        gst_pct: toNum(row.gst_pct, 0) ?? 0,
         scheme: row.scheme || '',
-        scheme_buy: Number(row.scheme_buy || 0),
-        scheme_free: Number(row.scheme_free || 0),
-        scheme_pct: Number(row.scheme_pct || 0),
+        scheme_buy: toNum(row.scheme_buy, 0) ?? 0,
+        scheme_free: toNum(row.scheme_free, 0) ?? 0,
+        scheme_pct: toNum(row.scheme_pct, 0) ?? 0,
         in_stock: row.in_stock === undefined ? 1 : (String(row.in_stock) === '0' || String(row.in_stock).toLowerCase() === 'false' ? 0 : 1),
       });
     }
@@ -766,8 +959,8 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         item_code: itemCode,
         medicine_name: medicineName,
         pack_size: packSize,
-        mrp: Number(row.mrp || 0),
-        ptr_rate: Number(row.ptr_rate || 0),
+        mrp: toNum(row.mrp, 0) ?? 0,
+        ptr_rate: toNum(row.ptr_rate, 0) ?? 0,
         td_pct: 0,
         cd_pct: 0,
         scheme_buy: 0,
@@ -780,39 +973,47 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
 
     const evaluatedQuotes = rawCandidates.map((cand) => {
       const distInfo = matchDistributorRecord(lookup, cand.distributor_name, cand.distributor_id);
-      const effectiveCd = Math.max(Number(cand.cd_pct || 0), Number(distInfo?.default_cd_pct || 0));
+      const effectiveCd = Math.max(toNum(cand.cd_pct, 0) ?? 0, toNum(distInfo?.default_cd_pct, 0) ?? 0);
       const calc = computeOfferEffectiveCost({ ...cand, cd_pct: effectiveCd }, orderQty);
       const rawAvail = cand.available_qty !== undefined && cand.available_qty !== '' && cand.available_qty !== null
-        ? Number(cand.available_qty)
+        ? toNum(cand.available_qty, NaN)
         : -1;
       const availQty = Number.isFinite(rawAvail) ? Math.floor(rawAvail) : -1;
-      const inStock = Number(cand.in_stock ?? 1) !== 0 && availQty !== 0;
-      const isMapped = Boolean(distInfo) && Number(cand.is_mapped ?? 1) !== 0;
+      const inStock = toNum(cand.in_stock, 1) !== 0 && availQty !== 0;
+      const isMapped = Boolean(distInfo) && toNum(cand.is_mapped, 1) !== 0;
       return {
         offer_id: cand.offer_id || '',
         distributor_id: distInfo ? distInfo.distributor_id : (cand.distributor_id || 'UNMAPPED'),
-        distributor_name: distInfo ? distInfo.distributor_name : String(cand.distributor_name).trim(),
+        distributor_name: distInfo ? distInfo.distributor_name : String(cand.distributor_name || '').trim(),
         medicine_name: String(cand.medicine_name || ''),
         pack_size: String(cand.pack_size || ''),
-        net_rate: Number(cand.net_rate || 0),
+        net_rate: toNum(cand.net_rate, 0) ?? 0,
         pharmarack_store_id: String(cand.pharmarack_store_id || distInfo?.pharmarack_store_id || ''),
         pharmarack_product_code: String(cand.pharmarack_product_code || ''),
-        gst_pct: Number(cand.gst_pct || 0),
-        hidden_ptr: Number(cand.hidden_ptr || 0),
-        priority_id: Number(cand.priority_id || distInfo?.priority || 999),
-        lead_time_days: distInfo ? Number(distInfo.lead_time_days || 1) : 1,
+        gst_pct: toNum(cand.gst_pct, 0) ?? 0,
+        hidden_ptr: toNum(cand.hidden_ptr, 0) ?? 0,
+        priority_id: toNum(cand.priority_id, toNum(distInfo?.priority, 999)) ?? 999,
+        lead_time_days: distInfo ? (toNum(distInfo.lead_time_days, 1) ?? 1) : 1,
         is_mapped: isMapped,
         in_stock: inStock,
         available_qty: availQty,
         ...calc,
-        mrp: round2(calc.mrp || row.mrp || 0),
+        mrp: round2(calc.mrp || toNum(row.mrp, 0) || 0),
       };
     });
 
     const onlyMapped = opts.onlyMappedDistributors !== false;
-    const eligibleQuotes = onlyMapped
-      ? evaluatedQuotes.filter((q) => q.is_mapped)
-      : evaluatedQuotes;
+    let eligibleQuotes = (onlyMapped ? evaluatedQuotes.filter((q) => q.is_mapped) : evaluatedQuotes).slice();
+
+    // A quote with no readable PTR is unpriceable. It must never beat a priced
+    // quote by presenting itself as Rs.0 — only keep it when there is no
+    // alternative, so the item still reaches the owner instead of vanishing.
+    const priceable = eligibleQuotes.filter((q) => q.priced !== false);
+    if (priceable.length > 0 && priceable.length < eligibleQuotes.length) {
+      const dropped = eligibleQuotes.filter((q) => q.priced === false).map((q) => q.distributor_name);
+      warnings.push(`${medicineName}: Ignored unpriceable quote(s) from ${dropped.join(', ')} — no valid PTR.`);
+      eligibleQuotes = priceable;
+    }
 
     if (onlyMapped && eligibleQuotes.length === 0) {
       const hadNonMapped = evaluatedQuotes.some((q) => q.distributor_name !== 'Unassigned Distributor');
@@ -827,7 +1028,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         is_mapped: false,
         in_stock: true,
         available_qty: -1,
-        ...computeOfferEffectiveCost({ ptr_rate: Number(row.ptr_rate || 0), mrp: Number(row.mrp || 0) }, orderQty),
+        ...computeOfferEffectiveCost({ ptr_rate: toNum(row.ptr_rate, 0) ?? 0, mrp: toNum(row.mrp, 0) ?? 0, gst_pct: toNum(row.gst_pct, 0) ?? 0 }, orderQty),
       });
     }
 
@@ -835,6 +1036,9 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     const pool = inStockQuotes.length > 0 ? inStockQuotes : eligibleQuotes;
     if (inStockQuotes.length === 0 && pool.length > 0 && pool[0].distributor_name !== 'Unassigned Distributor') {
       warnings.push(`${medicineName}: All mapped distributors reported out-of-stock; kept lowest mapped rate as fallback.`);
+    }
+    if (pool.length > 0 && pool[0].priced === false) {
+      warnings.push(`${medicineName}: No valid PTR anywhere — order will be placed, but cost and profit cannot be calculated.`);
     }
 
     pool.sort((a, b) => {
@@ -868,37 +1072,55 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       }
     }
 
-    const worstInPool = pool[pool.length - 1];
     let remainingToAllocate = orderQty;
     const allocations = [];
+    // When every quote reported out of stock we still order from the cheapest one
+    // (existing behaviour), but availability must not be enforced in that case.
+    const ignoreAvailability = inStockQuotes.length === 0;
 
     for (let idx = 0; idx < pool.length && remainingToAllocate > 0; idx++) {
       const cand = pool[idx];
-      const cap = cand.available_qty >= 0 ? cand.available_qty : remainingToAllocate;
-      if (cap <= 0 && pool.length > 1 && idx < pool.length - 1) continue;
-      const allocQty = cand.available_qty >= 0 ? Math.min(remainingToAllocate, Math.max(1, cap)) : remainingToAllocate;
+      // Never order from a party that reported zero stock. The old code forced at
+      // least one unit and could strand the rest of the order.
+      if (!ignoreAvailability && cand.available_qty === 0) continue;
+      const unlimited = ignoreAvailability || cand.available_qty < 0;
+      const allocQty = unlimited ? remainingToAllocate : Math.min(remainingToAllocate, cand.available_qty);
+      if (allocQty <= 0) continue;
       const allocCalc = computeOfferEffectiveCost({ ...cand, scheme: cand.raw_scheme || cand.scheme }, allocQty);
       allocations.push({ cand, allocQty, allocCalc });
       remainingToAllocate -= allocQty;
-      if (cand.available_qty < 0) break;
+      if (unlimited) break;
     }
 
     if (remainingToAllocate > 0) {
       warnings.push(`${medicineName}: Short by ${remainingToAllocate} unit(s) across all in-stock distributors.`);
+    }
+    if (allocations.length === 0) {
+      warnings.push(`${medicineName}: No supplier could fulfil this line — nothing was ordered.`);
+      continue;
     }
 
     allocations.forEach(({ cand, allocQty, allocCalc }, splitIdx) => {
       if (cand.distributor_id === 'UNMAPPED' && cand.distributor_name !== 'Unassigned Distributor') {
         warnings.push(`${cand.distributor_name} (${medicineName}) is not in Distributor Master yet.`);
       }
-      const baselineUnitCost = pool.length > 1
-        ? Math.max(worstInPool.effective_unit_cost, allocCalc.ptr_rate)
-        : Math.max(allocCalc.ptr_rate, allocCalc.effective_unit_cost);
+      // Compare against the next real alternative at the SAME quantity so the
+      // saving is apples-to-apples. The old code used the most expensive quote in
+      // the pool, which inflated every saving.
+      const otherCand = pool.find((q) => q !== cand);
+      const baselineUnitCost = otherCand
+        ? computeOfferEffectiveCost({ ...otherCand, scheme: otherCand.raw_scheme || otherCand.scheme }, allocQty).effective_unit_cost
+        : allocCalc.ptr_rate;
       const savingsInr = round2(Math.max(0, (baselineUnitCost - allocCalc.effective_unit_cost) * allocCalc.total_received_units));
-      const itemMrp = round2(allocCalc.mrp || row.mrp || 0);
+      const itemMrp = round2(allocCalc.mrp || toNum(row.mrp, 0) || 0);
+      const gstPct = allocCalc.gst_pct || 0;
       const retailVal = itemMrp > 0 ? round2(itemMrp * allocCalc.total_received_units) : 0;
-      const expectedProfit = retailVal > 0 ? round2(Math.max(0, retailVal - allocCalc.estimated_line_cost)) : 0;
-      const profitMarginPct = retailVal > 0 ? round2((expectedProfit / retailVal) * 100) : 0;
+      // MRP includes GST, PTR does not. Grossing the retail value down to its
+      // taxable part keeps profit honest; losses stay visible instead of being
+      // clamped to zero, because a negative margin is a data error worth seeing.
+      const taxableRetail = retailVal > 0 ? round2(retailVal / (1 + gstPct / 100)) : 0;
+      const expectedProfit = taxableRetail > 0 ? round2(taxableRetail - allocCalc.billed_line_cost) : 0;
+      const profitMarginPct = taxableRetail > 0 ? round2((expectedProfit / taxableRetail) * 100) : 0;
       const splitTag = allocations.length > 1
         ? `Split ${splitIdx + 1}/${allocations.length}${cand.available_qty >= 0 ? ` (max ${cand.available_qty} avail)` : ' (fallback)'}`
         : '';
@@ -910,7 +1132,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       const candPackCount = extractPackCount(cand.pack_size, cand.medicine_name);
       let packWarning = '';
       if (rowPackCount > 0 && candPackCount > 0 && rowPackCount !== candPackCount && cand.distributor_name !== 'Unassigned Distributor') {
-        packWarning = `Pack mismatch: Samarth ${packSize || rowPackCount} vs ${cand.distributor_name} ${cand.pack_size || candPackCount}`;
+        packWarning = `Pack mismatch: Samarth ${packSize || rowPackCount} vs ${cand.distributor_name} ${cand.pack_size || candPackCount} — quantities are NOT converted, verify the unit before ordering.`;
         warnings.push(`${medicineName}: ${packWarning}`);
       }
 
@@ -921,7 +1143,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         pack_size: packSize,
         offer_pack_size: cand.pack_size || '',
         pack_warning: packWarning,
-        net_rate: Number(cand.net_rate || 0),
+        net_rate: toNum(cand.net_rate, 0) ?? 0,
         current_stock: currentStock,
         min_reorder_level: minReorder,
         sales_last_30d: salesLast30d,
@@ -933,10 +1155,12 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         selected_distributor_name: cand.distributor_name,
         pharmarack_store_id: cand.pharmarack_store_id || '',
         pharmarack_product_code: cand.pharmarack_product_code || '',
-        gst_pct: Number(cand.gst_pct || 0),
-        hidden_ptr: Number(cand.hidden_ptr || 0),
-        priority_id: Number(cand.priority_id || 0),
+        gst_pct: gstPct,
+        gst_amount: allocCalc.gst_amount,
+        hidden_ptr: toNum(cand.hidden_ptr, 0) ?? 0,
+        priority_id: toNum(cand.priority_id, 0) ?? 0,
         is_mapped: cand.is_mapped !== false,
+        priced: allocCalc.priced !== false,
         ptr_rate: allocCalc.ptr_rate,
         mrp: itemMrp,
         td_pct: allocCalc.td_pct,
@@ -952,6 +1176,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         total_received_units: allocCalc.total_received_units,
         effective_unit_cost: allocCalc.effective_unit_cost,
         gross_line_cost: allocCalc.gross_line_cost,
+        billed_line_cost: allocCalc.billed_line_cost,
         estimated_line_cost: allocCalc.estimated_line_cost,
         expected_retail_value_inr: retailVal,
         expected_profit_inr: expectedProfit,
@@ -984,11 +1209,22 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
   for (const u of (lineUpdates || [])) {
     if (u && u.line_id) updateMap.set(u.line_id, u);
   }
+  const recalcWarnings = [];
 
   const existingItems = Array.isArray(plan.items) ? plan.items : [];
   const nextItems = existingItems.map((item) => {
     const patch = updateMap.get(item.line_id);
-    const nextQty = patch && patch.order_qty !== undefined ? Math.max(1, Math.floor(Number(patch.order_qty) || 1)) : item.order_qty;
+    let nextQty = item.order_qty;
+    if (patch && patch.order_qty !== undefined) {
+      const parsed = toNum(patch.order_qty, NaN);
+      if (!Number.isFinite(parsed) || parsed < 1) {
+        // A bad quantity used to be silently coerced to 1, quietly ordering the
+        // wrong amount. Keep the existing quantity and say so.
+        recalcWarnings.push(`${item.medicine_name}: ignored invalid order_qty "${patch.order_qty}".`);
+      } else {
+        nextQty = Math.max(1, Math.floor(parsed));
+      }
+    }
     const requestedDist = patch && patch.selected_distributor_name ? String(patch.selected_distributor_name).trim() : item.selected_distributor_name;
 
     const quotes = Array.isArray(item.quotes) ? item.quotes : [];
@@ -1003,14 +1239,28 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
       ...computeOfferEffectiveCost({ ...item, scheme: item.raw_scheme || item.scheme }, nextQty),
     };
 
+    if (picked.is_mapped === false && picked.distributor_name !== 'Unassigned Distributor') {
+      recalcWarnings.push(`${item.medicine_name}: moved to ${picked.distributor_name}, which is not a mapped distributor.`);
+    }
+    const pickedAvail = toNum(picked.available_qty, -1);
+    if (pickedAvail >= 0 && nextQty > pickedAvail) {
+      recalcWarnings.push(`${item.medicine_name}: ${picked.distributor_name} has only ${pickedAvail} unit(s) available but ${nextQty} were requested.`);
+    }
+
     const inStockQuotes = recalculatedQuotes.filter((q) => q.in_stock);
     const pool = inStockQuotes.length > 0 ? inStockQuotes : recalculatedQuotes;
-    const maxEff = pool.length > 0 ? Math.max(...pool.map((q) => q.effective_unit_cost), picked.ptr_rate) : picked.ptr_rate;
-    const savingsInr = round2(Math.max(0, (maxEff - picked.effective_unit_cost) * picked.total_received_units));
+    const other = pool.find((q) => q.distributor_name !== picked.distributor_name);
+    const baselineUnitCost = other
+      ? other.effective_unit_cost
+      : picked.ptr_rate;
+    const savingsInr = round2(Math.max(0, (baselineUnitCost - picked.effective_unit_cost) * (picked.total_received_units || nextQty)));
     const itemMrp = round2(picked.mrp || item.mrp || 0);
-    const retailVal = itemMrp > 0 ? round2(itemMrp * picked.total_received_units) : 0;
-    const expectedProfit = retailVal > 0 ? round2(Math.max(0, retailVal - picked.estimated_line_cost)) : 0;
-    const profitMarginPct = retailVal > 0 ? round2((expectedProfit / retailVal) * 100) : 0;
+    const gstPct = toNum(picked.gst_pct ?? item.gst_pct, 0) ?? 0;
+    const retailVal = itemMrp > 0 ? round2(itemMrp * (picked.total_received_units || nextQty)) : 0;
+    const taxableRetail = retailVal > 0 ? round2(retailVal / (1 + gstPct / 100)) : 0;
+    const billedCost = toNum(picked.billed_line_cost, toNum(picked.estimated_line_cost, 0)) ?? 0;
+    const expectedProfit = taxableRetail > 0 ? round2(taxableRetail - billedCost) : 0;
+    const profitMarginPct = taxableRetail > 0 ? round2((expectedProfit / taxableRetail) * 100) : 0;
 
     return {
       ...item,
@@ -1019,15 +1269,17 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
       selected_distributor_name: picked.distributor_name || requestedDist,
       pharmarack_store_id: picked.pharmarack_store_id || item.pharmarack_store_id || '',
       pharmarack_product_code: picked.pharmarack_product_code || item.pharmarack_product_code || '',
-      gst_pct: Number(picked.gst_pct ?? item.gst_pct ?? 0),
-      hidden_ptr: Number(picked.hidden_ptr ?? item.hidden_ptr ?? 0),
-      priority_id: Number(picked.priority_id ?? item.priority_id ?? 0),
+      gst_pct: toNum(picked.gst_pct ?? item.gst_pct, 0) ?? 0,
+      gst_amount: toNum(picked.gst_amount, 0) ?? 0,
+      hidden_ptr: toNum(picked.hidden_ptr ?? item.hidden_ptr, 0) ?? 0,
+      priority_id: toNum(picked.priority_id ?? item.priority_id, 0) ?? 0,
       is_mapped: picked.is_mapped !== undefined ? picked.is_mapped : item.is_mapped,
       ptr_rate: picked.ptr_rate,
       mrp: itemMrp,
       td_pct: picked.td_pct,
       cd_pct: picked.cd_pct,
       scheme: picked.scheme,
+      raw_scheme: picked.raw_scheme || item.raw_scheme || '',
       scheme_buy: picked.scheme_buy,
       scheme_free: picked.scheme_free,
       scheme_pct: picked.scheme_pct,
@@ -1037,6 +1289,7 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
       total_received_units: picked.total_received_units,
       effective_unit_cost: picked.effective_unit_cost,
       gross_line_cost: picked.gross_line_cost,
+      billed_line_cost: billedCost,
       estimated_line_cost: picked.estimated_line_cost,
       expected_retail_value_inr: retailVal,
       expected_profit_inr: expectedProfit,
@@ -1046,13 +1299,14 @@ function recalculateDraftPlan(plan, distributors, lineUpdates = []) {
     };
   });
 
-  return groupPlanByDistributor(nextItems, lookup, {
+  const grouped = groupPlanByDistributor(nextItems, lookup, {
     generated_at_ist: plan.generated_at_ist || nowIstIso(),
     total_items_scanned: plan.total_items_scanned,
     low_stock_items_count: nextItems.length,
     skipped_above_threshold_count: plan.skipped_above_threshold_count,
-    warnings: plan.warnings || [],
+    warnings: Array.from(new Set([...(plan.warnings || []), ...recalcWarnings])),
   });
+  return grouped;
 }
 
 function buildPharmarackCsv(plan, distributorFilter = '') {
@@ -1293,7 +1547,6 @@ function validateAndGenerateDraftFromParsed({ headers, rows, csvText }, sourceLa
   if (!rows || rows.length === 0) {
     throw new GatewayError('Spreadsheet contains a header but no inventory rows', 400, 'NO_ROWS');
   }
-  fs.writeFileSync(LATEST_EXPORT_PATH, csvText || rowsToCsvText(rows), 'utf8');
   const distributors = db.prepare('SELECT * FROM distributor_master WHERE active = 1').all();
   const inactiveDistributors = db.prepare('SELECT distributor_name FROM distributor_master WHERE active = 0').all();
   const offers = db.prepare('SELECT * FROM distributor_offers').all();
@@ -1306,6 +1559,9 @@ function validateAndGenerateDraftFromParsed({ headers, rows, csvText }, sourceLa
     medicineMappings,
   });
   const draft = savePoDraft(plan, sourceLabel);
+  // Written only after the draft is safely stored — previously a failure mid-plan
+  // had already overwritten the "latest export" other flows read from.
+  fs.writeFileSync(LATEST_EXPORT_PATH, csvText || rowsToCsvText(rows), 'utf8');
   return { draft, plan, rows };
 }
 
@@ -1332,11 +1588,18 @@ function upsertOfferRecord(b, distMap = null) {
       distId = distRow ? distRow.distributor_id : '';
     }
   }
-  const keyHash = crypto.createHash('sha1').update(`${distributorName.toLowerCase()}|${normalizeMedKey(medicineName)}`).digest('hex').slice(0, 10).toUpperCase();
+  const rawItemCode = String(b.item_code || b.ProductCode || '').trim();
+  const rawPack = String(b.pack_size || b.Packing || '').trim();
+  // Identity must include the pack (and code) — distributor + name alone made
+  // "Dolo 650 1x10" and "Dolo 650 1x15" the same offer, so the second row
+  // silently overwrote the first on every import.
+  const keyHash = crypto.createHash('sha1')
+    .update(`${distributorName.toLowerCase()}|${normalizeMedKey(medicineName)}|${rawItemCode.toLowerCase()}|${rawPack.toLowerCase()}`)
+    .digest('hex').slice(0, 10).toUpperCase();
   const offerId = b.offer_id || `OFF-${keyHash}`;
   const rawAvail = b.available_qty !== undefined && b.available_qty !== '' && b.available_qty !== null
-    ? Number(b.available_qty)
-    : (b.Stock !== undefined && b.Stock !== '' && b.Stock !== null ? Number(b.Stock) : -1);
+    ? toNum(b.available_qty, NaN)
+    : (b.Stock !== undefined && b.Stock !== '' && b.Stock !== null ? toNum(b.Stock, NaN) : -1);
   const availQty = Number.isFinite(rawAvail) ? Math.floor(rawAvail) : -1;
   const inStock = (b.in_stock === false || b.in_stock === 0 || b.in_stock === '0' || availQty === 0) ? 0 : 1;
   const rawMapped = b.is_mapped !== undefined ? b.is_mapped : b.IsMapped;
@@ -1396,7 +1659,7 @@ function upsertOfferRecord(b, distMap = null) {
     String(b.pharmarack_product_code || b.ProductCode || '').trim(),
     round2(b.gst_pct ?? b.StoreProductGST ?? 0),
     round2(b.hidden_ptr ?? b.HiddenPTR ?? 0),
-    Number(b.priority_id ?? b._priority ?? 0),
+    toNum(b.priority_id ?? b._priority, 0) ?? 0,
     round2(b.net_rate ?? b.NetRate ?? 0),
     String(b.notes || ''),
     nowIstIso()
@@ -1418,28 +1681,39 @@ function importOffersFromParsed({ headers, rows }, fallbackDistributor = '') {
   }
   const distRows = db.prepare('SELECT distributor_id, distributor_name FROM distributor_master').all();
   const distMap = new Map(distRows.map((d) => [d.distributor_name.toLowerCase(), d.distributor_id]));
+  // A distributor rate sheet carries their stock; an inventory export carries the
+  // pharmacy's own. Only the former may cap how much we think they can supply.
+  const looksLikeInventory = (headers || []).some((h) => ['min_reorder_level', 'sales_last_30d', 'avg_daily_sales'].includes(String(h)));
   let imported = 0;
+  let skipped = 0;
   for (const rawRow of rows) {
     const row = mapCanonicalRow(rawRow);
     const distName = String(row.distributor_name || fallbackDistributor || '').trim();
     const medName = String(row.medicine_name || '').trim();
-    const ptr = Number(row.ptr_rate || 0);
-    if (!distName || !medName || !Number.isFinite(ptr) || ptr <= 0) continue;
+    const ptr = toNum(row.ptr_rate, 0) ?? 0;
+    if (!distName || !medName || ptr <= 0) {
+      skipped += 1;
+      continue;
+    }
     upsertOfferRecord({
       distributor_name: distName,
       item_code: row.item_code || '',
       medicine_name: medName,
       pack_size: row.pack_size || '',
-      mrp: row.mrp || 0,
+      mrp: toNum(row.mrp, 0) ?? 0,
       ptr_rate: ptr,
-      td_pct: row.td_pct || 0,
-      cd_pct: row.cd_pct || 0,
+      td_pct: toNum(row.td_pct, 0) ?? 0,
+      cd_pct: toNum(row.cd_pct, 0) ?? 0,
+      gst_pct: toNum(row.gst_pct, 0) ?? 0,
       scheme: row.scheme || '',
       scheme_buy: row.scheme_buy,
       scheme_free: row.scheme_free,
       scheme_pct: row.scheme_pct,
       in_stock: !(String(row.in_stock) === '0' || String(row.in_stock).toLowerCase() === 'false'),
-      available_qty: row.available_qty,
+      // Rate sheets carry a "Stock" column, which the Samarth alias table maps to
+      // current_stock. Leaving it there meant every imported offer looked
+      // unlimited and could drain an order that the supplier only had 5 units of.
+      available_qty: row.available_qty ?? (looksLikeInventory ? undefined : row.current_stock),
       notes: row.notes || 'Rate sheet upload',
     }, distMap);
     imported += 1;
@@ -1447,7 +1721,7 @@ function importOffersFromParsed({ headers, rows }, fallbackDistributor = '') {
   if (imported === 0) {
     throw new GatewayError('No valid medicine rates were found in the uploaded sheet.', 400, 'NO_VALID_OFFERS');
   }
-  return { imported };
+  return { imported, skipped };
 }
 
 async function dispatchDraftToDistributors(openwa, draftId, { distributorName = '', triggeredBy = 'Admin Panel', autoMode = false } = {}) {
@@ -1497,89 +1771,499 @@ async function dispatchDraftToDistributors(openwa, draftId, { distributorName = 
 
   const storeName = profile.store_name || 'Samarth Pharmacy';
   const dispatched = [];
+  const failed = [];
 
   for (const dist of eligible) {
-    const poId = `PO-${istDateOffset(0).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    // Deterministic PO id per (draft, distributor) so a retry after a partial
+    // failure reuses the same id instead of minting a duplicate order.
+    const poId = `PO-${istDateOffset(0).replace(/-/g, '')}-${crypto.createHash('sha1')
+      .update(`${draftId}|${dist.distributor_name}`)
+      .digest('hex').slice(0, 8).toUpperCase()}`;
     const csvFilename = `${poId}.csv`;
+
+    const alreadySent = db.prepare("SELECT status FROM distributor_orders_log WHERE po_id = ? AND status = 'Sent'").get(poId);
+    if (alreadySent) {
+      skipped.push({ distributor_name: dist.distributor_name, reason: 'Already dispatched for this draft' });
+      dispatched.push({ po_id: poId, distributor_name: dist.distributor_name, estimated_total_inr: dist.estimated_total_inr, already_sent: true });
+      continue;
+    }
+
     const csvContent = buildPharmarackCsv(plan, dist.distributor_name);
     fs.writeFileSync(path.join(PO_EXPORT_DIR, csvFilename), csvContent, 'utf8');
     const poCsvUrl = `http://localhost:${PORT}/api/po-sheets/${csvFilename}`;
+    const itemLines = (dist.items || []).map((it, idx) => {
+      const sch = it.scheme ? ` | Sch: ${it.scheme}` : '';
+      const free = it.free_units ? ` (+${it.free_units} free)` : '';
+      return `${idx + 1}. ${it.medicine_name} (${it.pack_size || '-'}) x *${it.order_qty}*${free} | PTR Rs.${it.ptr_rate} | TD ${it.td_pct}% CD ${it.cd_pct}%${sch}`;
+    });
     const lines = [
       `*PURCHASE ORDER (${poId})*`,
       `From: *${storeName}*${profile.drug_license_no ? ` (DL: ${profile.drug_license_no})` : ''}`,
       `To: ${dist.distributor_name}`,
       '',
-      ...(dist.items || []).map((it, idx) => `${idx + 1}. ${it.medicine_name} (${it.pack_size || '-'}) x *${it.order_qty}*${it.free_units ? ` (+${it.free_units} free)` : ''} | PTR Rs.${it.ptr_rate} | TD ${it.td_pct}% CD ${it.cd_pct}% | Sch: ${it.scheme}`),
+      ...itemLines,
       '',
       `Total Units: *${dist.total_units}*${dist.total_free_units ? ` (+${dist.total_free_units} free)` : ''}`,
       `Est. Net Payable: *Rs.${dist.estimated_total_inr}*`,
       'Please reply *CONFIRMED* / *DISPATCHED* with delivery ETA.',
     ];
-    await openwa.sendText(dist.whatsapp_number, lines.join('\n'));
-    db.prepare(`
+
+    // Record the attempt BEFORE sending. A crash or a rate-limit mid-batch then
+    // leaves a trace instead of a PO that went out with no log row at all.
+    const logRow = db.prepare(`
       INSERT INTO distributor_orders_log (
         po_id, batch_run_id, created_at, approved_at, dispatched_at,
         distributor_id, distributor_name, distributor_whatsapp, distributor_email,
         items_json, total_items, total_units, estimated_total_inr,
         dispatch_channel, po_csv_url, status, approved_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OpenWA', ?, 'Sent', ?)
-    `).run(
-      poId,
-      draftId,
-      nowIstIso(),
-      nowIstIso(),
-      nowIstIso(),
-      dist.distributor_id || 'UNMAPPED',
-      dist.distributor_name,
-      normalizePhone(dist.whatsapp_number),
-      dist.email || '',
-      JSON.stringify(dist.items || []),
-      (dist.items || []).length,
-      Number(dist.total_units || 0),
-      Number(dist.estimated_total_inr || 0),
-      poCsvUrl,
-      triggeredBy
-    );
-    dispatched.push({ po_id: poId, distributor_name: dist.distributor_name, estimated_total_inr: dist.estimated_total_inr });
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OpenWA', ?, ?, ?)
+      ON CONFLICT(po_id) DO UPDATE SET
+        status = excluded.status,
+        dispatched_at = excluded.dispatched_at,
+        items_json = excluded.items_json,
+        total_units = excluded.total_units,
+        estimated_total_inr = excluded.estimated_total_inr
+    `);
+
+    try {
+      await openwa.sendText(dist.whatsapp_number, lines.join('\n'));
+      logRow.run(
+        poId, draftId, nowIstIso(), nowIstIso(), nowIstIso(),
+        dist.distributor_id || 'UNMAPPED', dist.distributor_name,
+        normalizePhone(dist.whatsapp_number), dist.email || '',
+        JSON.stringify(dist.items || []), (dist.items || []).length,
+        toNum(dist.total_units, 0) ?? 0, toNum(dist.estimated_total_inr, 0) ?? 0,
+        poCsvUrl, 'Sent', triggeredBy
+      );
+      dispatched.push({ po_id: poId, distributor_name: dist.distributor_name, estimated_total_inr: dist.estimated_total_inr });
+    } catch (err) {
+      // One bad number or a tripped rate-limit must not abandon the rest of the
+      // batch — the owner still needs to know exactly who did and did not get a PO.
+      try {
+        logRow.run(
+          poId, draftId, nowIstIso(), nowIstIso(), null,
+          dist.distributor_id || 'UNMAPPED', dist.distributor_name,
+          normalizePhone(dist.whatsapp_number), dist.email || '',
+          JSON.stringify(dist.items || []), (dist.items || []).length,
+          toNum(dist.total_units, 0) ?? 0, toNum(dist.estimated_total_inr, 0) ?? 0,
+          poCsvUrl, 'Failed', triggeredBy
+        );
+      } catch (logErr) {
+        logActivity('DraftPO-Dispatch', 'error', `Could not record failed send for ${dist.distributor_name}: ${logErr.message}`);
+      }
+      failed.push({ distributor_name: dist.distributor_name, error: err.message });
+      logActivity('DraftPO-Dispatch', 'warn', `PO ${poId} to ${dist.distributor_name} failed: ${err.message}`);
+    }
   }
 
-  const nextDraftStatus = skipped.length > 0 ? 'Partial_Dispatch' : 'Dispatched';
-  db.prepare('UPDATE po_drafts SET status = ?, updated_at = ? WHERE draft_id = ?').run(nextDraftStatus, nowIstIso(), draftId);
-  logActivity('DraftPO-Dispatch', 'success', `${triggeredBy}: Dispatched ${dispatched.length} lowest-cost PO(s) from ${draftId} (saved Rs.${plan.total_savings_inr}, est. profit Rs.${plan.expected_profit_inr || 0})`);
+  let nextDraftStatus = row.status;
+  if (dispatched.length > 0) {
+    nextDraftStatus = (skipped.length > 0 || failed.length > 0) ? 'Partial_Dispatch' : 'Dispatched';
+    db.prepare('UPDATE po_drafts SET status = ?, updated_at = ? WHERE draft_id = ?').run(nextDraftStatus, nowIstIso(), draftId);
+    logActivity('DraftPO-Dispatch', 'success', `${triggeredBy}: Dispatched ${dispatched.length} lowest-cost PO(s) from ${draftId} (saved Rs.${plan.total_savings_inr}, est. profit Rs.${plan.expected_profit_inr || 0})`);
+  }
 
-  if (profile.owner_whatsapp && dispatched.length > 0) {
+  if (profile.owner_whatsapp && (dispatched.length > 0 || failed.length > 0)) {
     const ownerSummary = [
       `*Auto-PO Dispatched (${draftId})*`,
-      `Orders sent to ${dispatched.length} lowest-cost distributor(s):`,
-      ...dispatched.map((d) => `• ${d.distributor_name} (${d.po_id}) — Rs.${d.estimated_total_inr}`),
+      dispatched.length > 0 ? `Orders sent to ${dispatched.length} distributor(s):` : 'No orders were sent.',
+      ...dispatched.filter((d) => !d.already_sent).map((d) => `• ${d.distributor_name} (${d.po_id}) — Rs.${d.estimated_total_inr}`),
       `Savings (CD/TD/Schemes): *Rs.${plan.total_savings_inr || 0}*`,
       plan.expected_profit_inr > 0 ? `Est. Retail Profit: *Rs.${plan.expected_profit_inr}* (${plan.profit_margin_pct}%)` : '',
+      failed.length > 0 ? `FAILED: ${failed.map((f) => `${f.distributor_name} (${f.error})`).join('; ')}` : '',
       skipped.length > 0 ? `Skipped: ${skipped.map((s) => `${s.distributor_name} (${s.reason})`).join('; ')}` : '',
     ].filter(Boolean).join('\n');
-    await openwa.sendText(profile.owner_whatsapp, ownerSummary).catch(() => {});
+    try {
+      await openwa.sendText(profile.owner_whatsapp, ownerSummary);
+    } catch (err) {
+      // Never swallow silently — the owner summary is the only record of a
+      // partial dispatch reaching them.
+      logActivity('DraftPO-Dispatch', 'warn', `Owner summary for ${draftId} could not be sent: ${err.message}`);
+    }
   }
 
-  return { ok: true, status: nextDraftStatus, dispatched, skipped };
+  if (dispatched.length === 0 && failed.length > 0) {
+    if (autoMode) {
+      return { ok: false, status: row.status, dispatched, skipped, failed, reason: failed[0].error };
+    }
+    throw new GatewayError(
+      `PO could not be sent to ${failed[0].distributor_name}: ${failed[0].error}`,
+      502,
+      'DISPATCH_FAILED'
+    );
+  }
+
+  return { ok: failed.length === 0, status: nextDraftStatus, dispatched, skipped, failed };
+}
+
+function applyPharmarackStores(stores, retailerProfile) {
+  const upsertDist = db.prepare(`
+    INSERT INTO distributor_master (
+      distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms,
+      lead_time_days, active, pharmarack_store_id, party_code, priority
+    ) VALUES (?, ?, ?, '', '', 'Pharmarack Mapped', 1, 1, ?, ?, ?)
+    ON CONFLICT(distributor_id) DO UPDATE SET
+      distributor_name = excluded.distributor_name,
+      whatsapp_number = CASE WHEN excluded.whatsapp_number != '' THEN excluded.whatsapp_number ELSE distributor_master.whatsapp_number END,
+      active = 1,
+      pharmarack_store_id = excluded.pharmarack_store_id,
+      party_code = excluded.party_code,
+      priority = excluded.priority
+  `);
+  const mappedMap = new Map();
+  let skippedNonMapped = 0;
+  for (const s of (stores || [])) {
+    const rawMapped = s.IsMapped ?? s.Ismapped ?? s.is_mapped ?? 0;
+    const isMapped = rawMapped === true || Number(rawMapped) === 1;
+    const name = String(s.StoreName || s.distributor_name || '').trim();
+    const storeId = String(s.StoreId ?? s.pharmarack_store_id ?? '').trim();
+    if (!name || !storeId) continue;
+    if (!isMapped) {
+      skippedNonMapped += 1;
+      continue;
+    }
+    const distId = `PR-${storeId}`;
+    const phone = normalizePhone(s.MobileNumber || s.whatsapp_number || '');
+    const partyCode = String(s.PartyCode || '').trim();
+    const priority = Number(s.Priority || 999);
+    const prev = mappedMap.get(distId);
+    if (prev) {
+      if (partyCode && !prev.partyCodes.includes(partyCode)) prev.partyCodes.push(partyCode);
+      if (priority < prev.priority) prev.priority = priority;
+      if (!prev.phone && phone) prev.phone = phone;
+    } else {
+      mappedMap.set(distId, { distId, name, storeId, phone, partyCodes: partyCode ? [partyCode] : [], priority });
+    }
+  }
+  const mappedIds = Array.from(mappedMap.keys());
+  for (const item of mappedMap.values()) {
+    const mergedPartyCode = item.partyCodes.join(' / ');
+    const existingByName = db.prepare('SELECT distributor_id, whatsapp_number FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(item.name);
+    if (existingByName && existingByName.distributor_id !== item.distId) {
+      db.prepare("UPDATE distributor_master SET pharmarack_store_id = ?, party_code = ?, priority = ?, whatsapp_number = CASE WHEN ? != '' THEN ? ELSE whatsapp_number END, active = 1 WHERE distributor_id = ?")
+        .run(item.storeId, mergedPartyCode, item.priority, item.phone, item.phone, existingByName.distributor_id);
+    } else {
+      upsertDist.run(item.distId, item.name, item.phone, item.storeId, mergedPartyCode, item.priority);
+    }
+  }
+  if (mappedIds.length > 0) {
+    const existingPr = db.prepare("SELECT distributor_id FROM distributor_master WHERE distributor_id LIKE 'PR-%'").all();
+    const mappedSet = new Set(mappedIds);
+    for (const r of existingPr) {
+      if (!mappedSet.has(r.distributor_id)) {
+        db.prepare('UPDATE distributor_master SET active = 0 WHERE distributor_id = ?').run(r.distributor_id);
+      }
+    }
+  }
+  let profileSynced = false;
+  const rp = retailerProfile && typeof retailerProfile === 'object' ? retailerProfile : null;
+  if (rp && String(rp.store_name || '').trim()) {
+    const cur = getProfile(true) || {};
+    db.prepare(`
+      UPDATE business_profile SET
+        store_name = ?, owner_name = ?, owner_whatsapp = ?, pharmarack_login_phone = ?,
+        drug_license_no = ?, gstin = ?, address = ?,
+        only_mapped_distributors = 1, auto_dispatch_po = 0, updated_at = ?
+      WHERE id = 1
+    `).run(
+      String(rp.store_name || cur.store_name).trim(),
+      String(rp.owner_name || cur.owner_name).trim(),
+      normalizePhone(cur.owner_whatsapp || rp.owner_whatsapp || ''),
+      normalizePhone(rp.pharmarack_login_phone || cur.pharmarack_login_phone || ''),
+      String(rp.drug_license_no || cur.drug_license_no || '').trim(),
+      String(rp.gstin || cur.gstin || '').trim(),
+      String(rp.address || cur.address || '').trim(),
+      nowIstIso()
+    );
+    profileSynced = true;
+  }
+  logActivity('Pharmarack_Sync', 'success', `Synced ${profileSynced ? 'store profile + ' : ''}${mappedIds.length} mapped Pharmarack distributor(s) (blocked ${skippedNonMapped} non-mapped)`);
+  return { profile_synced: profileSynced, mapped_synced: mappedIds.length, skipped_non_mapped: skippedNonMapped };
+}
+
+function applyPharmarackOffers(offers) {
+  const distRows = db.prepare('SELECT distributor_id, distributor_name FROM distributor_master WHERE active = 1').all();
+  const distMap = new Map(distRows.map((d) => [d.distributor_name.toLowerCase(), d.distributor_id]));
+  let mappedCount = 0;
+  let nonMappedCount = 0;
+  for (const off of (offers || [])) {
+    const isMapped = Number(off.is_mapped ?? off.IsMapped ?? 0) !== 0;
+    if (isMapped) mappedCount += 1;
+    else nonMappedCount += 1;
+    upsertOfferRecord({
+      ...off,
+      is_mapped: isMapped ? 1 : 0,
+      notes: off.notes || (isMapped ? 'Pharmarack Live (Mapped)' : 'Pharmarack Live (Non-Mapped)'),
+    }, distMap);
+  }
+  logActivity('Pharmarack_Sync', 'success', `Synced ${mappedCount} mapped + ${nonMappedCount} non-mapped quote(s) from Pharmarack`);
+  return { mapped: mappedCount, non_mapped: nonMappedCount };
+}
+
+async function regenerateDraftFromLatestExport(trigger, updateDraftId = '') {
+  if (!fs.existsSync(LATEST_EXPORT_PATH)) return null;
+  const parsed = await parseSpreadsheetInput({
+    csv_text: fs.readFileSync(LATEST_EXPORT_PATH, 'utf8'),
+    filename: 'latest_samarth_export.csv',
+  });
+  let resDraft;
+  if (updateDraftId) {
+    const distributors = db.prepare('SELECT * FROM distributor_master WHERE active = 1').all();
+    const inactiveDistributors = db.prepare('SELECT distributor_name FROM distributor_master WHERE active = 0').all();
+    const offers = db.prepare('SELECT * FROM distributor_offers').all();
+    const medicineMappings = db.prepare('SELECT * FROM medicine_mappings').all();
+    const profile = getProfile(true) || {};
+    const plan = buildOptimizedPoPlan(parsed.rows, distributors, offers, {
+      autoUnlockSchemes: Boolean(profile.auto_unlock_schemes),
+      onlyMappedDistributors: profile.only_mapped_distributors !== false,
+      inactiveDistributors,
+      medicineMappings,
+    });
+    db.prepare(`
+      UPDATE po_drafts SET
+        updated_at = ?, total_units = ?, gross_total_inr = ?, net_total_inr = ?, total_savings_inr = ?, plan_json = ?
+      WHERE draft_id = ?
+    `).run(
+      nowIstIso(),
+      Number(plan.total_units || 0),
+      Number(plan.gross_total_inr || 0),
+      Number(plan.net_total_inr || 0),
+      Number(plan.total_savings_inr || 0),
+      JSON.stringify(plan),
+      updateDraftId
+    );
+    resDraft = { draft: db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(updateDraftId), plan };
+  } else {
+    resDraft = validateAndGenerateDraftFromParsed(parsed, trigger);
+  }
+  const planItems = Array.isArray(resDraft.plan?.items) ? resDraft.plan.items : [];
+  const unassignedItems = planItems.filter(
+    (it) => it.selected_distributor_name === 'Unassigned Distributor' || it.selected_distributor_id === 'UNMAPPED',
+  ).length;
+  return {
+    draft: resDraft.draft,
+    plan: resDraft.plan,
+    matched_items: planItems.length - unassignedItems,
+    unassigned_items: unassignedItems,
+  };
+}
+
+function collectDraftKeywords(draftRow = null) {
+  const draft = draftRow || db.prepare('SELECT plan_json FROM po_drafts ORDER BY created_at DESC LIMIT 1').get();
+  if (!draft) return [];
+  let plan = {};
+  try { plan = JSON.parse(draft.plan_json || '{}'); } catch { return []; }
+  const items = Array.isArray(plan.items) ? plan.items : [];
+  if (items.length === 0) return [];
+  const mappings = db.prepare('SELECT samarth_key, pharmarack_product_name FROM medicine_mappings').all();
+  const mapByKey = new Map(mappings.map((m) => [m.samarth_key, m.pharmarack_product_name]));
+  return Array.from(new Set(items.map((it) => {
+    const key = normalizeMedKey(it.medicine_name || '');
+    return mapByKey.get(key) || String(it.medicine_name || '').trim();
+  }).filter(Boolean)));
+}
+
+async function notifyCartReadyForDraft(openwa, draftId, b = {}) {
+  const row = db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId);
+  if (!row) throw new GatewayError('Draft PO not found', 404, 'DRAFT_NOT_FOUND');
+  const plan = JSON.parse(row.plan_json || '{}');
+  const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
+  const totalMappedItems = mappedDists.reduce((acc, d) => acc + (d.items || []).length, 0);
+  const addedItems = Array.isArray(b.added_items) ? b.added_items : null;
+  const skippedItems = Array.isArray(b.skipped_items) ? b.skipped_items : null;
+  const failedItems = Array.isArray(b.failed_items) ? b.failed_items : null;
+  const addedCount = b.added_count !== undefined
+    ? Number(b.added_count)
+    : (addedItems ? addedItems.length : totalMappedItems);
+  const skippedCount = b.skipped_count !== undefined
+    ? Number(b.skipped_count)
+    : (skippedItems ? skippedItems.length : 0);
+  const failedCount = failedItems ? failedItems.length : 0;
+
+  const cartHasItems = addedCount > 0 || (skippedCount > 0 && failedCount === 0);
+  if (!b.dry_run && cartHasItems) {
+    db.prepare("UPDATE po_drafts SET status = 'Pharmarack_Cart_Ready', updated_at = ? WHERE draft_id = ?").run(nowIstIso(), draftId);
+  }
+
+  const profile = getProfile(true) || {};
+  const summaryLines = formatCartReadySummary(plan, {
+    addedCount,
+    skippedCount,
+    storeName: profile.store_name || 'Samarth Pharmacy',
+    addedItems,
+    skippedItems,
+    failedItems,
+  });
+
+  const targetPhone = normalizePhone(b.to || profile.owner_whatsapp || '');
+  let whatsappSent = false;
+  let waError = '';
+  if (!targetPhone) {
+    waError = 'Owner WhatsApp number is not configured in Settings.';
+  } else if (!openwa || !openwa.isLive()) {
+    waError = 'WhatsApp is not connected. Scan the QR code on the WhatsApp page first.';
+  } else {
+    try {
+      await openwa.sendText(targetPhone, summaryLines);
+      whatsappSent = true;
+    } catch (err) {
+      waError = err.message;
+      logActivity('PharmarackCart', 'warn', `Cart ready WhatsApp notify failed: ${err.message}`);
+    }
+  }
+  logActivity('PharmarackCart', whatsappSent ? 'success' : 'warn', `Option A Cart Ready for ${draftId}: ${addedCount} added, ${skippedCount} skipped, ${failedCount} failed; WA=${whatsappSent ? `sent to ${targetPhone}` : (waError || 'not sent')}`);
+  return {
+    ok: true,
+    draft: db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId),
+    whatsapp_sent: whatsappSent,
+    target_phone: targetPhone,
+    wa_error: waError,
+    summary_text: summaryLines,
+  };
+}
+
+let optionAPipelineRunning = false;
+
+/**
+ * Full server-side Option A flow (zero open Pharmarack tab needed):
+ * sync mapped stores -> fetch live quotes -> regenerate draft -> add winners to cart -> notify owner.
+ * Never places or submits a final order.
+ */
+async function runOptionAPipeline({
+  openwa = null,
+  draftId = '',
+  withStores = true,
+  withQuotes = true,
+  updateDraftInPlace = false,
+  trigger = 'Pharmarack Direct',
+} = {}) {
+  // ponytail: single-process mutex prevents overlapping watcher/UI runs from double-adding cart items
+  if (optionAPipelineRunning) {
+    throw new GatewayError('Pharmarack Option A sync is already running', 409, 'PR_BUSY');
+  }
+  optionAPipelineRunning = true;
+  try {
+    const targetDraft = draftId
+      ? db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId)
+      : db.prepare('SELECT * FROM po_drafts ORDER BY created_at DESC LIMIT 1').get();
+    if (!targetDraft) {
+      throw new GatewayError('No Draft PO found. Upload a Samarth CSV first.', 400, 'NO_DRAFT');
+    }
+
+    const basePlan = JSON.parse(targetDraft.plan_json || '{}');
+    const keywords = collectDraftKeywords(targetDraft);
+    if (keywords.length === 0) {
+      throw new GatewayError(`Draft ${targetDraft.draft_id} has no low-stock items.`, 400, 'NO_LOW_STOCK_ITEMS');
+    }
+
+    let storesResult = null;
+    if (withStores) {
+      const storeData = await pharmarack.syncMappedStores();
+      storesResult = applyPharmarackStores(storeData.stores, storeData.profile);
+    }
+
+    let offersResult = null;
+    let draftResult = null;
+    if (withQuotes) {
+      const search = await pharmarack.searchQuotes(keywords);
+      offersResult = applyPharmarackOffers(search.offers);
+      draftResult = await regenerateDraftFromLatestExport(trigger, updateDraftInPlace ? targetDraft.draft_id : '');
+    }
+
+    const finalDraft = draftResult?.draft || targetDraft;
+    const finalPlan = draftResult?.plan || basePlan;
+    const finalItems = Array.isArray(finalPlan.items) ? finalPlan.items : [];
+
+    const cartRes = await pharmarack.addToCart(finalItems);
+    pharmarack.markSynced();
+
+    const notifyRes = await notifyCartReadyForDraft(openwa, finalDraft.draft_id, {
+      added_count: cartRes.added.length,
+      skipped_count: cartRes.skipped.length,
+      added_items: cartRes.added,
+      skipped_items: cartRes.skipped,
+      failed_items: cartRes.errors,
+    });
+
+    return {
+      ok: true,
+      via_tab: false,
+      draft_id: finalDraft.draft_id,
+      draft: notifyRes.draft || finalDraft,
+      plan: finalPlan,
+      mapped_stores: storesResult ? storesResult.mapped_synced : 0,
+      matched_items: draftResult ? draftResult.matched_items : finalItems.filter((i) => i.selected_distributor_name !== 'Unassigned Distributor').length,
+      unassigned_items: draftResult ? draftResult.unassigned_items : 0,
+      offers_synced: offersResult ? (offersResult.mapped + offersResult.non_mapped) : 0,
+      added_count: cartRes.added.length,
+      skipped_count: cartRes.skipped.length,
+      failed_count: cartRes.errors.length,
+      whatsapp_sent: Boolean(notifyRes.whatsapp_sent),
+      wa_error: notifyRes.wa_error || '',
+      added: cartRes.added,
+      skipped: cartRes.skipped,
+      errors: cartRes.errors,
+    };
+  } finally {
+    optionAPipelineRunning = false;
+  }
 }
 
 async function maybeAutoDispatchDraft(openwa, draft, plan, triggerSource = 'Auto-Procurement') {
   const profile = getProfile(true) || {};
-  if (!profile.auto_dispatch_po) {
-    return { triggered: false, reason: 'AUTO_DISPATCH_DISABLED', dispatched: [], skipped: [] };
-  }
-  if (!plan || !Array.isArray(plan.distributors) || plan.distributors.length === 0) {
+  if (!plan || !Array.isArray(plan.items) || plan.items.length === 0) {
     return { triggered: false, reason: 'NO_LOW_STOCK_ITEMS', dispatched: [], skipped: [] };
   }
+  if (profile.auto_dispatch_po) {
+    if (!Array.isArray(plan.distributors) || plan.distributors.length === 0) {
+      return { triggered: false, reason: 'NO_LOW_STOCK_ITEMS', dispatched: [], skipped: [] };
+    }
+    try {
+      const res = await dispatchDraftToDistributors(openwa, draft.draft_id, { triggeredBy: triggerSource, autoMode: true });
+      return { triggered: true, mode: 'whatsapp', ...res };
+    } catch (err) {
+      logActivity('DraftPO-Auto', 'warn', `Auto-dispatch failed for ${draft.draft_id}: ${err.message}`);
+      return { triggered: true, mode: 'whatsapp', ok: false, dispatched: [], skipped: [], reason: err.message };
+    }
+  }
+  if (!profile.workflow2_enabled || !pharmarack.getStatus().connected) {
+    return { triggered: false, reason: 'AUTO_DISPATCH_DISABLED', dispatched: [], skipped: [] };
+  }
   try {
-    const res = await dispatchDraftToDistributors(openwa, draft.draft_id, { triggeredBy: triggerSource, autoMode: true });
-    return { triggered: true, ...res };
+    const res = await runOptionAPipeline({
+      openwa,
+      draftId: draft.draft_id,
+      withStores: true,
+      withQuotes: true,
+      updateDraftInPlace: true,
+      trigger: triggerSource,
+    });
+    logActivity('PharmarackCart-Auto', 'success', `${triggerSource}: Option A Cart Ready (${res.added_count} added, ${res.skipped_count} skipped, ${res.failed_count} failed, WA=${res.whatsapp_sent})`);
+    return { triggered: true, mode: 'pharmarack_option_a', ...res, dispatched: [], skipped: res.skipped };
   } catch (err) {
-    logActivity('DraftPO-Auto', 'warn', `Auto-dispatch failed for ${draft.draft_id}: ${err.message}`);
-    return { triggered: true, ok: false, dispatched: [], skipped: [], reason: err.message };
+    logActivity('PharmarackCart-Auto', 'warn', `Auto Option A failed for ${draft.draft_id}: ${err.message}`);
+    return { triggered: true, mode: 'pharmarack_option_a', ok: false, dispatched: [], skipped: [], reason: err.message };
   }
 }
 
+let folderScanRunning = false;
+
 async function scanSamarthExportFolder({ force = false, openwa = null } = {}) {
+  // The 30-second watcher, the evening schedule and a manual "Scan now" can all
+  // fire at once. Without a guard two scans pass the dedupe check together and
+  // produce duplicate drafts — and, with auto-dispatch on, duplicate POs.
+  if (folderScanRunning) {
+    return { scanned: false, processed: false, reason: 'A folder scan is already running' };
+  }
+  folderScanRunning = true;
+  try {
+    return await runFolderScan({ force, openwa });
+  } finally {
+    folderScanRunning = false;
+  }
+}
+
+async function runFolderScan({ force, openwa }) {
   const profile = getProfile(true);
   const exportDir = String(profile?.samarth_export_dir || '').trim();
   if (!exportDir) return { scanned: false, reason: 'SAMARTH_EXPORT_DIR is not configured' };
@@ -1591,10 +2275,14 @@ async function scanSamarthExportFolder({ force = false, openwa = null } = {}) {
     .filter((f) => /\.(csv|xlsx|xlsm|xls|tsv|txt)$/i.test(f))
     .map((f) => {
       const full = path.join(resolved, f);
-      const st = fs.statSync(full);
-      return { name: f, full, mtimeMs: st.mtimeMs, size: st.size };
+      try {
+        const st = fs.statSync(full);
+        return { name: f, full, mtimeMs: st.mtimeMs, size: st.size };
+      } catch {
+        return null;
+      }
     })
-    .filter((f) => f.size > 0)
+    .filter((f) => f && f.size > 0)
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 
   if (files.length === 0) {
@@ -1605,14 +2293,40 @@ async function scanSamarthExportFolder({ force = false, openwa = null } = {}) {
   if (!force && profile.last_watched_export_key === fileKey) {
     return { scanned: true, processed: false, file: latest.name, reason: 'Already processed latest file' };
   }
-  const buf = fs.readFileSync(latest.full);
-  const parsed = await parseSpreadsheetInput({ file_base64: buf.toString('base64'), filename: latest.name });
-  const { draft, plan } = validateAndGenerateDraftFromParsed(parsed, `Auto-Watch: ${latest.name}`);
-  db.prepare('UPDATE business_profile SET last_watched_export_key = ?, updated_at = ? WHERE id = 1')
-    .run(fileKey, nowIstIso());
-  logActivity('SamarthFolderWatch', 'success', `Auto-generated Draft ${draft.draft_id} from ${latest.name} (${plan.low_stock_items_count} low-stock items, saved Rs.${plan.total_savings_inr})`);
-  const autoDispatch = await maybeAutoDispatchDraft(openwa, draft, plan, `Auto-Watch: ${latest.name}`);
-  return { scanned: true, processed: true, file: latest.name, draft, plan, auto_dispatch: autoDispatch };
+
+  let buf;
+  try {
+    const before = fs.statSync(latest.full);
+    buf = fs.readFileSync(latest.full);
+    // Excel may still be writing. A file that changed size while we read it is
+    // not ready — come back on the next tick rather than parse a truncated CSV.
+    if (buf.length !== before.size || before.size !== latest.size) {
+      return { scanned: true, processed: false, file: latest.name, reason: 'File is still being written, will retry' };
+    }
+  } catch (err) {
+    return { scanned: true, processed: false, file: latest.name, reason: `Could not read file: ${err.message}` };
+  }
+
+  try {
+    const parsed = await parseSpreadsheetInput({ file_base64: buf.toString('base64'), filename: latest.name });
+    const { draft, plan } = validateAndGenerateDraftFromParsed(parsed, `Auto-Watch: ${latest.name}`);
+    db.prepare('UPDATE business_profile SET last_watched_export_key = ?, updated_at = ? WHERE id = 1')
+      .run(fileKey, nowIstIso());
+    logActivity('SamarthFolderWatch', 'success', `Auto-generated Draft ${draft.draft_id} from ${latest.name} (${plan.low_stock_items_count} low-stock items, saved Rs.${plan.total_savings_inr})`);
+    const autoDispatch = await maybeAutoDispatchDraft(openwa, draft, plan, `Auto-Watch: ${latest.name}`);
+    return { scanned: true, processed: true, file: latest.name, draft, plan, auto_dispatch: autoDispatch };
+  } catch (err) {
+    // A legacy .xls or a corrupt file used to throw before the key was written,
+    // so the watcher re-read the same broken file every 30 seconds and never
+    // looked at anything else again. Record it as seen (re-saving changes the
+    // mtime and it will be retried) and keep the watcher alive.
+    try {
+      db.prepare('UPDATE business_profile SET last_watched_export_key = ?, updated_at = ? WHERE id = 1')
+        .run(fileKey, nowIstIso());
+    } catch { /* profile update is best-effort here */ }
+    logActivity('SamarthFolderWatch', 'error', `Skipped ${latest.name}: ${err.message}`);
+    return { scanned: true, processed: false, file: latest.name, reason: `Could not process ${latest.name}: ${err.message}` };
+  }
 }
 
 module.exports = {
@@ -1620,6 +2334,8 @@ module.exports = {
   clampPct,
   normalizeMedKey,
   csvEscape,
+  parseMedDescriptor,
+  scoreMedicineMatch,
   SAMARTH_HEADER_ALIASES,
   parseSpreadsheetInput,
   parseCsvRecords,
@@ -1638,4 +2354,10 @@ module.exports = {
   dispatchDraftToDistributors,
   maybeAutoDispatchDraft,
   scanSamarthExportFolder,
+  applyPharmarackStores,
+  applyPharmarackOffers,
+  regenerateDraftFromLatestExport,
+  collectDraftKeywords,
+  notifyCartReadyForDraft,
+  runOptionAPipeline,
 };

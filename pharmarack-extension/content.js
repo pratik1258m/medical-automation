@@ -57,19 +57,25 @@
     const basicJson = basicResp && basicResp.ok ? await basicResp.json().catch(() => ({})) : {};
     const d1 = infoJson.data || infoJson || {};
     const d2 = basicJson.data || basicJson || {};
-    const r = { ...d2, ...d1 };
-    const storeName = String(r.StoreName || r.RetailerName || r.Name || '').trim();
+    const retail0 = (Array.isArray(d2.DisplayRetailers) && d2.DisplayRetailers[0])
+      || (Array.isArray(d1.DisplayRetailers) && d1.DisplayRetailers[0])
+      || {};
+    const ud = d2.userdetail || d1.userdetail || {};
+    const r = { ...d2, ...ud, ...retail0, ...d1 };
+    const ownerName = [r.Firstname, r.Lastname].filter(Boolean).join(' ').trim();
+    const storeName = String(r.RetailerName || r.StoreName || r.Name || ownerName || '').trim();
     if (storeName) {
-      const dl = [r.DLNo1, r.DLNo2, r.DrugLicenseNo, r.DLNo].filter(Boolean).join(',');
-      const addr = [r.Address1 || r.Address, r.Area, r.City, r.State, r.Pincode].filter(Boolean).join(', ');
-      const ownerName = [r.Firstname, r.Lastname].filter(Boolean).join(' ').trim() || storeName;
+      const dl = [r.LicenseNumber, r.SecondDLNumber, r.ThirdDLNumber, r.DLNo1, r.DLNo2, r.DrugLicenseNo, r.DLNo]
+        .filter(Boolean).join(',');
+      const addr = [r.Address1 || r.Address, r.Address2, r.Area, r.City || r.RegionName, r.State || r.StateName, r.Pincode]
+        .filter(Boolean).join(', ');
       profile = {
         store_name: storeName,
-        owner_name: ownerName,
+        owner_name: ownerName || storeName,
         owner_whatsapp: String(r.MobileNumber || r.Phone || '').trim(),
         pharmarack_login_phone: String(r.Username || r.MobileNumber || '').trim(),
         drug_license_no: dl,
-        gstin: String(r.GSTIN || r.GSTNo || '').trim(),
+        gstin: String(r.GSTINNumber || r.GSTIN || r.GSTNo || '').trim(),
         address: addr,
       };
     }

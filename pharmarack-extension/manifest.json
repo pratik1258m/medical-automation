@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Samarth x Pharmarack Order Helper",
-  "version": "1.2.0",
-  "description": "Sync mapped Pharmarack distributors & live rates to Samarth Gateway, compare lowest cost, and auto-add Option A winners to Pharmarack Cart without placing orders.",
+  "version": "2.0.0",
+  "description": "One-time Pharmarack login capture + direct gateway sync. The gateway then calls Pharmarack's API on its own (no open tab needed) to compare lowest cost and add Option A winners to the Pharmarack Cart without ever placing an order.",
   "permissions": ["activeTab", "tabs", "scripting", "storage", "alarms"],
   "host_permissions": [
     "https://*.pharmarack.com/*",
@@ -18,6 +18,11 @@
     {
       "matches": ["http://localhost:3001/*", "http://127.0.0.1:3001/*"],
       "js": ["localhost_bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://*.pharmarack.com/*"],
+      "js": ["session_capture.js"],
       "run_at": "document_idle"
     }
   ],

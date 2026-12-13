@@ -4,6 +4,61 @@ const statusEl = document.getElementById('statusMsg');
 const draftEl = document.getElementById('draftArea');
 const autoSyncChk = document.getElementById('autoSyncChk');
 const autoRunInfoEl = document.getElementById('autoRunInfo');
+const prPill = document.getElementById('prPill');
+const prDetail = document.getElementById('prDetail');
+const captureBtn = document.getElementById('captureBtn');
+
+const PR_PILL_STYLES = {
+  CONNECTED: ['background:#dcfce7;color:#15803d', 'Connected'],
+  EXPIRED: ['background:#fee2e2;color:#b91c1c', 'Expired'],
+  NOT_CONNECTED: ['background:#e2e8f0;color:#475569', 'Not connected'],
+  ERROR: ['background:#fee2e2;color:#b91c1c', 'Error'],
+};
+
+function sendRuntime(msg) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(msg, (resp) => {
+      if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+      else resolve(resp || { ok: false, error: 'No response from background worker' });
+    });
+  });
+}
+
+function renderPrStatus(st) {
+  if (!st) {
+    prPill.textContent = 'Unknown';
+    prDetail.textContent = 'Could not reach the gateway.';
+    return;
+  }
+  const [style, label] = PR_PILL_STYLES[st.auth_status] || PR_PILL_STYLES.NOT_CONNECTED;
+  prPill.style.cssText = `font-size:10px;font-weight:700;padding:2px 7px;border-radius:99px;${style}`;
+  prPill.textContent = label;
+
+  if (st.connected) {
+    const sync = st.last_sync_at ? `Last synced ${new Date(st.last_sync_at).toLocaleString()}` : 'Never synced';
+    const exp = st.token_expires_at
+      ? `Token expires ${new Date(st.token_expires_at).toLocaleDateString()} (${st.token_expires_in_days}d)`
+      : 'No expiry detected';
+    prDetail.textContent = `Session ${st.token_preview} • ${sync} • ${exp}.`;
+    captureBtn.textContent = 'Refresh login session';
+  } else if (st.auth_status === 'EXPIRED') {
+    prDetail.textContent = st.last_error || 'The saved Pharmarack login expired. Capture again to continue.';
+    captureBtn.textContent = 'Capture login again';
+  } else {
+    prDetail.textContent = 'Not connected yet. Log in at retailers.pharmarack.com, then capture once.';
+    captureBtn.textContent = 'Capture login (one time)';
+  }
+}
+
+async function refreshPrStatus() {
+  const resp = await sendRuntime({ action: 'GET_PR_STATUS' });
+  if (resp.ok) renderPrStatus(resp.status);
+  else {
+    prPill.textContent = 'Offline';
+    prDetail.textContent = resp.error || 'Gateway unreachable.';
+  }
+  return resp;
+}
 
 let latestDraft = null;
 let latestPlan = null;
@@ -48,8 +103,17 @@ async function apiFetch(path, options = {}) {
     },
   });
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  if (!resp.ok) {
+    const err = new Error(data.error || `HTTP ${resp.status}`);
+    err.code = data.code || '';
+    err.status = resp.status;
+    throw err;
+  }
   return data;
+}
+
+function needsTabFallback(err) {
+  return err && (err.code === 'PR_NOT_CONNECTED' || err.code === 'PR_EXPIRED' || err.status === 401 || err.status === 409);
 }
 
 async function runInPharmarackTab(fn, args = []) {
@@ -166,18 +230,48 @@ document.getElementById('runAllBtn').addEventListener('click', async () => {
   }
 });
 
+captureBtn.addEventListener('click', async () => {
+  captureBtn.disabled = true;
+  try {
+    setStatus('Reading your Pharmarack login session…');
+    const resp = await sendRuntime({ action: 'CAPTURE_FROM_TAB' });
+    if (!resp.ok) {
+      setStatus(resp.error || 'Capture failed', true);
+      return;
+    }
+    renderPrStatus(resp.status);
+    setStatus('Pharmarack connected. The gateway will now sync on its own — no tab needed.');
+    await loadLatestDraft();
+  } catch (err) {
+    setStatus(err.message, true);
+  } finally {
+    captureBtn.disabled = false;
+  }
+});
+
 document.getElementById('refreshDraftBtn').addEventListener('click', loadLatestDraft);
 
 document.getElementById('syncMappedBtn').addEventListener('click', async () => {
   try {
-    setStatus('Fetching store profile & mapped distributors from Pharmarack...');
-    const res = await runInPharmarackTab(() => window.__pharmarackSyncMappedStores());
-    const syncRes = await apiFetch('/api/pharmarack/sync-stores', {
-      method: 'POST',
-      body: JSON.stringify({ stores: res.stores || [], retailer_profile: res.profile || null }),
-    });
+    setStatus('Syncing store profile & mapped distributors from Pharmarack...');
+    let syncRes;
+    try {
+      const live = await apiFetch('/api/pharmarack/sync-live', {
+        method: 'POST',
+        body: JSON.stringify({ with_stores: true, with_quotes: false, regenerate_draft: false }),
+      });
+      syncRes = live.stores || {};
+      await refreshPrStatus();
+    } catch (err) {
+      if (!needsTabFallback(err)) throw err;
+      const res = await runInPharmarackTab(() => window.__pharmarackSyncMappedStores());
+      syncRes = await apiFetch('/api/pharmarack/sync-stores', {
+        method: 'POST',
+        body: JSON.stringify({ stores: res.stores || [], retailer_profile: res.profile || null }),
+      });
+    }
     const profMsg = syncRes.profile_synced ? 'profile + ' : '';
-    setStatus(`Synced ${profMsg}${syncRes.mapped_synced} mapped distributors (${syncRes.skipped_non_mapped} non-mapped blocked)!`);
+    setStatus(`Synced ${profMsg}${syncRes.mapped_synced || 0} mapped distributors (${syncRes.skipped_non_mapped || 0} non-mapped blocked)!`);
   } catch (err) {
     setStatus(err.message, true);
   }
@@ -193,11 +287,30 @@ document.getElementById('syncLowStockBtn').addEventListener('click', async () =>
       return;
     }
     setStatus(`Searching Pharmarack for ${keywords.length} low-stock medicine(s)...`);
-    const searchRes = await runInPharmarackTab((kws) => window.__pharmarackSearchQuotes(kws), [keywords]);
-    const syncRes = await apiFetch('/api/pharmarack/sync-offers', {
-      method: 'POST',
-      body: JSON.stringify({ offers: searchRes.offers || [], regenerate_draft: true }),
-    });
+    let syncRes;
+    try {
+      const live = await apiFetch('/api/pharmarack/sync-live', {
+        method: 'POST',
+        body: JSON.stringify({ keywords, with_stores: false, with_quotes: true, regenerate_draft: true }),
+      });
+      const o = live.offers || {};
+      const d = live.draft || {};
+      syncRes = {
+        synced_mapped: o.mapped || 0,
+        synced_non_mapped: o.non_mapped || 0,
+        matched_items: d.matched_items || 0,
+        unassigned_items: d.unassigned_items || 0,
+        draft: d.draft || null,
+      };
+      await refreshPrStatus();
+    } catch (err) {
+      if (!needsTabFallback(err)) throw err;
+      const searchRes = await runInPharmarackTab((kws) => window.__pharmarackSearchQuotes(kws), [keywords]);
+      syncRes = await apiFetch('/api/pharmarack/sync-offers', {
+        method: 'POST',
+        body: JSON.stringify({ offers: searchRes.offers || [], regenerate_draft: true }),
+      });
+    }
     await loadLatestDraft();
     const matchInfo = syncRes.draft
       ? ` Matched ${syncRes.matched_items || 0} item(s)${syncRes.unassigned_items ? ` (${syncRes.unassigned_items} unassigned)` : ''}.`
@@ -219,7 +332,17 @@ document.getElementById('pushCartBtn').addEventListener('click', async () => {
       return;
     }
     setStatus('Adding mapped lowest-cost items to Pharmarack Cart (Option A)...');
-    const cartRes = await runInPharmarackTab((its) => window.__pharmarackAddDraftToCart(its), [items]);
+    let cartRes;
+    try {
+      cartRes = await apiFetch('/api/pharmarack/cart', {
+        method: 'POST',
+        body: JSON.stringify({ items }),
+      });
+      await refreshPrStatus();
+    } catch (err) {
+      if (!needsTabFallback(err)) throw err;
+      cartRes = await runInPharmarackTab((its) => window.__pharmarackAddDraftToCart(its), [items]);
+    }
     const addedArr = cartRes.added || [];
     const skippedArr = cartRes.skipped || [];
     const errorArr = cartRes.errors || [];
@@ -270,5 +393,6 @@ document.getElementById('syncQuotesBtn').addEventListener('click', async () => {
   secretEl.value = cfg.gatewaySecret;
   autoSyncChk.checked = Boolean(cfg.autoSyncEnabled);
   renderAutoRunInfo(cfg.lastAutoRunStatus);
+  await refreshPrStatus();
   if (cfg.gatewaySecret) await loadLatestDraft();
 })();

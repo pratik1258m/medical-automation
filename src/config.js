@@ -31,7 +31,7 @@ function loadDotEnv(filePath) {
 loadDotEnv(path.join(ROOT_DIR, '.env'));
 
 const PORT = Number(process.env.OPENWA_PORT || 3001);
-const HOST = process.env.GATEWAY_HOST || '0.0.0.0';
+const HOST = process.env.GATEWAY_HOST || '::';
 const N8N_BASE_URL = (process.env.N8N_BASE_URL || `http://localhost:${process.env.N8N_PORT || 5679}`).replace(/\/$/, '');
 const SESSION_ID = process.env.OPENWA_SESSION_ID || 'samarth-pharmacy-wa';
 const WEAK_GATEWAY_SECRETS = new Set(['samarth-local-dev-secret', 'changeme', 'change-me', 'secret', 'password', 'test', 'dev', 'admin']);

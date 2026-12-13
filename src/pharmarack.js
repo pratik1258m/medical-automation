@@ -1,0 +1,631 @@
+'use strict';
+
+/**
+ * Direct Pharmarack API client.
+ *
+ * Replaces the old flow, which required an OPEN retailers.pharmarack.com tab plus an
+ * injected content script that scraped `localStorage.token` and ran fetches inside the
+ * page. Here the gateway keeps the bearer token itself and calls Pharmarack directly,
+ * so no browser tab, extension or page context is needed for day-to-day operation.
+ *
+ * The extension is now only a one-time credential courier: on first login it reads the
+ * token the user already has in their browser and POSTs it to /api/pharmarack/session.
+ * After that the gateway authenticates on its own until Pharmarack expires the token.
+ */
+
+const { db, logActivity } = require('./db');
+const { GatewayError, nowIstIso } = require('./config');
+
+const PR_API = 'https://pharmretail-api.pharmarack.com';
+const PR_SEARCH = 'https://pharmretail-elasticsearch.pharmarack.com/open-search/api/v2/search';
+
+// Pharmarack's web client sends these; some edge/WAF layers reject requests that look
+// like they came from a non-browser origin, so we present as the real web app.
+const WEB_ORIGIN = 'https://retailers.pharmarack.com';
+const WEB_REFERER = 'https://retailers.pharmarack.com/';
+
+// Space out catalogue searches the same way the old content script did, so a large
+// low-stock file cannot trip Pharmarack's rate limiting.
+const SEARCH_GAP_MS = 650;
+const SEARCH_RETRY_GAP_MS = 350;
+
+const REQUEST_TIMEOUT_MS = 20000;
+
+/** Statuses for the stored Pharmarack session. */
+const AUTH_STATUS = {
+  MISSING: 'NOT_CONNECTED',
+  VALID: 'CONNECTED',
+  EXPIRED: 'EXPIRED',
+  ERROR: 'ERROR',
+};
+
+let sessionReady = null;
+
+function ensureSessionTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pharmarack_session (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      token TEXT NOT NULL DEFAULT '',
+      retailer_phone TEXT NOT NULL DEFAULT '',
+      auth_status TEXT NOT NULL DEFAULT '${AUTH_STATUS.MISSING}',
+      token_expires_at TEXT,
+      captured_at TEXT,
+      last_sync_at TEXT,
+      last_error TEXT NOT NULL DEFAULT '',
+      updated_at TEXT
+    )
+  `);
+  const row = db.prepare('SELECT id FROM pharmarack_session WHERE id = 1').get();
+  if (!row) {
+    db.prepare(
+      `INSERT INTO pharmarack_session (id, auth_status, updated_at) VALUES (1, ?, ?)`,
+    ).run(AUTH_STATUS.MISSING, nowIstIso());
+  }
+}
+
+function ensureSession() {
+  if (!sessionReady) {
+    ensureSessionTable();
+    sessionReady = true;
+  }
+}
+
+function getSession() {
+  ensureSession();
+  return db.prepare('SELECT * FROM pharmarack_session WHERE id = 1').get();
+}
+
+function maskToken(token) {
+  const t = String(token || '');
+  if (t.length < 12) return t ? '••••' : '';
+  return `${t.slice(0, 6)}…${t.slice(-4)}`;
+}
+
+/**
+ * Pharmarack tokens are JWTs in practice. We deliberately do NOT verify the signature
+ * (we are not the issuer) — we only read `exp` so the panel can warn ahead of expiry.
+ */
+function readTokenExpiry(token) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length < 2) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (!Number.isFinite(payload.exp)) return null;
+    return new Date(payload.exp * 1000).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persist a captured token.
+ * @param {string} token bearer token read from the Pharmarack web session
+ * @param {string} [retailerPhone] login mobile, if known
+ */
+function saveSession(token, retailerPhone = '') {
+  ensureSession();
+  const clean = String(token || '').trim();
+  if (!clean) throw new GatewayError('Empty Pharmarack token', 400, 'PR_NO_TOKEN');
+
+  const expiresAt = readTokenExpiry(clean);
+  const now = nowIstIso();
+  db.prepare(`
+    UPDATE pharmarack_session SET
+      token = ?,
+      retailer_phone = ?,
+      auth_status = ?,
+      token_expires_at = ?,
+      captured_at = ?,
+      last_error = '',
+      updated_at = ?
+    WHERE id = 1
+  `).run(clean, String(retailerPhone || '').trim(), AUTH_STATUS.VALID, expiresAt, now, now);
+
+  logActivity('Pharmarack', 'success', `Pharmarack session saved (${maskToken(clean)})${expiresAt ? `, expires ${expiresAt}` : ''}`);
+  return getStatus();
+}
+
+function clearSession(reason = '') {
+  ensureSession();
+  const now = nowIstIso();
+  db.prepare(`
+    UPDATE pharmarack_session SET
+      token = '',
+      retailer_phone = '',
+      auth_status = ?,
+      token_expires_at = NULL,
+      captured_at = NULL,
+      last_sync_at = NULL,
+      last_error = ?,
+      updated_at = ?
+    WHERE id = 1
+  `).run(AUTH_STATUS.MISSING, '', now);
+  logActivity('Pharmarack', 'warn', `Pharmarack session cleared${reason ? `: ${reason}` : ''}`);
+  return getStatus();
+}
+
+function markExpired(error) {
+  ensureSession();
+  db.prepare(`
+    UPDATE pharmarack_session SET auth_status = ?, last_error = ?, updated_at = ? WHERE id = 1
+  `).run(AUTH_STATUS.EXPIRED, String(error || 'Session expired').slice(0, 300), nowIstIso());
+  logActivity('Pharmarack', 'error', `Pharmarack session expired — re-login required (${error})`);
+}
+
+function markSynced() {
+  ensureSession();
+  db.prepare(`
+    UPDATE pharmarack_session SET auth_status = ?, last_sync_at = ?, last_error = '', updated_at = ? WHERE id = 1
+  `).run(AUTH_STATUS.VALID, nowIstIso(), nowIstIso());
+}
+
+function markError(error) {
+  ensureSession();
+  db.prepare(`
+    UPDATE pharmarack_session SET last_error = ?, updated_at = ? WHERE id = 1
+  `).run(String(error || '').slice(0, 300), nowIstIso());
+}
+
+function getToken() {
+  const s = getSession();
+  return s && s.token ? s.token : '';
+}
+
+function authHeaders() {
+  const token = getToken();
+  if (!token) {
+    throw new GatewayError(
+      'Pharmarack is not connected. Open Pharmarack once in Chrome and press "Capture login" in Suppliers.',
+      409,
+      'PR_NOT_CONNECTED',
+    );
+  }
+  return {
+    authorization: `Bearer ${token}`,
+    devicetype: 'web',
+    accept: 'application/json, text/plain, */*',
+    'content-type': 'application/json',
+    origin: WEB_ORIGIN,
+    referer: WEB_REFERER,
+    'user-agent':
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isAuthFailure(status, body) {
+  if (status === 401 || status === 403) return true;
+  const msg = String((body && (body.Message || body.message || body.error)) || '').toLowerCase();
+  return /unauthor|invalid token|token expired|authentication|session expired|login again/.test(msg);
+}
+
+/**
+ * Single authenticated request with timeout, 401 handling and JSON parsing.
+ * On an auth failure the stored session is flipped to EXPIRED so the panel can prompt
+ * a one-time re-login instead of silently returning empty data.
+ */
+async function request(url, { method = 'GET', body } = {}) {
+  const headers = authHeaders();
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const msg = err && err.name === 'TimeoutError'
+      ? 'Pharmarack request timed out'
+      : `Pharmarack unreachable: ${err.message}`;
+    markError(msg);
+    throw new GatewayError(msg, 502, 'PR_UNREACHABLE');
+  }
+
+  const text = await resp.text();
+  let json = {};
+  if (text) {
+    try { json = JSON.parse(text); } catch { json = { raw: text.slice(0, 500) }; }
+  }
+
+  if (isAuthFailure(resp.status, json)) {
+    const reason = json.Message || json.message || `HTTP ${resp.status}`;
+    markExpired(reason);
+    throw new GatewayError(
+      `Pharmarack login expired (${reason}). Open Pharmarack in Chrome and capture the session again.`,
+      401,
+      'PR_EXPIRED',
+    );
+  }
+
+  if (!resp.ok) {
+    const reason = json.Message || json.message || json.error || `HTTP ${resp.status}`;
+    markError(reason);
+    throw new GatewayError(`Pharmarack request failed: ${reason}`, 502, 'PR_HTTP_ERROR');
+  }
+
+  return json;
+}
+
+/** Public connection status for the admin panel and extension. */
+function getStatus() {
+  ensureSession();
+  const s = getSession();
+  const hasToken = Boolean(s.token);
+  const expiresAt = s.token_expires_at || null;
+  let expiresInDays = null;
+  if (expiresAt) {
+    const ms = new Date(expiresAt).getTime() - Date.now();
+    expiresInDays = Math.round(ms / 86400000);
+  }
+
+  let authStatus = s.auth_status;
+  if (hasToken && authStatus === AUTH_STATUS.VALID && expiresAt && new Date(expiresAt) < new Date()) {
+    authStatus = AUTH_STATUS.EXPIRED;
+  }
+
+  return {
+    connected: hasToken && authStatus === AUTH_STATUS.VALID,
+    auth_status: authStatus,
+    token_preview: maskToken(s.token),
+    retailer_phone: s.retailer_phone || '',
+    token_expires_at: expiresAt,
+    token_expires_in_days: expiresInDays,
+    captured_at: s.captured_at || null,
+    last_sync_at: s.last_sync_at || null,
+    last_error: s.last_error || '',
+    api_base: PR_API,
+  };
+}
+
+/** Throws PR_NOT_CONNECTED / PR_EXPIRED when the session cannot be used. */
+function assertUsable() {
+  const st = getStatus();
+  if (!st.connected) {
+    if (st.auth_status === AUTH_STATUS.EXPIRED) {
+      throw new GatewayError(
+        'Pharmarack login expired. Open Pharmarack in Chrome and capture the session again.',
+        401,
+        'PR_EXPIRED',
+      );
+    }
+    throw new GatewayError(
+      'Pharmarack is not connected yet. Open retailers.pharmarack.com once in Chrome, log in, and press "Capture login".',
+      409,
+      'PR_NOT_CONNECTED',
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pharmarack operations (ported from the old content script, now tab-free)
+// ---------------------------------------------------------------------------
+
+/** Pull store list, distributor priorities and retailer profile in one call. */
+async function syncMappedStores() {
+  assertUsable();
+  const headers = authHeaders();
+
+  const [storeResp, prioResp, infoResp, basicResp] = await Promise.all([
+    fetch(`${PR_API}/user/api/v2/store-list`, { method: 'GET', headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null),
+    fetch(`${PR_API}/order/api/v1/GetSetDistributorPriorities`, { method: 'GET', headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null),
+    fetch(`${PR_API}/user/api/v3/retailer-info`, { method: 'GET', headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null),
+    fetch(`${PR_API}/user/api/v3/retailer-basic-info`, { method: 'GET', headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null),
+  ]);
+
+  if (!storeResp) {
+    const msg = 'Pharmarack unreachable while fetching store list';
+    markError(msg);
+    throw new GatewayError(msg, 502, 'PR_UNREACHABLE');
+  }
+
+  const storeJson = await storeResp.json().catch(() => ({}));
+  if (isAuthFailure(storeResp.status, storeJson)) {
+    const reason = storeJson.Message || `HTTP ${storeResp.status}`;
+    markExpired(reason);
+    throw new GatewayError(`Pharmarack login expired (${reason}).`, 401, 'PR_EXPIRED');
+  }
+  if (!storeResp.ok) {
+    const reason = storeJson.Message || `HTTP ${storeResp.status}`;
+    markError(reason);
+    throw new GatewayError(`Pharmarack store-list failed: ${reason}`, 502, 'PR_HTTP_ERROR');
+  }
+
+  const rawStores = (storeJson.data && Array.isArray(storeJson.data.Stores))
+    ? storeJson.data.Stores
+    : (Array.isArray(storeJson.Stores) ? storeJson.Stores : []);
+
+  const prioMap = new Map();
+  if (prioResp && prioResp.ok) {
+    const prioJson = await prioResp.json().catch(() => ({}));
+    const prioList = (prioJson.data && Array.isArray(prioJson.data))
+      ? prioJson.data
+      : (Array.isArray(prioJson.Stores) ? prioJson.Stores : []);
+    for (const p of prioList) {
+      const sid = String(p.StoreId ?? p.storeId ?? '').trim();
+      const pr = Number(p.Priority ?? p.StorePriority ?? p.priority ?? 0);
+      if (sid && pr > 0) prioMap.set(sid, pr);
+    }
+  }
+
+  const stores = rawStores.map((s) => {
+    const sid = String(s.StoreId ?? '').trim();
+    const livePrio = prioMap.get(sid) || Number(s.Priority ?? s.StorePriority ?? 0) || 999;
+    return { ...s, Priority: livePrio };
+  });
+
+  let profile = null;
+  const infoJson = infoResp && infoResp.ok ? await infoResp.json().catch(() => ({})) : {};
+  const basicJson = basicResp && basicResp.ok ? await basicResp.json().catch(() => ({})) : {};
+  const d1 = infoJson.data || infoJson || {};
+  const d2 = basicJson.data || basicJson || {};
+  const retail0 = (Array.isArray(d2.DisplayRetailers) && d2.DisplayRetailers[0])
+    || (Array.isArray(d1.DisplayRetailers) && d1.DisplayRetailers[0])
+    || {};
+  const ud = d2.userdetail || d1.userdetail || {};
+  const r = { ...d2, ...ud, ...retail0, ...d1 };
+  const ownerName = [r.Firstname, r.Lastname].filter(Boolean).join(' ').trim();
+  const storeName = String(r.RetailerName || r.StoreName || r.Name || ownerName || '').trim();
+  if (storeName) {
+    const dl = [r.LicenseNumber, r.SecondDLNumber, r.ThirdDLNumber, r.DLNo1, r.DLNo2, r.DrugLicenseNo, r.DLNo]
+      .filter(Boolean).join(',');
+    const addr = [r.Address1 || r.Address, r.Address2, r.Area, r.City || r.RegionName, r.State || r.StateName, r.Pincode]
+      .filter(Boolean).join(', ');
+    profile = {
+      store_name: storeName,
+      owner_name: ownerName || storeName,
+      owner_whatsapp: String(r.MobileNumber || r.Phone || '').trim(),
+      pharmarack_login_phone: String(r.Username || r.MobileNumber || '').trim(),
+      drug_license_no: dl,
+      gstin: String(r.GSTINNumber || r.GSTIN || r.GSTNo || '').trim(),
+      address: addr,
+    };
+  }
+
+  return { ok: true, total: stores.length, stores, profile };
+}
+
+function simplifySearchKeyword(kw) {
+  return String(kw || '')
+    .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|cap|caps|s))?\b/gi, ' ')
+    .replace(/\b(tablet|tablets|tab|tabs|capsule|capsules|cap|caps|syrup|syp|suspension|susp|drops?|injection|inj|ointment|oint|cream|gel|pack|strip)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Search live distributor quotes for a list of medicine names.
+ * Falls back to a de-formulated keyword when the exact name returns nothing,
+ * exactly as the tab-based version did.
+ */
+async function searchQuotes(keywords = []) {
+  assertUsable();
+  const headers = authHeaders();
+  const offers = [];
+  const seen = new Set();
+  const uniqueTerms = Array.from(new Set(
+    (keywords || []).map((k) => String(k || '').trim()).filter(Boolean),
+  ));
+
+  const runQuery = async (term) => {
+    const resp = await fetch(PR_SEARCH, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        SearchKeyword: term,
+        StoreId: [],
+        NonMappedStoreId: [],
+        Count: 50,
+        SkipCount: 0,
+        isMappedSearch: null,
+        IsStock: 2,
+        IsScheme: 2,
+        IsSort: 1,
+        SearchMode: 0,
+        CartSource: 'MOVP',
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (isAuthFailure(resp.status, json)) {
+      const reason = json.Message || `HTTP ${resp.status}`;
+      markExpired(reason);
+      throw new GatewayError(`Pharmarack login expired (${reason}).`, 401, 'PR_EXPIRED');
+    }
+    if (!resp.ok) {
+      const reason = json.Message || `HTTP ${resp.status}`;
+      markError(reason);
+      throw new GatewayError(`Pharmarack search failed for "${term}": ${reason}`, 502, 'PR_HTTP_ERROR');
+    }
+    return Array.isArray(json.data) ? json.data : [];
+  };
+
+  for (let i = 0; i < uniqueTerms.length; i += 1) {
+    const kw = uniqueTerms[i];
+    if (i > 0) await sleep(SEARCH_GAP_MS);
+    let rows = await runQuery(kw);
+    if (rows.length === 0) {
+      const simplified = simplifySearchKeyword(kw);
+      if (simplified && simplified.toLowerCase() !== kw.toLowerCase()) {
+        await sleep(SEARCH_RETRY_GAP_MS);
+        rows = await runQuery(simplified);
+      }
+    }
+    for (const r of rows) {
+      const storeId = String(r.StoreId ?? '').trim();
+      const storeName = String(r.StoreName || '').trim();
+      const prodName = String(r.ProductName || r.ProductFullName || kw).trim();
+      if (!storeName || !prodName) continue;
+      const key = `${storeId || storeName.toLowerCase()}|${prodName.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const stockNum = Number(r.Stock);
+      const availQty = Number.isFinite(stockNum) ? Math.floor(stockNum) : -1;
+      const inStock = Number(r.StockFlag ?? 1) !== 0 && availQty !== 0;
+
+      offers.push({
+        StoreId: storeId,
+        StoreName: storeName,
+        IsMapped: Number(r.IsMapped ?? 0) === 1 ? 1 : 0,
+        ProductCode: String(r.ProductCode || r.DisplayProductCode || '').trim(),
+        ProductName: prodName,
+        Packing: String(r.Packing || '').trim(),
+        MRP: Number(r.MRP || 0),
+        PTR: Number(r.PTR || 0),
+        HiddenPTR: Number(r.HiddenPTR || r.PTR || 0),
+        NetRate: Number(r.NetRate || 0),
+        td_pct: Number(r.TradeDiscount ?? r.TD ?? r.td_pct ?? 0),
+        cd_pct: Number(r.CashDiscount ?? r.CD ?? r.cd_pct ?? 0),
+        Scheme: String(r.Scheme || '').trim(),
+        DiscountPercentScheme: Number(r.DiscountPercentScheme || 0),
+        StoreProductGST: Number(r.StoreProductGST || 0),
+        Stock: availQty,
+        in_stock: inStock ? 1 : 0,
+        _priority: Number(r._priority || r.StorePriority || 0),
+      });
+    }
+  }
+
+  return { ok: true, searched: uniqueTerms.length, offers };
+}
+
+/**
+ * Option A — add winning lines to the Pharmarack cart.
+ * Adds to cart ONLY. Never calls any order-placement endpoint.
+ */
+async function addToCart(items = []) {
+  assertUsable();
+  const headers = authHeaders();
+
+  const cartResp = await fetch(`${PR_API}/cart/api/v1/GetUserCartDetails`, {
+    method: 'GET',
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  }).catch(() => null);
+
+  if (!cartResp) {
+    const msg = 'Pharmarack unreachable while reading cart';
+    markError(msg);
+    throw new GatewayError(msg, 502, 'PR_UNREACHABLE');
+  }
+
+  const cartData = await cartResp.json().catch(() => ({}));
+  if (isAuthFailure(cartResp.status, cartData)) {
+    const reason = cartData.Message || `HTTP ${cartResp.status}`;
+    markExpired(reason);
+    throw new GatewayError(`Pharmarack login expired (${reason}).`, 401, 'PR_EXPIRED');
+  }
+
+  const existingMap = new Map();
+  if (cartResp.ok && Array.isArray(cartData.IList)) {
+    for (const distGroup of cartData.IList) {
+      for (const li of (distGroup.lineItems || [])) {
+        existingMap.set(`${String(li.StoreId)}|${String(li.ProductCode)}`, Number(li.Quantity || 0));
+      }
+    }
+  }
+
+  const added = [];
+  const skipped = [];
+  const errors = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const it = items[i];
+    if (it.is_mapped === false || !it.pharmarack_store_id || !it.pharmarack_product_code) {
+      skipped.push({ medicine_name: it.medicine_name, reason: 'Not mapped or missing Pharmarack StoreId/ProductCode' });
+      continue;
+    }
+    const key = `${String(it.pharmarack_store_id)}|${String(it.pharmarack_product_code)}`;
+    if (existingMap.has(key)) {
+      const prevQty = existingMap.get(key);
+      const plannedQty = Number(it.order_qty || 1);
+      const reason = prevQty === plannedQty
+        ? `Already in Pharmarack cart (qty ${prevQty})`
+        : `Already in Pharmarack cart with qty ${prevQty} (planned ${plannedQty} — adjust in cart)`;
+      skipped.push({ medicine_name: it.medicine_name, reason });
+      continue;
+    }
+    if (i > 0) await sleep(500);
+
+    const payload = {
+      StoreId: Number(it.pharmarack_store_id) || it.pharmarack_store_id,
+      Quantity: Number(it.order_qty || 1),
+      ProductCode: String(it.pharmarack_product_code),
+      PTR: Number(it.ptr_rate || 0),
+      HiddenPTR: Number(it.hidden_ptr || it.ptr_rate || 0),
+      GSTPercentage: Number(it.gst_pct || 0),
+      CartSource: 'MOVP',
+      IsDODProductCheck: 1,
+      IsDODPreferenceSet: 0,
+      IsDODProductSelected: 0,
+      isSponsored: false,
+      priorityId: Number(it.priority_id || 0) || undefined,
+      IsMapped: 1,
+    };
+
+    const addResp = await fetch(`${PR_API}/cart/api/v1/AddUserProductCartDetail`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    }).catch(() => null);
+
+    if (!addResp) {
+      errors.push({ medicine_name: it.medicine_name, error: 'Pharmarack unreachable' });
+      continue;
+    }
+
+    const addJson = await addResp.json().catch(() => ({}));
+    if (isAuthFailure(addResp.status, addJson)) {
+      const reason = addJson.Message || `HTTP ${addResp.status}`;
+      markExpired(reason);
+      throw new GatewayError(`Pharmarack login expired (${reason}).`, 401, 'PR_EXPIRED');
+    }
+
+    const codeVal = addJson.code ?? addJson.StatusCode ?? addJson.status;
+    const isAddOk = addResp.ok && (
+      Number(codeVal) === 200
+      || addJson.isSuccess === true
+      || addJson.success === true
+      || (codeVal === undefined && !addJson.error && !addJson.ErrorMessage)
+    );
+
+    if (isAddOk) {
+      existingMap.set(key, Number(it.order_qty || 1));
+      added.push({
+        line_id: it.line_id || '',
+        medicine_name: it.medicine_name,
+        distributor: it.selected_distributor_name,
+        store_id: String(it.pharmarack_store_id),
+        product_code: String(it.pharmarack_product_code),
+        qty: Number(it.order_qty || 1),
+      });
+    } else {
+      errors.push({
+        medicine_name: it.medicine_name,
+        error: addJson.Message || addJson.message || addJson.ErrorMessage || `HTTP ${addResp.status}`,
+      });
+    }
+  }
+
+  return { ok: errors.length === 0, added, skipped, errors };
+}
+
+module.exports = {
+  AUTH_STATUS,
+  PR_API,
+  getStatus,
+  getSession,
+  saveSession,
+  clearSession,
+  assertUsable,
+  markSynced,
+  markError,
+  syncMappedStores,
+  searchQuotes,
+  addToCart,
+};

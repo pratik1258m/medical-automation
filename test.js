@@ -542,6 +542,29 @@ async function run() {
   const waWithoutSaved = await request('/api/wa/status');
   assert.equal(waWithoutSaved.data.hasSavedSession, false);
 
+  // --- 12. Tab-free Pharmarack session lifecycle & Option-A endpoint ------
+  const prInitial = await request('/api/pharmarack/status');
+  assert.equal(prInitial.status, 200);
+  assert.equal(prInitial.data.connected, false);
+  assert.equal(prInitial.data.auth_status, 'NOT_CONNECTED');
+
+  const prRunNoSession = await request('/api/pharmarack/run-option-a', { method: 'POST', body: {} });
+  assert.equal(prRunNoSession.status, 409, 'Option A server endpoint refuses honestly when no Pharmarack session is stored');
+  assert.equal(prRunNoSession.data.code, 'PR_NOT_CONNECTED');
+
+  const futureExp = Math.floor(Date.now() / 1000) + 86400 * 30;
+  const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ exp: futureExp })).toString('base64url')}.sig`;
+  const prSave = await request('/api/pharmarack/session', { method: 'POST', body: { token: fakeJwt, retailer_phone: '919967669194' } });
+  assert.equal(prSave.status, 200);
+  assert.equal(prSave.data.connected, true);
+  assert.equal(prSave.data.auth_status, 'CONNECTED');
+  assert.ok(prSave.data.token_expires_in_days >= 29);
+
+  const prClear = await request('/api/pharmarack/session', { method: 'DELETE' });
+  assert.equal(prClear.status, 200);
+  assert.equal(prClear.data.connected, false);
+  assert.equal(prClear.data.auth_status, 'NOT_CONNECTED');
+
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');
 }
