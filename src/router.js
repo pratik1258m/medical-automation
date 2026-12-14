@@ -45,6 +45,9 @@ const {
   collectDraftKeywords,
   notifyCartReadyForDraft,
   runOptionAPipeline,
+  getMappedStoreIdsFromDb,
+  upsertMedicineMapping,
+  resolveUnassignedFromOrderHistory,
   handleOwnerWhatsAppCommand,
 } = require('./procurement');
 
@@ -551,18 +554,27 @@ function createRequestHandler({ openwa }) {
           result.stores = applyPharmarackStores(storeData.stores, storeData.profile);
         }
         if (withQuotes) {
+          const mappedStoreIds = getMappedStoreIdsFromDb();
           const keywords = Array.isArray(b.keywords) && b.keywords.length
             ? b.keywords
             : collectDraftKeywords();
           if (keywords.length > 0) {
-            const search = await pharmarack.searchQuotes(keywords);
+            const search = await pharmarack.searchQuotes(keywords, { mappedStoreIds });
             result.offers = applyPharmarackOffers(search.offers);
             result.searched = search.searched;
           } else {
             result.offers = { mapped: 0, non_mapped: 0, searched: 0 };
             result.searched = 0;
           }
-          if (regenerate) result.draft = await regenerateDraftFromLatestExport('Pharmarack Live Sync');
+          if (regenerate) {
+            result.draft = await regenerateDraftFromLatestExport('Pharmarack Live Sync');
+            if (result.draft && result.draft.unassigned_items > 0) {
+              const histRes = await resolveUnassignedFromOrderHistory(result.draft.plan, { mappedStoreIds });
+              if (histRes.resolvedCount > 0) {
+                result.draft = await regenerateDraftFromLatestExport('Pharmarack Live Sync', result.draft.draft?.draft_id || '');
+              }
+            }
+          }
         }
         pharmarack.markSynced();
         logActivity('Pharmarack_Sync', 'success',
@@ -617,20 +629,14 @@ function createRequestHandler({ openwa }) {
         if (!samarthName || (!pharmarackCode && !pharmarackName)) {
           return sendJson(res, 400, { error: 'samarth_name and pharmarack_product_code or pharmarack_product_name are required' });
         }
-        const samarthKey = normalizeMedKey(samarthName);
-        const mapId = `MAP-${crypto.createHash('sha1').update(samarthKey).digest('hex').slice(0, 8).toUpperCase()}`;
-        db.prepare(`
-          INSERT INTO medicine_mappings (mapping_id, samarth_key, samarth_name, pharmarack_product_code, pharmarack_product_name, pack_size, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(samarth_key) DO UPDATE SET
-            samarth_name = excluded.samarth_name,
-            pharmarack_product_code = excluded.pharmarack_product_code,
-            pharmarack_product_name = excluded.pharmarack_product_name,
-            pack_size = excluded.pack_size,
-            updated_at = excluded.updated_at
-        `).run(mapId, samarthKey, samarthName, pharmarackCode, pharmarackName, String(b.pack_size || '').trim(), nowIstIso());
+        const mapping = upsertMedicineMapping({
+          samarthName,
+          pharmarackProductCode: pharmarackCode,
+          pharmarackProductName: pharmarackName,
+          packSize: String(b.pack_size || '').trim(),
+        });
         logActivity('MedicineMapping', 'info', `Mapped "${samarthName}" -> "${pharmarackName || pharmarackCode}"`);
-        return sendJson(res, 201, { ok: true, mapping: db.prepare('SELECT * FROM medicine_mappings WHERE mapping_id = ?').get(mapId) });
+        return sendJson(res, 201, { ok: true, mapping });
       }
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/mappings/')) {

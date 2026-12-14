@@ -665,6 +665,108 @@ async function run() {
   const cancelledRow = draftsAfterCancel.data.drafts.find((d) => d.draft_id === samarthOrderUpload.data.draft.draft_id);
   assert.equal(cancelledRow.status, 'Cancelled', 'CANCEL marks newest draft Cancelled');
 
+  // --- 15. Exact-pack single-variant rescue + Order History SKU auto-learning ---
+  // Mapped LIPICURE-AS 10/75 MG CAPSULE 10 matches Samarth LIPICURE AS 75MG (10T -> CAP 10)
+  // and beats Chimanlal / Innlife when Galaxystar offers lower rate under CAP 10 wording.
+  const mapLipi = await request('/api/mappings', {
+    method: 'POST',
+    body: {
+      samarth_name: 'LIPICURE AS 75MG',
+      pharmarack_product_code: 'PR-LIP-10',
+      pharmarack_product_name: 'LIPICURE-AS 10/75 MG CAPSULE 10',
+      pack_size: '10T',
+    },
+  });
+  assert.equal(mapLipi.status, 201);
+
+  const mappedUpload = await request('/api/workflows/po-upload', {
+    method: 'POST',
+    body: {
+      filename: 'Order4846-mapped.CSV',
+      csv_text: [
+        'custname,ordno,orddt,customeritemcode,itemname,packname,ordqnty',
+        'LAXMI MEDICAL & GENERAL STORES,   4847,14/12/2026, 22404,LIPICURE AS 75MG         ,10T                      ,      2',
+      ].join('\n'),
+    },
+  });
+  assert.equal(mappedUpload.status, 200);
+  const mappedLipi = mappedUpload.data.plan.items.find((i) => i.medicine_name === 'LIPICURE AS 75MG');
+  assert.equal(mappedLipi.pharmarack_product_code, 'PR-LIP-10', 'confirmed CAPSULE 10 mapping matches CAP 10 offer even across 10T vs CAP');
+  assert.equal(mappedLipi.ptr_rate, 32.86);
+
+  // In-process check in throwaway DATA_DIR for exact-pack rescue and order-history consensus learning
+  process.env.SAMARTH_DATA_DIR = DATA_DIR;
+  const procurementMod = require('./src/procurement');
+  const pharmarackMod = require('./src/pharmarack');
+  const rescuedPlan = procurementMod.buildOptimizedPoPlan(
+    [
+      { item_code: 'I1', medicine_name: 'ISOLAZINE TAB', pack_size: '15T', order_qty: 2 },
+      { item_code: 'V1', medicine_name: 'VITCOFOL INJ', pack_size: '10ML', order_qty: 1 },
+      { item_code: 'P1', medicine_name: 'PREGALIN M 75MG', pack_size: '15CAP', order_qty: 1 },
+      { item_code: 'F1', medicine_name: 'FORACORT 200 SYNCH. INH.', pack_size: '120MD', order_qty: 1 },
+      { item_code: 'T1', medicine_name: 'TELMA 40', pack_size: '10T', order_qty: 1 },
+    ],
+    [
+      { distributor_id: 'PR-1', distributor_name: 'Old Pack Dist', active: 1, pharmarack_store_id: '1' },
+      { distributor_id: 'PR-2', distributor_name: 'Standard Pack Dist', active: 1, pharmarack_store_id: '2' },
+    ],
+    [
+      { distributor_id: 'PR-1', distributor_name: 'Old Pack Dist', is_mapped: 1, medicine_name: 'ISOLAZINE TAB', pack_size: '1X10T', ptr_rate: 62.14, in_stock: 0, available_qty: 0 },
+      { distributor_id: 'PR-1', distributor_name: 'Old Pack Dist', is_mapped: 1, medicine_name: 'ISOLAZINE (15) TAB', pack_size: '15 TAB', ptr_rate: 185, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-2', distributor_name: 'Standard Pack Dist', is_mapped: 1, medicine_name: 'ISOLAZINE 57.5 TAB 15', pack_size: '15TAB', ptr_rate: 181.1, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-1', distributor_name: 'Old Pack Dist', is_mapped: 1, medicine_name: 'VITCOFOL INJECTION', pack_size: '1ml', ptr_rate: 7.54, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-2', distributor_name: 'Standard Pack Dist', is_mapped: 1, medicine_name: 'VITCOFOL 200 MG/15 MG/0.5 MCG INJECTION 10 ML', pack_size: '10 ML', ptr_rate: 82.97, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-1', distributor_name: 'Old Pack Dist', is_mapped: 1, medicine_name: 'PREGALIN M 75', pack_size: '10 S', ptr_rate: 66.66, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-2', distributor_name: 'Standard Pack Dist', is_mapped: 1, medicine_name: 'PREGALIN M 75 MG/750MCG CAPSULE 15', pack_size: '15 CAP', ptr_rate: 248.57, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-1', distributor_name: 'Old Pack Dist', is_mapped: 1, medicine_name: 'FORACORT 200 MCG INHALER 120MDI', pack_size: '120MD', ptr_rate: 290.87, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-2', distributor_name: 'Standard Pack Dist', is_mapped: 1, medicine_name: 'FORACORT SYNCHROBREATHE 200 MCG INHALER 120MDI', pack_size: '120MD', ptr_rate: 358.68, in_stock: 1, available_qty: 10 },
+      { distributor_id: 'PR-1', distributor_name: 'Old Pack Dist', is_mapped: 1, medicine_name: 'TELMA 20 TAB 10', pack_size: '10T', ptr_rate: 50, in_stock: 1, available_qty: 10 },
+    ],
+    { onlyMappedDistributors: true },
+  );
+  const resIso = rescuedPlan.items.find((i) => i.medicine_name === 'ISOLAZINE TAB');
+  const resVit = rescuedPlan.items.find((i) => i.medicine_name === 'VITCOFOL INJ');
+  const resPre = rescuedPlan.items.find((i) => i.medicine_name === 'PREGALIN M 75MG');
+  const resFora = rescuedPlan.items.find((i) => i.medicine_name === 'FORACORT 200 SYNCH. INH.');
+  const resTel = rescuedPlan.items.find((i) => i.medicine_name === 'TELMA 40');
+  assert.equal(resIso.effective_unit_cost, 181.1, 'in-stock exact-pack ISOLAZINE 57.5 TAB 15 beats OOS 1X10T and paren (15) TAB');
+  assert.equal(resVit.effective_unit_cost, 82.97, 'exact-pack single-variant rescues VITCOFOL 10ML vial over 1ml ampoule');
+  assert.equal(resPre.effective_unit_cost, 248.57, 'exact-pack single-variant rescues PREGALIN M 75/750 15CAP over 10S');
+  assert.equal(resFora.effective_unit_cost, 358.68, 'preserves synchrobreathe device instead of buying plain inhaler');
+  assert.equal(resTel.selected_distributor_name, 'Unassigned Distributor', 'never buys Telma 20 for Telma 40');
+
+  const origHistFn = pharmarackMod.findHistoricalProductMatches;
+  const origSearchFn = pharmarackMod.searchQuotes;
+  pharmarackMod.findHistoricalProductMatches = async (name) => {
+    if (!/ATROVAS/i.test(name)) return { ok: true, candidates: [] };
+    return {
+      ok: true,
+      orders_scanned: 2,
+      candidates: [
+        { source: 'bounced', store_id: '2', store_name: 'Standard Pack Dist', product_code: 'AT-1075', store_product_name: 'ATROVAS AS 75', master_product_name: 'ATROVAS-AS 10/75 MG CAPSULE 10', pack_size: '10 CAP', ptr_rate: 36.11 },
+        { source: 'invoiced', store_id: '2', store_name: 'Standard Pack Dist', product_code: 'AT-1075', store_product_name: 'ATROVAS AS 75', master_product_name: '', pack_size: '1X10CAP', ptr_rate: 36.11 },
+      ],
+    };
+  };
+  pharmarackMod.searchQuotes = async () => ({
+    ok: true,
+    searched: 1,
+    offers: [
+      { StoreId: '2', StoreName: 'Standard Pack Dist', IsMapped: 1, ProductCode: 'AT-1075', ProductName: 'ATROVAS-AS 10/75 CAP 10', Packing: '10S', PTR: 32.86, Stock: 15, in_stock: 1 },
+    ],
+  });
+  try {
+    const histOutcome = await procurementMod.resolveUnassignedFromOrderHistory(
+      { items: [{ medicine_name: 'ATROVAS AS 75MG', pack_size: '10T', selected_distributor_name: 'Unassigned Distributor' }] },
+      { mappedStoreIds: [2] },
+    );
+    assert.equal(histOutcome.resolvedCount, 1, 'auto-learns consensus variant from Pharmarack order history');
+    assert.equal(histOutcome.learned[0].pharmarack, 'ATROVAS-AS 10/75 CAP 10');
+  } finally {
+    pharmarackMod.findHistoricalProductMatches = origHistFn;
+    pharmarackMod.searchQuotes = origSearchFn;
+  }
+
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');
 }

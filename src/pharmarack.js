@@ -410,10 +410,11 @@ function shortSearchPrefix(kw) {
 
 /**
  * Search live distributor quotes for a list of medicine names.
- * Falls back to a de-formulated keyword when the exact name returns nothing,
- * exactly as the tab-based version did.
+ * Passes mapped StoreIds + Count=100 (matching Pharmarack UI) so mapped distributors
+ * are not crowded out by unmapped results, and falls back to de-formulated keywords
+ * when the exact name returns nothing.
  */
-async function searchQuotes(keywords = []) {
+async function searchQuotes(keywords = [], opts = {}) {
   assertUsable();
   const headers = authHeaders();
   const offers = [];
@@ -421,18 +422,25 @@ async function searchQuotes(keywords = []) {
   const uniqueTerms = Array.from(new Set(
     (keywords || []).map((k) => String(k || '').trim()).filter(Boolean),
   ));
+  const storeIds = Array.from(new Set(
+    (Array.isArray(opts.mappedStoreIds) ? opts.mappedStoreIds : [])
+      .map((id) => Number(id))
+      .filter((n) => Number.isFinite(n) && n > 0),
+  ));
+  const resultCount = Math.min(200, Math.max(20, Number(opts.count || 100)));
 
-  const runQuery = async (term) => {
+  const runQuery = async (term, overrideStoreIds = storeIds) => {
+    const useMappedIds = Array.isArray(overrideStoreIds) ? overrideStoreIds : [];
     const resp = await fetch(PR_SEARCH, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         SearchKeyword: term,
-        StoreId: [],
+        StoreId: useMappedIds,
         NonMappedStoreId: [],
-        Count: 50,
+        Count: resultCount,
         SkipCount: 0,
-        isMappedSearch: null,
+        isMappedSearch: useMappedIds.length > 0 ? 1 : null,
         IsStock: 2,
         IsScheme: 2,
         IsSort: 1,
@@ -502,6 +510,7 @@ async function searchQuotes(keywords = []) {
         Scheme: String(r.Scheme || '').trim(),
         DiscountPercentScheme: Number(r.DiscountPercentScheme || 0),
         StoreProductGST: Number(r.StoreProductGST || 0),
+        MdmProductName: String(r.MdmProductName || r.MDMProductName || '').trim(),
         Stock: availQty,
         in_stock: inStock ? 1 : 0,
         _priority: Number(r._priority || r.StorePriority || 0),
@@ -510,6 +519,133 @@ async function searchQuotes(keywords = []) {
   }
 
   return { ok: true, searched: uniqueTerms.length, offers };
+}
+
+function formatPrDdmmyy(dateObj) {
+  const ist = new Date(dateObj.getTime() + (5.5 * 3600 * 1000));
+  const dd = String(ist.getUTCDate()).padStart(2, '0');
+  const mm = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const yy = String(ist.getUTCFullYear()).slice(-2);
+  return `${dd}/${mm}/${yy}`;
+}
+
+/**
+ * Look up how the retailer has actually ordered an ambiguous medicine in past
+ * Pharmarack orders (DisplayOrders + GetOrderDetailsForRetailerManager).
+ * Read-only helper used to disambiguate Samarth shorthands safely.
+ */
+async function findHistoricalProductMatches(medicineName, opts = {}) {
+  assertUsable();
+  const headers = authHeaders();
+  const simplified = simplifySearchKeyword(medicineName);
+  const alphaTokens = simplified
+    .split(/\s+/)
+    .filter((t) => /[a-z]/i.test(t) && t.length >= 2);
+  const searchCandidates = [];
+  if (alphaTokens.length >= 2) searchCandidates.push(`${alphaTokens[0]} ${alphaTokens[1]}`);
+  if (alphaTokens.length >= 1) searchCandidates.push(alphaTokens[0]);
+  if (searchCandidates.length === 0 && simplified) searchCandidates.push(simplified);
+
+  const uniqueTerms = Array.from(new Set(searchCandidates)).filter((t) => t.length >= 2);
+  if (uniqueTerms.length === 0) return { ok: true, query: '', orders_scanned: 0, candidates: [] };
+
+  const lookbackDays = Math.max(30, Number(opts.lookbackDays || 180));
+  const maxOrderDetails = Math.min(8, Math.max(1, Number(opts.maxOrderDetails || 5)));
+  const now = new Date();
+  const fromdate = formatPrDdmmyy(new Date(now.getTime() - (lookbackDays * 86400000)));
+  const todate = formatPrDdmmyy(now);
+
+  let orders = [];
+  let usedQuery = uniqueTerms[0];
+  for (const term of uniqueTerms) {
+    usedQuery = term;
+    const resp = await fetch(`${PR_API}/order/api/v2/DisplayOrders`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        searchtext: term,
+        fromdate,
+        todate,
+        Operation: 'view',
+        status: '1,2,3',
+        pageNo: 1,
+        pageSize: 15,
+        isMapped: true,
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    }).catch(() => null);
+    if (!resp) continue;
+    const json = await resp.json().catch(() => ({}));
+    if (isAuthFailure(resp.status, json)) {
+      const reason = json.Message || `HTTP ${resp.status}`;
+      markExpired(reason);
+      throw new GatewayError(`Pharmarack login expired (${reason}).`, 401, 'PR_EXPIRED');
+    }
+    if (resp.ok && Array.isArray(json.data) && json.data.length > 0) {
+      orders = json.data;
+      break;
+    }
+  }
+
+  if (orders.length === 0) {
+    return { ok: true, query: usedQuery, orders_scanned: 0, candidates: [] };
+  }
+
+  const primaryWord = (alphaTokens[0] || uniqueTerms[0].split(/\s+/)[0] || '').toLowerCase();
+  const matchingOrders = orders.filter((o) => {
+    const listed = [...(o.productList || []), ...(o.mdmProductList || [])].join(' ').toLowerCase();
+    return !primaryWord || listed.includes(primaryWord);
+  }).slice(0, maxOrderDetails);
+
+  const candidates = [];
+  const detailResults = await Promise.all(matchingOrders.map(async (ord) => {
+    const resp = await fetch(
+      `${PR_API}/order/api/v1/GetOrderDetailsForRetailerManager?OrderId=${encodeURIComponent(ord.OrderId)}&page=1&pageSize=100`,
+      { method: 'GET', headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
+    ).catch(() => null);
+    if (!resp) return { ord, data: null };
+    const json = await resp.json().catch(() => ({}));
+    if (isAuthFailure(resp.status, json)) {
+      const reason = json.Message || `HTTP ${resp.status}`;
+      markExpired(reason);
+      throw new GatewayError(`Pharmarack login expired (${reason}).`, 401, 'PR_EXPIRED');
+    }
+    return { ord, data: json.data || null };
+  }));
+
+  for (const { ord, data } of detailResults) {
+    if (!data) continue;
+    const pushItem = (it, sourceKind) => {
+      const masterName = String(it.MasterProductName || it.mdmProductName || '').trim();
+      const rawStoreName = String(it.StoreProductName || it.ProductFullName || it.ProductName || '')
+        .replace(/\(\d+\)\s*$/, '')
+        .trim();
+      const haystack = `${masterName} ${rawStoreName}`.toLowerCase();
+      if (primaryWord && !haystack.includes(primaryWord)) return;
+      candidates.push({
+        source: sourceKind,
+        order_id: String(ord.OrderId || it.OrderId || ''),
+        order_date: String(ord.OrderDate || it.OrderDate || '').slice(0, 10),
+        store_id: String(it.StoreId || it.storeid || ord.storeId || '').trim(),
+        store_name: String(it.StoreName || ord.StoreName || '').trim(),
+        product_code: String(it.ProductCode || it.DisplayProductCode || '').trim(),
+        store_product_name: rawStoreName,
+        master_product_name: masterName,
+        pack_size: String(it.Packing || '').trim(),
+        ptr_rate: Number(it.PTR || 0),
+        mrp: Number(it.MRP || 0),
+      });
+    };
+    for (const b of (Array.isArray(data.bouncedItems) ? data.bouncedItems : [])) pushItem(b, 'bounced');
+    for (const inv of (Array.isArray(data.invoicedItems) ? data.invoicedItems : [])) pushItem(inv, 'invoiced');
+  }
+
+  return {
+    ok: true,
+    query: usedQuery,
+    orders_scanned: matchingOrders.length,
+    candidates,
+  };
 }
 
 /**
@@ -648,5 +784,7 @@ module.exports = {
   markError,
   syncMappedStores,
   searchQuotes,
+  simplifySearchKeyword,
+  findHistoricalProductMatches,
   addToCart,
 };

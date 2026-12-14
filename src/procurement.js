@@ -57,6 +57,7 @@ const MED_MODIFIERS = new Set([
   'h', 'am', 'ct', 'plus', 'forte', 'cold', 'junior', 'jr', 'kids', 'ped',
   'dsr', 'sr', 'xr', 'cr', 'er', 'xl', 'ls', 'cv', 'duo', 'trio', 'gp',
   'm', 'd', 'r', 'l', 'iv', 'im', 'dt', 'md', 'od', 'bd', 'ds', 'xt', 'af', 'lc', 'oz', 'lb', 'az',
+  'synchrobreathe',
 ]);
 
 const MED_NON_SOLID_FORMS = new Set(['syrup', 'drops', 'injection', 'gel', 'inhaler', 'powder', 'respules']);
@@ -69,10 +70,10 @@ function extractDosageForm(text) {
   if (/\b(syp|syrup|sy|susp|suspension|liquid|elixir|solution|soln)\b/.test(s)) return 'syrup';
   if (/\b(inj|injection|vial|ampoule|amp|infusion)\b/.test(s)) return 'injection';
   if (/\b(gel|oint|ointment|cream|lotion|paste)\b/.test(s)) return 'gel';
-  if (/\b(inhaler|inh|synch|synchrobreathe|nasal\s*spray|spray|\d+\s*md)\b/.test(s)) return 'inhaler';
+  if (/\b(inhaler|inh|synch(?:robreat(?:he?)?)?|synchobreath|nasal\s*spray|spray|\d+\s*mdi?)\b/.test(s)) return 'inhaler';
   if (/\b(powder|sachet|granules)\b/.test(s)) return 'powder';
-  if (/\b(tab|tabs|tablet|tablets|\d+\s*t)\b/.test(s)) return 'tablet';
-  if (/\b(cap|caps|capsule|capsules|\d+\s*c)\b/.test(s)) return 'capsule';
+  if (/\b(tab|tabs|tablet|tablets|\d+\s*(?:tab|tabs|tablet|tablets|t))\b/.test(s)) return 'tablet';
+  if (/\b(cap|caps|capsule|capsules|\d+\s*(?:cap|caps|capsule|capsules|c))\b/.test(s)) return 'capsule';
   return '';
 }
 
@@ -86,7 +87,7 @@ function extractPackCount(packText, nameText = '') {
   if (packBeforeForm) return Number(packBeforeForm[1]);
   const packS = packOnly.match(/\b(\d+)\s*'?\s*s\b/i);
   if (packS) return Number(packS[1]);
-  const packVol = packOnly.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|md)\b/i);
+  const packVol = packOnly.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|mdi?)\b/i);
   if (packVol) return Number(packVol[1]);
 
   const combined = `${packOnly} ${nameText || ''}`;
@@ -96,9 +97,11 @@ function extractPackCount(packText, nameText = '') {
   if (multMatch) return Number(multMatch[1]);
   const formBeforeMatch = combined.match(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+(\d+)\b/i);
   if (formBeforeMatch) return Number(formBeforeMatch[1]);
+  const parenPackMatch = combined.match(/\(\s*(\d+)\s*\)\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s|pcs|mdi?)\b/i);
+  if (parenPackMatch) return Number(parenPackMatch[1]);
   const sMatch = combined.match(/\b(\d+)\s*'?\s*s\b/i);
   if (sMatch) return Number(sMatch[1]);
-  const volMatch = combined.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|md)\b/i);
+  const volMatch = combined.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|mdi?)\b/i);
   if (volMatch) return Number(volMatch[1]);
   return 0;
 }
@@ -111,9 +114,11 @@ function parseMedDescriptor(name, packSize = '') {
   const form = extractDosageForm(raw) || extractDosageForm(packSize);
   const packCount = extractPackCount(packSize, raw);
   const cleaned = raw
+    .replace(/\b(?:synch(?:robreat(?:he?)?)?|synchobreath)\b/gi, 'synchrobreathe')
+    .replace(/\(\s*\d+\s*\)\s*(?=(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s|pcs|mdi?)\b)/gi, ' ')
     .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s))?\b/gi, ' ')
     .replace(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+\d+(?:\s*'\s*s|s)?(?=\b|\s|$)/gi, ' ')
-    .replace(/\b\d+(?:\.\d+)?\s*(?:ml|gm|md)\b/gi, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ml|gm|mdi?)\b/gi, ' ')
     .replace(/\b(\d+(?:\.\d+)?)\s*k(?=\s*(?:iu)?\b)/gi, (_, n) => String(Number(n) * 1000))
     .replace(/\b\d+\s*'\s*s\b/gi, ' ')
     .replace(/\b\d+\s*s(?=\b|\s|$)/gi, ' ')
@@ -123,7 +128,7 @@ function parseMedDescriptor(name, packSize = '') {
   const stopWords = new Set([
     'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules',
     'syp', 'syrup', 'sy', 'susp', 'suspension', 'solution', 'soln', 'inj', 'injection', 'drop', 'drops',
-    'inhaler', 'inh', 'synch', 'synchrobreathe', 'respule', 'respules', 'rotacap', 'rotacaps',
+    'inhaler', 'inh', 'respule', 'respules', 'rotacap', 'rotacaps',
     'gel', 'cleansing', 'oint', 'ointment', 'cream', 'lotion', 'powder', 'sachet', 'strip',
     'pack', 'bottle', 'vial', 'amp', 'ip', 'bp', 'usp',
     'mg', 'mcg', 'ug', 'microgram', 'gm', 'g', 'ml', 'iu', 'meq', 'l',
@@ -239,6 +244,35 @@ function scoreMedicineMatch(samarthRow, offer) {
   }
   if (a.form && b.form && a.form === b.form) score += 0.03;
   return score >= 0.72 ? round2(score) : 0;
+}
+
+function isOralSolidForm(form) {
+  return form === 'tablet' || form === 'capsule';
+}
+
+function strengthsSubset(subDesc, superDesc) {
+  const reqS = subDesc?.strengths || [];
+  const candS = superDesc?.strengths || [];
+  if (reqS.length === 0) return true;
+  if (candS.length < reqS.length) return false;
+  const hasMcgOnlyOneSide = ((subDesc.units || []).includes('mcg') || (subDesc.units || []).includes('ug'))
+    !== ((superDesc.units || []).includes('mcg') || (superDesc.units || []).includes('ug'));
+  return reqS.every((sa) => {
+    const na = Number(sa);
+    return candS.some((sb) => {
+      const nb = Number(sb);
+      if (na === nb) return true;
+      return hasMcgOnlyOneSide && (Math.abs(na * 1000 - nb) < 0.01 || Math.abs(nb * 1000 - na) < 0.01);
+    });
+  });
+}
+
+function sameBrandTokens(descA, descB) {
+  const wordsA = descA.coreWords.length > 0 ? descA.coreWords : descA.words;
+  const wordsB = descB.coreWords.length > 0 ? descB.coreWords : descB.words;
+  if (wordsA.length === 0 || wordsB.length === 0) return false;
+  return wordsA.every((wa) => wordsB.some((wb) => wordsRelated(wa, wb)))
+    && wordsB.every((wb) => wordsA.some((wa) => wordsRelated(wa, wb)));
 }
 
 /** True when two parsed descriptors cannot be describing different products. */
@@ -936,14 +970,23 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       return !(rowPackCount > 0 && cPack > 0 && rowPackCount !== cPack);
     };
 
+    const candInStock = (c) => toNum(c.in_stock, 1) !== 0 && (c.available_qty === undefined || c.available_qty === null || c.available_qty === '' || toNum(c.available_qty, -1) !== 0);
+
     const addCandidate = (off, matchScore = 1.0) => {
       const distName = String(off.distributor_name || '').trim();
       if (!distName || inactiveNames.has(distName.toLowerCase())) return;
       const key = distName.toLowerCase();
       const prev = candidateMap.get(key);
+      const nextStock = candInStock(off);
+      const prevStock = prev ? candInStock(prev) : false;
       const nextExact = isPackExact(off);
       const prevExact = prev ? Boolean(prev._packExact) : false;
-      if (!prev || (nextExact && !prevExact) || (nextExact === prevExact && matchScore > prev._matchScore)) {
+      const nextPtr = toNum(off.net_rate, toNum(off.ptr_rate, 0)) ?? 0;
+      const prevPtr = prev ? (toNum(prev.net_rate, toNum(prev.ptr_rate, 0)) ?? 0) : 0;
+      const cheaperTie = prev && nextStock === prevStock && nextExact === prevExact && matchScore === prev._matchScore && nextPtr > 0 && (prevPtr <= 0 || nextPtr < prevPtr);
+      const upgradeStock = prev && nextStock && !prevStock;
+      const sameStockBetter = prev && nextStock === prevStock && ((nextExact && !prevExact) || (nextExact === prevExact && matchScore > prev._matchScore));
+      if (!prev || upgradeStock || sameStockBetter || cheaperTie) {
         candidateMap.set(key, { ...off, _matchScore: matchScore, _packExact: nextExact });
       }
     };
@@ -960,15 +1003,6 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     }
     if (medKey && offersByMed.has(medKey)) offersByMed.get(medKey).forEach((o) => addCandidate(o, 0.98));
 
-    const manualMapping = medKey ? mappingByMedKey.get(medKey) : null;
-    if (manualMapping) {
-      const mCode = String(manualMapping.pharmarack_product_code || '').trim().toLowerCase();
-      const mMed = normalizeMedKey(manualMapping.pharmarack_product_name);
-      if (mCode && offersByCode.has(mCode)) offersByCode.get(mCode).forEach((o) => addCandidate(o, 0.99));
-      if (mMed && offersByMed.has(mMed)) offersByMed.get(mMed).forEach((o) => addCandidate(o, 0.97));
-    }
-
-    const refPtrForFilter = toNum(row.ptr_rate, 0) ?? 0;
     const isPromoPlaceholder = (off) => {
       const mName = String(off.medicine_name || '').trim();
       if (/\s%$/.test(mName)) return true;
@@ -978,30 +1012,57 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       return (effPtr > 0 && effPtr <= 0.1) || (effPtr > 0 && effPtr < 0.5 && refPtrForFilter >= 5);
     };
 
+    const manualMapping = medKey ? mappingByMedKey.get(medKey) : null;
+    if (manualMapping) {
+      const mCode = String(manualMapping.pharmarack_product_code || '').trim().toLowerCase();
+      const mMed = normalizeMedKey(manualMapping.pharmarack_product_name);
+      if (mCode && offersByCode.has(mCode)) offersByCode.get(mCode).forEach((o) => addCandidate(o, 0.99));
+      if (mMed && offersByMed.has(mMed)) offersByMed.get(mMed).forEach((o) => addCandidate(o, 0.97));
+      // Pharmarack distributor catalogues vary formatting ("10/75 MG CAPSULE 10" vs
+      // "10/75 CAP 10"), so match confirmed mappings by full descriptor + strength signature too.
+      const mapDesc = parseMedDescriptor(manualMapping.pharmarack_product_name, manualMapping.pack_size);
+      if (mapDesc.words.length > 0 && mapDesc.strengths.length > 0) {
+        for (const off of activeOfferList) {
+          if (isPromoPlaceholder(off)) continue;
+          const offDesc = parseMedDescriptor(off.medicine_name, off.pack_size);
+          if (!sameBrandTokens(mapDesc, offDesc)) continue;
+          if (mapDesc.modifiers.join('|') !== offDesc.modifiers.join('|')) continue;
+          if (mapDesc.form && offDesc.form && mapDesc.form !== offDesc.form
+            && !(isOralSolidForm(mapDesc.form) && isOralSolidForm(offDesc.form))) continue;
+          if (mapDesc.strengths.join('/') !== offDesc.strengths.join('/')) continue;
+          addCandidate(off, 0.97);
+        }
+      }
+    }
+
     if (activeOfferList.length > 0) {
       for (const off of activeOfferList) {
         if (isPromoPlaceholder(off)) continue;
         const key = String(off.distributor_name || '').trim().toLowerCase();
         const existing = candidateMap.get(key);
-        if (existing && existing._matchScore >= 0.98) continue;
+        if (existing && existing._matchScore >= 0.98 && candInStock(existing) && existing._packExact !== false) continue;
         const sc = scoreMedicineMatch(row, off);
         if (sc > 0) addCandidate(off, sc);
       }
 
-      // Safe single-variant fallback: when Samarth omits strength on a named
-      // liquid/specialty formulation (e.g. "CONOS SF SY." -> "CONOS SF 7 MG SYP 100 ML")
-      // AND zero mapped distributors matched strictly yet, accept mapped offers of that
-      // exact brand/modifiers/form only if they share ONE unique strength signature.
-      const hasMappedCand = Array.from(candidateMap.values()).some((c) => (
+      // Safe single-variant fallback: when Samarth omits strength or secondary combo strength
+      // (e.g. "CONOS SF SY.", "ISOLAZINE TAB", "VITCOFOL INJ 10ML", "PREGALIN M 75MG 15CAP")
+      // AND zero mapped exact-pack candidates matched strictly, accept mapped offers of that
+      // exact brand/modifiers/compatible-form only if they narrow to ONE unique strength signature.
+      const mappedCands = Array.from(candidateMap.values()).filter((c) => (
         opts.onlyMappedDistributors === false
         || (Boolean(matchDistributorRecord(lookup, c.distributor_name, c.distributor_id)) && toNum(c.is_mapped, 1) !== 0)
       ));
-      if (!hasMappedCand) {
-        const aDesc = parseMedDescriptor(medicineName, packSize);
-        if (aDesc.strengths.length === 0 && aDesc.form && aDesc.words.length > 0) {
-          const checkCores = aDesc.coreWords.length > 0 ? aDesc.coreWords : aDesc.words;
-          const exactFormMatches = [];
-          const strengthSigs = new Set();
+      const hasMappedCand = mappedCands.length > 0;
+      const inStockExactCands = rowPackCount > 0 ? mappedCands.filter((c) => candInStock(c) && c._packExact !== false) : [];
+      const hasExactPackMappedCand = inStockExactCands.length > 0;
+      const aDesc = parseMedDescriptor(medicineName, packSize);
+      const onlyZeroStrengthExactMatch = aDesc.strengths.length === 0
+        && hasExactPackMappedCand
+        && !inStockExactCands.some((c) => parseMedDescriptor(c.medicine_name, c.pack_size).strengths.length > 0);
+      if (!hasMappedCand || (rowPackCount > 0 && !hasExactPackMappedCand) || onlyZeroStrengthExactMatch) {
+        if (aDesc.words.length > 0 && (aDesc.form || hasMappedCand)) {
+          const allMatched = [];
           for (const off of activeOfferList) {
             if (isPromoPlaceholder(off)) continue;
             if (opts.onlyMappedDistributors !== false) {
@@ -1009,17 +1070,20 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
               if (!distHit || toNum(off.is_mapped, 1) === 0) continue;
             }
             const bDesc = parseMedDescriptor(off.medicine_name, off.pack_size);
-            if (bDesc.form !== aDesc.form) continue;
+            const formsOk = (!aDesc.form && !MED_NON_SOLID_FORMS.has(bDesc.form))
+              || (aDesc.form && bDesc.form === aDesc.form)
+              || (hasMappedCand && (!aDesc.form || isOralSolidForm(aDesc.form)) && (!bDesc.form || isOralSolidForm(bDesc.form)));
+            if (!formsOk) continue;
             if (aDesc.modifiers.join('|') !== bDesc.modifiers.join('|')) continue;
-            const targetWords = bDesc.coreWords.length > 0 ? bDesc.coreWords : bDesc.words;
-            const sameBrand = checkCores.every((cw) => targetWords.some((tw) => wordsRelated(cw, tw)))
-              && targetWords.every((tw) => checkCores.some((cw) => wordsRelated(cw, tw)));
-            if (!sameBrand) continue;
-            strengthSigs.add(bDesc.strengths.join('/'));
-            exactFormMatches.push(off);
+            if (!sameBrandTokens(aDesc, bDesc)) continue;
+            if (!strengthsSubset(aDesc, bDesc)) continue;
+            allMatched.push({ off, bDesc, packExact: isPackExact(off), inStock: candInStock(off) });
           }
-          if (exactFormMatches.length > 0 && strengthSigs.size === 1) {
-            exactFormMatches.forEach((off) => addCandidate(off, 0.84));
+          const exactPackMatched = rowPackCount > 0 ? allMatched.filter((x) => x.packExact && x.inStock) : [];
+          const scopedMatches = exactPackMatched.length > 0 ? exactPackMatched : (!hasMappedCand ? allMatched : []);
+          const nonEmptySigs = new Set(scopedMatches.map((x) => x.bDesc.strengths.join('/')).filter(Boolean));
+          if (scopedMatches.length > 0 && nonEmptySigs.size <= 1) {
+            scopedMatches.forEach(({ off }) => addCandidate(off, 0.84));
           }
         }
       }
@@ -2247,6 +2311,173 @@ async function notifyCartReadyForDraft(openwa, draftId, b = {}) {
 
 let optionAPipelineRunning = false;
 
+function getMappedStoreIdsFromDb() {
+  const rows = db.prepare("SELECT pharmarack_store_id FROM distributor_master WHERE active = 1 AND COALESCE(pharmarack_store_id, '') != ''").all();
+  return Array.from(new Set(
+    rows.map((r) => Number(r.pharmarack_store_id)).filter((n) => Number.isFinite(n) && n > 0),
+  ));
+}
+
+function upsertMedicineMapping({ samarthName, pharmarackProductCode = '', pharmarackProductName = '', packSize = '' }) {
+  const cleanSamarth = String(samarthName || '').trim();
+  const cleanCode = String(pharmarackProductCode || '').trim();
+  const cleanPrName = String(pharmarackProductName || '').trim();
+  if (!cleanSamarth || (!cleanCode && !cleanPrName)) return null;
+  const samarthKey = normalizeMedKey(cleanSamarth);
+  const mapId = `MAP-${crypto.createHash('sha1').update(samarthKey).digest('hex').slice(0, 8).toUpperCase()}`;
+  db.prepare(`
+    INSERT INTO medicine_mappings (mapping_id, samarth_key, samarth_name, pharmarack_product_code, pharmarack_product_name, pack_size, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(samarth_key) DO UPDATE SET
+      samarth_name = excluded.samarth_name,
+      pharmarack_product_code = excluded.pharmarack_product_code,
+      pharmarack_product_name = excluded.pharmarack_product_name,
+      pack_size = excluded.pack_size,
+      updated_at = excluded.updated_at
+  `).run(mapId, samarthKey, cleanSamarth, cleanCode, cleanPrName, String(packSize || '').trim(), nowIstIso());
+  return db.prepare('SELECT * FROM medicine_mappings WHERE mapping_id = ?').get(mapId);
+}
+
+/**
+ * Automatically disambiguate unassigned Samarth items by checking what exact SKU
+ * the retailer actually bought in past Pharmarack orders (e.g. "LIPICURE AS 75MG" ->
+ * "LIPICURE-AS 10/75 CAP 10"). Learns confirmed consensus into medicine_mappings so
+ * subsequent orders resolve in 0ms locally with zero skips.
+ */
+async function resolveUnassignedFromOrderHistory(plan, { mappedStoreIds = [] } = {}) {
+  const items = Array.isArray(plan?.items) ? plan.items : [];
+  const unassigned = items.filter((it) => it.selected_distributor_name === 'Unassigned Distributor' || it.selected_distributor_id === 'UNMAPPED');
+  if (unassigned.length === 0 || typeof pharmarack.findHistoricalProductMatches !== 'function') {
+    return { resolvedCount: 0, learned: [] };
+  }
+
+  const learned = [];
+  const collectedOffers = [];
+  const seenMedKeys = new Set();
+
+  for (const it of unassigned) {
+    const medName = String(it.medicine_name || '').trim();
+    const medKey = normalizeMedKey(medName);
+    if (!medKey || seenMedKeys.has(medKey)) continue;
+    seenMedKeys.add(medKey);
+
+    let hist;
+    try {
+      hist = await pharmarack.findHistoricalProductMatches(medName);
+    } catch (err) {
+      if (err && err.code === 'PR_EXPIRED') throw err;
+      continue;
+    }
+    const candidates = Array.isArray(hist?.candidates) ? hist.candidates : [];
+    if (candidates.length === 0) continue;
+
+    const aDesc = parseMedDescriptor(medName, it.pack_size);
+    const compatible = [];
+    for (const c of candidates) {
+      const refName = c.master_product_name || c.store_product_name;
+      if (!refName) continue;
+      const bDesc = parseMedDescriptor(refName, c.pack_size);
+      if (!sameBrandTokens(aDesc, bDesc)) continue;
+      if (aDesc.modifiers.join('|') !== bDesc.modifiers.join('|')) continue;
+      if (aDesc.form && bDesc.form && aDesc.form !== bDesc.form
+        && !(isOralSolidForm(aDesc.form) && isOralSolidForm(bDesc.form))) continue;
+      if (!strengthsSubset(aDesc, bDesc)) continue;
+      const sig = bDesc.strengths.join('/');
+      if (!sig && bDesc.strengths.length === 0 && c.master_product_name === '') continue;
+      compatible.push({ ...c, _bDesc: bDesc, _sig: sig });
+    }
+    if (compatible.length === 0) continue;
+
+    // Prefer bouncedItems that carry Pharmarack's canonical MasterProductName so
+    // underspecified invoiced aliases ("LIPICURE AS 75") never dilute "10/75" vs "40/75".
+    const withMaster = compatible.filter((c) => Boolean(c.master_product_name));
+    const votingPool = withMaster.length > 0 ? withMaster : compatible;
+
+    // Group compatible historical purchases by strength signature; trust only strong consensus.
+    const counts = new Map();
+    for (const c of votingPool) {
+      const key = `${c._sig}|${c._bDesc.modifiers.join('|')}`;
+      if (!counts.has(key)) counts.set(key, { count: 0, sample: c });
+      counts.get(key).count += 1;
+      if (!counts.get(key).sample.master_product_name && c.master_product_name) {
+        counts.get(key).sample = c;
+      }
+    }
+    const ranked = Array.from(counts.values()).sort((x, y) => y.count - x.count);
+    const totalWeight = ranked.reduce((acc, r) => acc + r.count, 0);
+    const winner = ranked[0];
+    if (!winner || totalWeight <= 0 || (winner.count / totalWeight) < 0.7) continue;
+
+    const sample = winner.sample;
+    let resolvedName = sample.master_product_name || sample.store_product_name;
+    let resolvedCode = sample.product_code || '';
+
+    // Recover canonical mapped ProductName from ElasticSearch so ALL mapped distributors compete cleanly.
+    const lookupTerms = [];
+    if (sample.master_product_name) {
+      lookupTerms.push({ term: sample.master_product_name, stores: mappedStoreIds });
+    }
+    if (!sample.master_product_name && sample.store_product_name) {
+      lookupTerms.push({
+        term: sample.store_product_name,
+        stores: sample.store_id ? [Number(sample.store_id)] : mappedStoreIds,
+      });
+    }
+
+    for (const q of lookupTerms) {
+      try {
+        const res = await pharmarack.searchQuotes([q.term], { mappedStoreIds: q.stores });
+        const offers = Array.isArray(res?.offers) ? res.offers : [];
+        if (offers.length === 0) continue;
+        collectedOffers.push(...offers);
+        const exactByCode = offers.find((o) => (
+          resolvedCode && String(o.ProductCode || '').trim() === resolvedCode
+          && (!q.stores.length || q.stores.includes(Number(o.StoreId)))
+        ));
+        const exactByPtr = !exactByCode && sample.ptr_rate > 0
+          ? offers.find((o) => (
+            Math.abs(Number(o.PTR || 0) - sample.ptr_rate) <= Math.max(0.5, sample.ptr_rate * 0.03)
+            && strengthsSubset(aDesc, parseMedDescriptor(o.ProductName, o.Packing))
+          ))
+          : null;
+        const bestMatch = exactByCode || exactByPtr || offers.find((o) => (
+          Number(o.IsMapped ?? 1) !== 0
+          && parseMedDescriptor(o.ProductName, o.Packing).strengths.join('/') === sample._sig
+          && sameBrandTokens(aDesc, parseMedDescriptor(o.ProductName, o.Packing))
+        ));
+        if (bestMatch && bestMatch.ProductName) {
+          resolvedName = String(bestMatch.ProductName).trim();
+          if (bestMatch.ProductCode) resolvedCode = String(bestMatch.ProductCode).trim();
+          // If narrowed to single store earlier, also pull offers from all mapped stores under resolvedName
+          if (q.stores.length === 1 && mappedStoreIds.length > 1) {
+            const allStoreRes = await pharmarack.searchQuotes([resolvedName], { mappedStoreIds });
+            if (Array.isArray(allStoreRes?.offers)) collectedOffers.push(...allStoreRes.offers);
+          }
+          break;
+        }
+      } catch (err) {
+        if (err && err.code === 'PR_EXPIRED') throw err;
+      }
+    }
+
+    if (resolvedName) {
+      const saved = upsertMedicineMapping({
+        samarthName: medName,
+        pharmarackProductCode: resolvedCode,
+        pharmarackProductName: resolvedName,
+        packSize: it.pack_size || sample.pack_size || '',
+      });
+      if (saved) {
+        learned.push({ samarth: medName, pharmarack: resolvedName, orders_matched: compatible.length });
+        logActivity('MedicineMapping', 'success', `Auto-learned from Pharmarack Order History: "${medName}" -> "${resolvedName}"`);
+      }
+    }
+  }
+
+  if (collectedOffers.length > 0) applyPharmarackOffers(collectedOffers);
+  return { resolvedCount: learned.length, learned };
+}
+
 /**
  * Full server-side Option A flow (zero open Pharmarack tab needed):
  * sync mapped stores -> fetch live quotes -> regenerate draft -> add winners to cart -> notify owner.
@@ -2287,12 +2518,22 @@ async function runOptionAPipeline({
       storesResult = applyPharmarackStores(storeData.stores, storeData.profile);
     }
 
+    const mappedStoreIds = getMappedStoreIdsFromDb();
     let offersResult = null;
     let draftResult = null;
     if (withQuotes) {
-      const search = await pharmarack.searchQuotes(keywords);
+      const search = await pharmarack.searchQuotes(keywords, { mappedStoreIds });
       offersResult = applyPharmarackOffers(search.offers);
       draftResult = await regenerateDraftFromLatestExport(trigger, updateDraftInPlace ? targetDraft.draft_id : '');
+      if (draftResult && draftResult.unassigned_items > 0) {
+        const histRes = await resolveUnassignedFromOrderHistory(draftResult.plan, { mappedStoreIds });
+        if (histRes.resolvedCount > 0) {
+          draftResult = await regenerateDraftFromLatestExport(
+            trigger,
+            updateDraftInPlace ? targetDraft.draft_id : (draftResult.draft?.draft_id || ''),
+          );
+        }
+      }
     }
 
     const finalDraft = draftResult?.draft || targetDraft;
@@ -2630,5 +2871,8 @@ module.exports = {
   collectDraftKeywords,
   notifyCartReadyForDraft,
   runOptionAPipeline,
+  getMappedStoreIdsFromDb,
+  upsertMedicineMapping,
+  resolveUnassignedFromOrderHistory,
   handleOwnerWhatsAppCommand,
 };
