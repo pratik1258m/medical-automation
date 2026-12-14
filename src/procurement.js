@@ -2285,7 +2285,9 @@ async function notifyCartReadyForDraft(openwa, draftId, b = {}) {
   const targetPhone = normalizePhone(b.to || profile.owner_whatsapp || '');
   let whatsappSent = false;
   let waError = '';
-  if (!targetPhone) {
+  if (b.dry_run) {
+    waError = 'Dry run preview — WhatsApp notification skipped.';
+  } else if (!targetPhone) {
     waError = 'Owner WhatsApp number is not configured in Settings.';
   } else if (!openwa || !openwa.isLive()) {
     waError = 'WhatsApp is not connected. Scan the QR code on the WhatsApp page first.';
@@ -2298,7 +2300,9 @@ async function notifyCartReadyForDraft(openwa, draftId, b = {}) {
       logActivity('PharmarackCart', 'warn', `Cart ready WhatsApp notify failed: ${err.message}`);
     }
   }
-  logActivity('PharmarackCart', whatsappSent ? 'success' : 'warn', `Option A Cart Ready for ${draftId}: ${addedCount} added, ${skippedCount} skipped, ${failedCount} failed; WA=${whatsappSent ? `sent to ${targetPhone}` : (waError || 'not sent')}`);
+  if (!b.dry_run) {
+    logActivity('PharmarackCart', whatsappSent ? 'success' : 'warn', `Option A Cart Ready for ${draftId}: ${addedCount} added, ${skippedCount} skipped, ${failedCount} failed; WA=${whatsappSent ? `sent to ${targetPhone}` : (waError || 'not sent')}`);
+  }
   return {
     ok: true,
     draft: db.prepare('SELECT * FROM po_drafts WHERE draft_id = ?').get(draftId),

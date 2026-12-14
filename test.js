@@ -17,6 +17,9 @@ const PORT = 3100 + Math.floor(Math.random() * 800);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'samarth-gateway-test-'));
 const GATEWAY_SECRET = 'test-secret-' + 'a'.repeat(32);
+process.env.SAMARTH_DATA_DIR = DATA_DIR;
+process.env.GATEWAY_API_SECRET = GATEWAY_SECRET;
+process.env.PHARMARACK_TOKEN = '';
 
 const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
   env: {
@@ -530,6 +533,25 @@ async function run() {
   const unknown = await request('/api/does-not-exist');
   assert.equal(unknown.status, 404);
 
+  // --- 10b. Unauthenticated access is loopback-only ------------------------
+  // Regression test for a LAN trust hole: 192.168.5.0/24 used to be treated as
+  // local, which handed any host on that subnet full read/write access to
+  // supplier data and the ability to dispatch WhatsApp POs. n8n is exempted by
+  // carrying the secret, never by its source address.
+  const { isTrustedLocalRequest } = require('./src/router.js');
+  const P = 3001;
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '127.0.0.1', origin: '', port: P }), true, 'loopback with no Origin is trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '::1', origin: '', port: P }), true, 'IPv6 loopback is trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '::ffff:127.0.0.1', origin: '', port: P }), true, 'IPv4-mapped loopback is trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '192.168.5.2', origin: '', port: P }), false, 'Docker/Colima VM address is NOT trusted without the secret');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '::ffff:192.168.5.2', origin: '', port: P }), false, 'IPv4-mapped VM address is NOT trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '10.46.250.237', origin: '', port: P }), false, 'LAN client with no Origin is NOT trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '192.168.1.50', origin: '', port: P }), false, 'arbitrary LAN client is NOT trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '', origin: '', port: P }), false, 'unknown source is NOT trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '127.0.0.1', origin: `http://localhost:${P}`, port: P }), true, 'local panel origin is trusted');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '127.0.0.1', origin: 'https://evil.example', port: P }), false, 'foreign Origin on loopback is refused (DNS-rebinding style)');
+  assert.equal(isTrustedLocalRequest({ remoteAddress: '127.0.0.1', origin: 'null', port: P }), false, 'sandboxed Origin on loopback is refused');
+
   // --- 11. Persistent LocalAuth session detection --------------------------
   const waBeforeSaved = await request('/api/wa/status');
   const sid = waBeforeSaved.data.sessionId;
@@ -694,8 +716,15 @@ async function run() {
   assert.equal(mappedLipi.pharmarack_product_code, 'PR-LIP-10', 'confirmed CAPSULE 10 mapping matches CAP 10 offer even across 10T vs CAP');
   assert.equal(mappedLipi.ptr_rate, 32.86);
 
+  // Re-test dry_run preview never sends WhatsApp
+  const dryNotify = await request(`/api/po-drafts/${samarthOrderUpload.data.draft.draft_id}/notify-cart-ready`, {
+    method: 'POST',
+    body: { mode: 'proposal', dry_run: true },
+  });
+  assert.equal(dryNotify.status, 200);
+  assert.equal(dryNotify.data.whatsapp_sent, false, 'dry_run must never send WhatsApp message');
+
   // In-process check in throwaway DATA_DIR for exact-pack rescue and order-history consensus learning
-  process.env.SAMARTH_DATA_DIR = DATA_DIR;
   const procurementMod = require('./src/procurement');
   const pharmarackMod = require('./src/pharmarack');
   const rescuedPlan = procurementMod.buildOptimizedPoPlan(
@@ -774,7 +803,7 @@ async function run() {
 let exitCode = 0;
 run()
   .catch((err) => {
-    console.error('TEST FAILED:', err && err.message ? err.message : err);
+    console.error('TEST FAILED:', err && err.stack ? err.stack : (err && err.message ? err.message : err));
     if (serverLog) console.error('\n--- server log ---\n' + serverLog);
     exitCode = 1;
   })
