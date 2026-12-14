@@ -78,6 +78,8 @@ function extractDosageForm(text) {
 
 function extractPackCount(packText, nameText = '') {
   const packOnly = String(packText || '');
+  const boxVolPack = packOnly.match(/\b(\d+)\s*[*x×]\s*(\d+(?:\.\d+)?)\s*(?:ml|gm)\b/i);
+  if (boxVolPack) return Number(boxVolPack[1]) * Number(boxVolPack[2]);
   const multPack = packOnly.match(/\b\d+\s*[*x×]\s*(\d+)/i);
   if (multPack) return Number(multPack[1]);
   const packBeforeForm = packOnly.match(/\b(\d+)\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|t|c)\b/i);
@@ -88,6 +90,8 @@ function extractPackCount(packText, nameText = '') {
   if (packVol) return Number(packVol[1]);
 
   const combined = `${packOnly} ${nameText || ''}`;
+  const boxVolComb = combined.match(/\b(\d+)\s*[*x×]\s*(\d+(?:\.\d+)?)\s*(?:ml|gm)\b/i);
+  if (boxVolComb) return Number(boxVolComb[1]) * Number(boxVolComb[2]);
   const multMatch = combined.match(/\b\d+\s*[*x×]\s*(\d+)/i);
   if (multMatch) return Number(multMatch[1]);
   const formBeforeMatch = combined.match(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+(\d+)\b/i);
@@ -110,6 +114,7 @@ function parseMedDescriptor(name, packSize = '') {
     .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s))?\b/gi, ' ')
     .replace(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+\d+(?:\s*'\s*s|s)?(?=\b|\s|$)/gi, ' ')
     .replace(/\b\d+(?:\.\d+)?\s*(?:ml|gm|md)\b/gi, ' ')
+    .replace(/\b(\d+(?:\.\d+)?)\s*k(?=\s*(?:iu)?\b)/gi, (_, n) => String(Number(n) * 1000))
     .replace(/\b\d+\s*'\s*s\b/gi, ' ')
     .replace(/\b\d+\s*s(?=\b|\s|$)/gi, ' ')
     .replace(/[^a-z0-9.]+/g, ' ')
@@ -119,7 +124,7 @@ function parseMedDescriptor(name, packSize = '') {
     'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules',
     'syp', 'syrup', 'sy', 'susp', 'suspension', 'solution', 'soln', 'inj', 'injection', 'drop', 'drops',
     'inhaler', 'inh', 'synch', 'synchrobreathe', 'respule', 'respules', 'rotacap', 'rotacaps',
-    'gel', 'oint', 'ointment', 'cream', 'lotion', 'powder', 'sachet', 'strip',
+    'gel', 'cleansing', 'oint', 'ointment', 'cream', 'lotion', 'powder', 'sachet', 'strip',
     'pack', 'bottle', 'vial', 'amp', 'ip', 'bp', 'usp',
     'mg', 'mcg', 'ug', 'microgram', 'gm', 'g', 'ml', 'iu', 'meq', 'l',
   ]);
@@ -981,6 +986,42 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         if (existing && existing._matchScore >= 0.98) continue;
         const sc = scoreMedicineMatch(row, off);
         if (sc > 0) addCandidate(off, sc);
+      }
+
+      // Safe single-variant fallback: when Samarth omits strength on a named
+      // liquid/specialty formulation (e.g. "CONOS SF SY." -> "CONOS SF 7 MG SYP 100 ML")
+      // AND zero mapped distributors matched strictly yet, accept mapped offers of that
+      // exact brand/modifiers/form only if they share ONE unique strength signature.
+      const hasMappedCand = Array.from(candidateMap.values()).some((c) => (
+        opts.onlyMappedDistributors === false
+        || (Boolean(matchDistributorRecord(lookup, c.distributor_name, c.distributor_id)) && toNum(c.is_mapped, 1) !== 0)
+      ));
+      if (!hasMappedCand) {
+        const aDesc = parseMedDescriptor(medicineName, packSize);
+        if (aDesc.strengths.length === 0 && aDesc.form && aDesc.words.length > 0) {
+          const checkCores = aDesc.coreWords.length > 0 ? aDesc.coreWords : aDesc.words;
+          const exactFormMatches = [];
+          const strengthSigs = new Set();
+          for (const off of activeOfferList) {
+            if (isPromoPlaceholder(off)) continue;
+            if (opts.onlyMappedDistributors !== false) {
+              const distHit = matchDistributorRecord(lookup, off.distributor_name, off.distributor_id);
+              if (!distHit || toNum(off.is_mapped, 1) === 0) continue;
+            }
+            const bDesc = parseMedDescriptor(off.medicine_name, off.pack_size);
+            if (bDesc.form !== aDesc.form) continue;
+            if (aDesc.modifiers.join('|') !== bDesc.modifiers.join('|')) continue;
+            const targetWords = bDesc.coreWords.length > 0 ? bDesc.coreWords : bDesc.words;
+            const sameBrand = checkCores.every((cw) => targetWords.some((tw) => wordsRelated(cw, tw)))
+              && targetWords.every((tw) => checkCores.some((cw) => wordsRelated(cw, tw)));
+            if (!sameBrand) continue;
+            strengthSigs.add(bDesc.strengths.join('/'));
+            exactFormMatches.push(off);
+          }
+          if (exactFormMatches.length > 0 && strengthSigs.size === 1) {
+            exactFormMatches.forEach((off) => addCandidate(off, 0.84));
+          }
+        }
       }
     }
 

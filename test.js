@@ -580,6 +580,12 @@ async function run() {
         { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-OLM-10', ProductName: 'OLMESAR 10 TAB 15', Packing: '15 TAB', PTR: 135.12, Stock: 40 },
         { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-TEL-PROMO', ProductName: 'TELMA 40 %', Packing: '10 TAB', PTR: 0.01, Stock: 100 },
         { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'PR-TEL-15', ProductName: 'TELMA 40 TAB 15', Packing: '15 TAB', PTR: 82.56, Stock: 80 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'PR-CONOS-SF', ProductName: 'CONOS SF 7 MG SYP 100 ML', Packing: '100 ML', PTR: 102.17, Stock: 19 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'PR-PAPULEX', ProductName: 'PAPULEX GEL 100 ML', Packing: '100ml', PTR: 447.46, Stock: 70 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-ARACH-BOX', ProductName: 'ARACHITOL NANO 60K IU SYP 5 ML', Packing: '4X5ML', PTR: 362.45, Stock: 20 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'PR-ARACH-5ML', ProductName: 'ARACHITOL NANO 60K IU SYP 5 ML', Packing: '5ML', PTR: 90.61, Stock: 100 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-LIP-10', ProductName: 'LIPICURE-AS 10/75 CAP 10', Packing: '10S', PTR: 32.86, Stock: 20 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'PR-LIP-40', ProductName: 'LIPICURE-AS 40/75 CAP 10', Packing: '10S', PTR: 117.79, Stock: 30 },
       ],
     },
   });
@@ -595,6 +601,10 @@ async function run() {
         'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 54562,OZX CREAM                ,10GM                     ,      1',
         'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 29526,OLMESAR 10 TAB           ,15T                      ,      5',
         'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 99901,TELMA 40                 ,15T                      ,      3',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 52134,CONOS SF SY.             ,100ML                    ,      1',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 31154,PAPULEX CLEANSING GEL    ,100ML                    ,      1',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 47655,ARACHITOL NANO SOLUTION  ,5ML                      ,      1',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 22404,LIPICURE AS 75MG         ,10T                      ,      2',
       ].join('\n'),
     },
   });
@@ -606,6 +616,10 @@ async function run() {
   const ozx = ordItems.find((i) => i.medicine_name === 'OZX CREAM');
   const olmesar = ordItems.find((i) => i.medicine_name === 'OLMESAR 10 TAB');
   const telmaOrd = ordItems.find((i) => i.medicine_name === 'TELMA 40');
+  const conosSf = ordItems.find((i) => i.medicine_name === 'CONOS SF SY.');
+  const papulex = ordItems.find((i) => i.medicine_name === 'PAPULEX CLEANSING GEL');
+  const arachitol = ordItems.find((i) => i.medicine_name === 'ARACHITOL NANO SOLUTION');
+  const lipicure = ordItems.find((i) => i.medicine_name === 'LIPICURE AS 75MG');
   assert.equal(bril.pharmarack_product_code, 'PR-BRIL-90', 'never matches unrelated SKU by colliding customeritemcode');
   assert.equal(bril.order_qty, 2, 'preserves exact ordqnty from Samarth order CSV');
   assert.equal(foraResp.pharmarack_product_code, 'PR-FORA-05', 'matches 0.5mg to 500 MCG respules');
@@ -614,6 +628,10 @@ async function run() {
   assert.equal(ozx.pharmarack_product_code, 'PR-OZX-10', 'exact 10GM pack beats cheaper 5GM pack');
   assert.equal(olmesar.pharmarack_product_code, 'PR-OLM-10', 'preserves numeric strength before TAB in OLMESAR 10 TAB');
   assert.equal(telmaOrd.pharmarack_product_code, 'PR-TEL-15', 'ignores Rs.0.01 promo dummy TELMA 40 % even when CSV omits PTR');
+  assert.equal(conosSf.pharmarack_product_code, 'PR-CONOS-SF', 'matches single-strength CONOS SF 7 MG SYP unambiguously');
+  assert.equal(papulex.pharmarack_product_code, 'PR-PAPULEX', 'matches PAPULEX CLEANSING GEL to PAPULEX GEL 100 ML');
+  assert.equal(arachitol.pharmarack_product_code, 'PR-ARACH-5ML', 'matches ARACHITOL NANO SOLUTION 5ML (single 5ML over 4X5ML box)');
+  assert.equal(lipicure.selected_distributor_name, 'Unassigned Distributor', 'never guesses 10/75 vs 40/75 on ambiguous LIPICURE AS 75MG');
 
   // --- 14. Owner WhatsApp command handler (proposal / STATUS / ADD 1 / CANCEL) ---
   const propNotify = await request(`/api/po-drafts/${samarthOrderUpload.data.draft.draft_id}/notify-cart-ready`, {
