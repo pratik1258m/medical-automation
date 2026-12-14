@@ -150,24 +150,32 @@ function isLoopbackOnly(req) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
-function isLocalLoopbackOrVm(req) {
-  const ip = String(req.socket?.remoteAddress || '');
-  return (
-    ip === '127.0.0.1' ||
-    ip === '::1' ||
-    ip === '::ffff:127.0.0.1' ||
-    ip.startsWith('192.168.5.') ||
-    ip.startsWith('::ffff:192.168.5.')
-  );
+/**
+ * Decide whether a request may proceed WITHOUT presenting the shared secret.
+ *
+ * Pure on purpose: the rule decides who can read supplier data and dispatch
+ * WhatsApp POs, so it is unit-tested directly rather than only through the
+ * HTTP surface. Only this machine qualifies — a LAN address is never trusted
+ * for its own sake, because docker-compose.yml requires GATEWAY_API_SECRET and
+ * n8n sends it in the x-samarth-secret header (accepted regardless of source).
+ */
+function isTrustedLocalRequest({ remoteAddress, origin, port = PORT }) {
+  const ip = String(remoteAddress || '');
+  const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  if (!isLoopback) return false;
+  const o = String(origin || '');
+  if (!o) return true;
+  return o === `http://localhost:${port}` || o === `http://127.0.0.1:${port}`;
 }
 
 function requireGatewayAuth(req) {
   const header = req.headers['x-samarth-secret'];
   if (header === GATEWAY_SECRET) return true;
-  if (!isLocalLoopbackOrVm(req)) return false;
-  const origin = String(req.headers.origin || '');
-  if (!origin) return true;
-  return origin === `http://localhost:${PORT}` || origin === `http://127.0.0.1:${PORT}`;
+  return isTrustedLocalRequest({
+    remoteAddress: req.socket?.remoteAddress,
+    origin: req.headers.origin,
+    port: PORT,
+  });
 }
 
 function execCmd(bin, args) {
@@ -1065,4 +1073,5 @@ function createRequestHandler({ openwa }) {
 
 module.exports = {
   createRequestHandler,
+  isTrustedLocalRequest,
 };

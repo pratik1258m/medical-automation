@@ -190,7 +190,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },
@@ -281,7 +281,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },
@@ -305,7 +305,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },
@@ -384,7 +384,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },
@@ -418,7 +418,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },
@@ -463,7 +463,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },
@@ -487,7 +487,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },
@@ -511,7 +511,7 @@
           "parameters": [
             {
               "name": "x-samarth-secret",
-              "value": "={{ $env.GATEWAY_API_SECRET || 'samarth-local-dev-secret' }}"
+              "value": "={{ $env.GATEWAY_API_SECRET }}"
             }
           ]
         },

@@ -5,7 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js"
+    "test": "node test.js && node test.accuracy.js",
+    "test:gateway": "node test.js",
+    "test:accuracy": "node test.accuracy.js"
   },
   "dependencies": {
     "@open-wa/wa-automate": "^5.15.1",
