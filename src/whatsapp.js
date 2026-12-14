@@ -65,8 +65,9 @@ function findChromeExecutable() {
 }
 
 class OpenWAManager {
-  constructor({ onImportOfferSheet = null } = {}) {
+  constructor({ onImportOfferSheet = null, onOwnerCommand = null } = {}) {
     this.onImportOfferSheet = onImportOfferSheet;
+    this.onOwnerCommand = onOwnerCommand;
     this.client = null;
     this.rawClient = null;
     this.pendingBrowser = null;
@@ -768,6 +769,13 @@ class OpenWAManager {
       const text = /^(?:data:image\/|\/9j\/|iVBOR|R0lGOD|UklGR)/i.test(String(rawMsgText || '').trim())
         ? ''
         : stripInvisibleChars(rawMsgText);
+
+      const profile = getProfile(true) || {};
+      const ownerWhatsapp = normalizePhone(profile.owner_whatsapp || '');
+      if (senderPhone && ownerWhatsapp && senderPhone === ownerWhatsapp && text && this.onOwnerCommand) {
+        const ownerRes = await this.onOwnerCommand({ text, senderPhone, replyTarget });
+        if (ownerRes && ownerRes.handled) return;
+      }
 
       const activeDist = senderPhone
         ? db.prepare('SELECT * FROM distributor_master WHERE active = 1 AND whatsapp_number = ?').get(senderPhone)

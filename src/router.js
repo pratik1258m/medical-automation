@@ -45,6 +45,7 @@ const {
   collectDraftKeywords,
   notifyCartReadyForDraft,
   runOptionAPipeline,
+  handleOwnerWhatsAppCommand,
 } = require('./procurement');
 
 function allowedCorsOrigin(req) {
@@ -382,6 +383,16 @@ function createRequestHandler({ openwa }) {
         const body = await readJsonBody(req);
         const result = await openwa.sendFile(body.to, body.fileUrl || body.filePath, body.filename, body.caption || '');
         return sendJson(res, 200, result);
+      }
+      if (req.method === 'POST' && pathname === '/api/wa/owner-command') {
+        if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
+        const body = await readJsonBody(req);
+        const result = await handleOwnerWhatsAppCommand(openwa, {
+          text: body.text || '',
+          senderPhone: body.sender_phone || '',
+          replyTarget: body.reply_target || '',
+        });
+        return sendJson(res, 200, { ok: true, ...result });
       }
 
       // 5. Lowest-Cost Distributor PO Prep Proxy (called by n8n Workflow 2)

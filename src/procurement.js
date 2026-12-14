@@ -1495,6 +1495,8 @@ function formatCartReadySummary(plan, {
   addedItems = null,
   skippedItems = null,
   failedItems = null,
+  mode = 'added',
+  draftId = '',
 } = {}) {
   const formatInr = (val) => Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
@@ -1548,19 +1550,38 @@ function formatCartReadySummary(plan, {
     notes.push(`*Failed (${failedList.length}):* ${failedList.slice(0, 5).map((f) => `${f.medicine_name} (${f.error})`).join('; ')}${failedList.length > 5 ? ` +${failedList.length - 5} more` : ''}`);
   }
 
+  const isProposal = mode === 'proposal';
+  const headerLine = isProposal
+    ? `*Order Options Ready — ${storeName}*${draftId ? ` (${draftId})` : ''}`
+    : `*Pharmarack Cart Ready — ${storeName}*`;
+  const subLine = isProposal
+    ? `Found *${addedCount} item(s)*${skippedCount ? ` (${skippedCount} unmapped/skipped)` : ''} across *${displayDists.length}* mapped distributor(s):`
+    : `Added *${addedCount} item(s)*${skippedCount ? ` (${skippedCount} skipped)` : ''}${failedList.length ? ` (${failedList.length} failed)` : ''} from your lowest-cost mapped distributors:`;
+  const footerLines = isProposal
+    ? [
+        '*No item has been added to Pharmarack Cart yet.*',
+        'Reply here with an option:',
+        `• *ADD* — Add all ${addedCount} item(s) to Pharmarack Cart`,
+        displayDists.length > 1 ? '• *ADD 1,2* — Add only selected distributor no(s).' : null,
+        '• *CANCEL* — Skip this draft',
+      ]
+    : [
+        '*No order has been placed automatically.*',
+        'Review and confirm your order in Pharmarack Cart:',
+        'https://retailers.pharmarack.com/cart',
+      ];
+
   return [
-    `*Pharmarack Cart Ready — ${storeName}*`,
-    `Added *${addedCount} item(s)*${skippedCount ? ` (${skippedCount} skipped)` : ''}${failedList.length ? ` (${failedList.length} failed)` : ''} from your lowest-cost mapped distributors:`,
+    headerLine,
+    subLine,
     '',
-    ...(distBlocks.length ? distBlocks : ['No mapped distributor items added.']),
+    ...(distBlocks.length ? distBlocks : ['No mapped distributor items available.']),
     ...(notes.length ? ['', ...notes] : []),
     '',
     `*Total Approx. Bill:* ₹${formatInr(totalBill)}`,
     totalSavings > 0 ? `*Total Savings:* ₹${formatInr(totalSavings)}` : null,
     '',
-    '*No order has been placed automatically.*',
-    'Review and confirm your order in Pharmarack Cart:',
-    'https://retailers.pharmarack.com/cart',
+    ...footerLines,
   ].filter((line) => line !== null && line !== undefined).join('\n');
 }
 
@@ -2138,8 +2159,9 @@ async function notifyCartReadyForDraft(openwa, draftId, b = {}) {
     : (skippedItems ? skippedItems.length : 0);
   const failedCount = failedItems ? failedItems.length : 0;
 
+  const mode = b.mode === 'proposal' ? 'proposal' : 'added';
   const cartHasItems = addedCount > 0 || (skippedCount > 0 && failedCount === 0);
-  if (!b.dry_run && cartHasItems) {
+  if (mode === 'added' && !b.dry_run && cartHasItems) {
     db.prepare("UPDATE po_drafts SET status = 'Pharmarack_Cart_Ready', updated_at = ? WHERE draft_id = ?").run(nowIstIso(), draftId);
   }
 
@@ -2151,6 +2173,8 @@ async function notifyCartReadyForDraft(openwa, draftId, b = {}) {
     addedItems,
     skippedItems,
     failedItems,
+    mode,
+    draftId,
   });
 
   const targetPhone = normalizePhone(b.to || profile.owner_whatsapp || '');
@@ -2193,6 +2217,8 @@ async function runOptionAPipeline({
   withStores = true,
   withQuotes = true,
   updateDraftInPlace = false,
+  addToCart = true,
+  selectedDistributors = null,
   trigger = 'Pharmarack Direct',
 } = {}) {
   // ponytail: single-process mutex prevents overlapping watcher/UI runs from double-adding cart items
@@ -2230,12 +2256,52 @@ async function runOptionAPipeline({
 
     const finalDraft = draftResult?.draft || targetDraft;
     const finalPlan = draftResult?.plan || basePlan;
-    const finalItems = Array.isArray(finalPlan.items) ? finalPlan.items : [];
+    const allItems = Array.isArray(finalPlan.items) ? finalPlan.items : [];
+    const selectedSet = Array.isArray(selectedDistributors) && selectedDistributors.length > 0
+      ? new Set(selectedDistributors.map((d) => String(d || '').trim().toLowerCase()))
+      : null;
+    const itemsToPush = selectedSet
+      ? allItems.filter((it) => selectedSet.has(String(it.selected_distributor_name || '').trim().toLowerCase()))
+      : allItems;
 
-    const cartRes = await pharmarack.addToCart(finalItems);
+    if (!addToCart) {
+      pharmarack.markSynced();
+      const mapped = itemsToPush.filter((i) => i.selected_distributor_name !== 'Unassigned Distributor' && i.is_mapped !== false);
+      const unmapped = itemsToPush.filter((i) => i.selected_distributor_name === 'Unassigned Distributor' || i.is_mapped === false);
+      const notifyRes = await notifyCartReadyForDraft(openwa, finalDraft.draft_id, {
+        mode: 'proposal',
+        added_count: mapped.length,
+        skipped_count: unmapped.length,
+        added_items: mapped.map((i) => ({ line_id: i.line_id, distributor: i.selected_distributor_name, medicine_name: i.medicine_name })),
+        skipped_items: unmapped.map((i) => ({ medicine_name: i.medicine_name, reason: 'Needs 1-time SKU mapping' })),
+      });
+      return {
+        ok: true,
+        mode: 'proposal',
+        via_tab: false,
+        draft_id: finalDraft.draft_id,
+        draft: notifyRes.draft || finalDraft,
+        plan: finalPlan,
+        mapped_stores: storesResult ? storesResult.mapped_synced : 0,
+        matched_items: mapped.length,
+        unassigned_items: unmapped.length,
+        offers_synced: offersResult ? (offersResult.mapped + offersResult.non_mapped) : 0,
+        added_count: 0,
+        skipped_count: unmapped.length,
+        failed_count: 0,
+        whatsapp_sent: Boolean(notifyRes.whatsapp_sent),
+        wa_error: notifyRes.wa_error || '',
+        added: [],
+        skipped: [],
+        errors: [],
+      };
+    }
+
+    const cartRes = await pharmarack.addToCart(itemsToPush);
     pharmarack.markSynced();
 
     const notifyRes = await notifyCartReadyForDraft(openwa, finalDraft.draft_id, {
+      mode: 'added',
       added_count: cartRes.added.length,
       skipped_count: cartRes.skipped.length,
       added_items: cartRes.added,
@@ -2245,12 +2311,13 @@ async function runOptionAPipeline({
 
     return {
       ok: true,
+      mode: 'added',
       via_tab: false,
       draft_id: finalDraft.draft_id,
       draft: notifyRes.draft || finalDraft,
       plan: finalPlan,
       mapped_stores: storesResult ? storesResult.mapped_synced : 0,
-      matched_items: draftResult ? draftResult.matched_items : finalItems.filter((i) => i.selected_distributor_name !== 'Unassigned Distributor').length,
+      matched_items: draftResult ? draftResult.matched_items : allItems.filter((i) => i.selected_distributor_name !== 'Unassigned Distributor').length,
       unassigned_items: draftResult ? draftResult.unassigned_items : 0,
       offers_synced: offersResult ? (offersResult.mapped + offersResult.non_mapped) : 0,
       added_count: cartRes.added.length,
@@ -2264,6 +2331,108 @@ async function runOptionAPipeline({
     };
   } finally {
     optionAPipelineRunning = false;
+  }
+}
+
+async function handleOwnerWhatsAppCommand(openwa, { text = '', senderPhone = '', replyTarget = '' } = {}) {
+  const raw = String(text || '').trim();
+  if (!raw) return { handled: false, reason: 'EMPTY' };
+
+  const profile = getProfile(true) || {};
+  const target = replyTarget || normalizePhone(senderPhone || profile.owner_whatsapp || '');
+  const reply = async (msg) => {
+    if (target && openwa && openwa.isLive()) {
+      await openwa.sendText(target, msg).catch(() => {});
+    }
+    return msg;
+  };
+
+  const upper = raw.toUpperCase();
+  const isStatus = /^(STATUS|DRAFT|LATEST|PLAN|HELP|\?)$/i.test(upper);
+  const isCancel = /^(CANCEL|SKIP|NO|STOP|0|ABORT)$/i.test(upper);
+  const addMatch = upper.match(/^(?:ADD|CART|YES|CONFIRM|OK)(?:\s+(.+))?$/i);
+  if (!isStatus && !isCancel && !addMatch) {
+    return { handled: false, reason: 'UNRECOGNIZED' };
+  }
+
+  const draftQuery = isCancel
+    ? "SELECT * FROM po_drafts WHERE status IN ('Draft', 'Saved') ORDER BY created_at DESC LIMIT 1"
+    : "SELECT * FROM po_drafts WHERE status IN ('Draft', 'Saved', 'Pharmarack_Cart_Ready') ORDER BY created_at DESC LIMIT 1";
+  const draft = db.prepare(draftQuery).get();
+  if (!draft) {
+    const msg = 'No pending Order Draft found right now. Export or upload a Samarth file first.';
+    await reply(msg);
+    return { handled: true, action: 'no_draft', message: msg };
+  }
+
+  if (isCancel) {
+    db.prepare("UPDATE po_drafts SET status = 'Cancelled', updated_at = ? WHERE draft_id = ?").run(nowIstIso(), draft.draft_id);
+    logActivity('WhatsAppOwner', 'info', `Owner cancelled draft ${draft.draft_id} via WhatsApp`);
+    const msg = `Cancelled draft *${draft.draft_id}*. No items were added to Pharmarack Cart.`;
+    await reply(msg);
+    return { handled: true, action: 'cancelled', draft_id: draft.draft_id, message: msg };
+  }
+
+  const plan = JSON.parse(draft.plan_json || '{}');
+  const mappedDists = (plan.distributors || []).filter((d) => d.distributor_name !== 'Unassigned Distributor' && d.distributor_id !== 'UNMAPPED');
+
+  if (isStatus) {
+    const allItems = Array.isArray(plan.items) ? plan.items : [];
+    const mapped = allItems.filter((i) => i.selected_distributor_name !== 'Unassigned Distributor' && i.is_mapped !== false);
+    const unmapped = allItems.filter((i) => i.selected_distributor_name === 'Unassigned Distributor' || i.is_mapped === false);
+    const res = await notifyCartReadyForDraft(openwa, draft.draft_id, {
+      mode: 'proposal',
+      to: target,
+      added_count: mapped.length,
+      skipped_count: unmapped.length,
+      added_items: mapped.map((i) => ({ line_id: i.line_id, distributor: i.selected_distributor_name, medicine_name: i.medicine_name })),
+      skipped_items: unmapped.map((i) => ({ medicine_name: i.medicine_name, reason: 'Needs 1-time SKU mapping' })),
+    });
+    return { handled: true, action: 'status', draft_id: draft.draft_id, whatsapp_sent: res.whatsapp_sent, summary_text: res.summary_text };
+  }
+
+  const selectorRaw = String((addMatch && addMatch[1]) || '').trim();
+  let selectedDistributors = null;
+  if (selectorRaw && !/^(ALL|EVERY|FULL)$/i.test(selectorRaw)) {
+    const tokens = selectorRaw.split(/[\s,;]+/).filter(Boolean);
+    const chosen = new Set();
+    for (const tok of tokens) {
+      if (/^\d+$/.test(tok)) {
+        const idx = Number(tok) - 1;
+        if (idx >= 0 && idx < mappedDists.length) chosen.add(mappedDists[idx].distributor_name);
+      } else {
+        const low = tok.toLowerCase();
+        for (const d of mappedDists) {
+          if (d.distributor_name.toLowerCase().includes(low)) chosen.add(d.distributor_name);
+        }
+      }
+    }
+    if (chosen.size === 0) {
+      const msg = `Could not match "${selectorRaw}" to distributor #1-${mappedDists.length} in *${draft.draft_id}*. Reply *ADD* for all, or e.g. *ADD 1,2*.`;
+      await reply(msg);
+      return { handled: true, action: 'invalid_selection', draft_id: draft.draft_id, message: msg };
+    }
+    selectedDistributors = Array.from(chosen);
+  }
+
+  const items = Array.isArray(plan.items) ? plan.items : [];
+  const hasPrIds = items.some((i) => i.pharmarack_store_id && i.pharmarack_product_code);
+  try {
+    const res = await runOptionAPipeline({
+      openwa,
+      draftId: draft.draft_id,
+      withStores: !hasPrIds,
+      withQuotes: !hasPrIds,
+      addToCart: true,
+      selectedDistributors,
+      trigger: 'WhatsApp Owner Reply',
+    });
+    logActivity('WhatsAppOwner', 'success', `Owner triggered Cart Add for ${draft.draft_id} (${selectedDistributors ? selectedDistributors.join(', ') : 'ALL'}): ${res.added_count} added`);
+    return { handled: true, action: 'added_to_cart', ...res };
+  } catch (err) {
+    logActivity('WhatsAppOwner', 'warn', `Owner WhatsApp Cart Add failed for ${draft.draft_id}: ${err.message}`);
+    await reply(`Could not add *${draft.draft_id}* to Pharmarack Cart: ${err.message}`);
+    return { handled: true, action: 'error', draft_id: draft.draft_id, error: err.message };
   }
 }
 
@@ -2287,6 +2456,7 @@ async function maybeAutoDispatchDraft(openwa, draft, plan, triggerSource = 'Auto
   if (!profile.workflow2_enabled || !pharmarack.getStatus().connected) {
     return { triggered: false, reason: 'AUTO_DISPATCH_DISABLED', dispatched: [], skipped: [] };
   }
+  const askViaWhatsApp = Boolean(openwa && openwa.isLive() && profile.owner_whatsapp);
   try {
     const res = await runOptionAPipeline({
       openwa,
@@ -2294,9 +2464,10 @@ async function maybeAutoDispatchDraft(openwa, draft, plan, triggerSource = 'Auto
       withStores: true,
       withQuotes: true,
       updateDraftInPlace: true,
+      addToCart: !askViaWhatsApp,
       trigger: triggerSource,
     });
-    logActivity('PharmarackCart-Auto', 'success', `${triggerSource}: Option A Cart Ready (${res.added_count} added, ${res.skipped_count} skipped, ${res.failed_count} failed, WA=${res.whatsapp_sent})`);
+    logActivity('PharmarackCart-Auto', 'success', `${triggerSource}: Option A ${askViaWhatsApp ? 'Options Sent' : 'Cart Ready'} (matched=${res.matched_items}, added=${res.added_count}, WA=${res.whatsapp_sent})`);
     return { triggered: true, mode: 'pharmarack_option_a', ...res, dispatched: [], skipped: res.skipped };
   } catch (err) {
     logActivity('PharmarackCart-Auto', 'warn', `Auto Option A failed for ${draft.draft_id}: ${err.message}`);
@@ -2418,4 +2589,5 @@ module.exports = {
   collectDraftKeywords,
   notifyCartReadyForDraft,
   runOptionAPipeline,
+  handleOwnerWhatsAppCommand,
 };

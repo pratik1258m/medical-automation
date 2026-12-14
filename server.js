@@ -5,7 +5,12 @@ const http = require('node:http');
 const { PORT, HOST, N8N_BASE_URL, LATEST_EXPORT_PATH } = require('./src/config');
 const { db, logActivity, getProfile } = require('./src/db');
 const { OpenWAManager } = require('./src/whatsapp');
-const { parseSpreadsheetInput, importOffersFromParsed, scanSamarthExportFolder } = require('./src/procurement');
+const {
+  parseSpreadsheetInput,
+  importOffersFromParsed,
+  scanSamarthExportFolder,
+  handleOwnerWhatsAppCommand,
+} = require('./src/procurement');
 const { createRequestHandler } = require('./src/router');
 
 if (!Number.isFinite(PORT) || PORT <= 0 || PORT > 65535) {
@@ -18,6 +23,9 @@ const openwa = new OpenWAManager({
     const parsed = await parseSpreadsheetInput({ file_base64, filename });
     return importOffersFromParsed(parsed, distributorName);
   },
+  onOwnerCommand: async ({ text, senderPhone, replyTarget }) => (
+    handleOwnerWhatsAppCommand(openwa, { text, senderPhone, replyTarget })
+  ),
 });
 
 const server = http.createServer(createRequestHandler({ openwa }));

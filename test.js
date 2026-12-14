@@ -615,6 +615,38 @@ async function run() {
   assert.equal(olmesar.pharmarack_product_code, 'PR-OLM-10', 'preserves numeric strength before TAB in OLMESAR 10 TAB');
   assert.equal(telmaOrd.pharmarack_product_code, 'PR-TEL-15', 'ignores Rs.0.01 promo dummy TELMA 40 % even when CSV omits PTR');
 
+  // --- 14. Owner WhatsApp command handler (proposal / STATUS / ADD 1 / CANCEL) ---
+  const propNotify = await request(`/api/po-drafts/${samarthOrderUpload.data.draft.draft_id}/notify-cart-ready`, {
+    method: 'POST',
+    body: { mode: 'proposal' },
+  });
+  assert.equal(propNotify.status, 200);
+  assert.equal(propNotify.data.draft.status, 'Draft', 'proposal summary keeps draft status as Draft');
+  assert.ok(propNotify.data.summary_text.includes('Order Options Ready'), 'proposal header identifies option selection');
+  assert.ok(propNotify.data.summary_text.includes('*ADD*'), 'proposal lists ADD reply option');
+
+  const waStatusCmd = await request('/api/wa/owner-command', { method: 'POST', body: { text: 'STATUS' } });
+  assert.equal(waStatusCmd.status, 200);
+  assert.equal(waStatusCmd.data.action, 'status');
+  assert.ok(waStatusCmd.data.summary_text.includes('ADD 1,2'), 'STATUS returns multi-distributor selector guidance');
+
+  const waBadAdd = await request('/api/wa/owner-command', { method: 'POST', body: { text: 'ADD 99' } });
+  assert.equal(waBadAdd.status, 200);
+  assert.equal(waBadAdd.data.action, 'invalid_selection');
+
+  const waAddOfflinePr = await request('/api/wa/owner-command', { method: 'POST', body: { text: 'ADD 1' } });
+  assert.equal(waAddOfflinePr.status, 200);
+  assert.equal(waAddOfflinePr.data.action, 'error', 'honestly reports missing Pharmarack session on ADD 1');
+
+  const waCancelCmd = await request('/api/wa/owner-command', { method: 'POST', body: { text: 'CANCEL' } });
+  assert.equal(waCancelCmd.status, 200);
+  assert.equal(waCancelCmd.data.action, 'cancelled');
+  assert.equal(waCancelCmd.data.draft_id, samarthOrderUpload.data.draft.draft_id);
+
+  const draftsAfterCancel = await request('/api/po-drafts');
+  const cancelledRow = draftsAfterCancel.data.drafts.find((d) => d.draft_id === samarthOrderUpload.data.draft.draft_id);
+  assert.equal(cancelledRow.status, 'Cancelled', 'CANCEL marks newest draft Cancelled');
+
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');
 }
