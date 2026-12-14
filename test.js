@@ -566,6 +566,55 @@ async function run() {
   assert.equal(prClear.data.connected, false);
   assert.equal(prClear.data.auth_status, 'NOT_CONNECTED');
 
+  // --- 13. Real Samarth Order Export CSV (custname/itemname/packname/ordqnty) & clinical safety ---
+  await request('/api/pharmarack/sync-offers', {
+    method: 'POST',
+    body: {
+      offers: [
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: '5225', ProductName: 'UNRELATED SYRUP 100ML', Packing: '100ML', PTR: 15.0, Stock: 50 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-BRIL-90', ProductName: 'BRILINTA 90 TAB 14', Packing: '14 TAB', PTR: 464.19, Stock: 95 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-FORA-05', ProductName: 'FORACORT 500 MCG RESPULES 2ML', Packing: '2ml', PTR: 50.36, Stock: 500 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-FORA-ROT', ProductName: 'FORACORT 200.ROTACAP', Packing: '60 TAB', PTR: 281.27, Stock: 70 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-OZX-5', ProductName: 'OZX CREAM 5 GM', Packing: '5 GM', PTR: 105.71, Stock: 10 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'PR-OZX-10', ProductName: 'OZX CREAM 10 GM', Packing: '10 GM', PTR: 176.46, Stock: 20 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-OLM-10', ProductName: 'OLMESAR 10 TAB 15', Packing: '15 TAB', PTR: 135.12, Stock: 40 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'PR-TEL-PROMO', ProductName: 'TELMA 40 %', Packing: '10 TAB', PTR: 0.01, Stock: 100 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'PR-TEL-15', ProductName: 'TELMA 40 TAB 15', Packing: '15 TAB', PTR: 82.56, Stock: 80 },
+      ],
+    },
+  });
+  const samarthOrderUpload = await request('/api/workflows/po-upload', {
+    method: 'POST',
+    body: {
+      filename: 'Order4846-test.CSV',
+      csv_text: [
+        'custname,ordno,orddt,customeritemcode,itemname,packname,ordqnty',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026,  5225,BRILINTA 90 MG           ,14T                      ,      2',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 15382,FORACORT 0.5 RESPULES    ,2ML                      ,     16',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 56100,FORACORT 200 SYNCH. INH. ,120MD                    ,      1',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 54562,OZX CREAM                ,10GM                     ,      1',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 29526,OLMESAR 10 TAB           ,15T                      ,      5',
+        'LAXMI MEDICAL & GENERAL STORES,   4846,13/12/2026, 99901,TELMA 40                 ,15T                      ,      3',
+      ].join('\n'),
+    },
+  });
+  assert.equal(samarthOrderUpload.status, 200, 'real Samarth order CSV uploads cleanly without current_stock/min_reorder_level');
+  const ordItems = samarthOrderUpload.data.plan.items;
+  const bril = ordItems.find((i) => i.medicine_name === 'BRILINTA 90 MG');
+  const foraResp = ordItems.find((i) => i.medicine_name === 'FORACORT 0.5 RESPULES');
+  const foraInh = ordItems.find((i) => i.medicine_name === 'FORACORT 200 SYNCH. INH.');
+  const ozx = ordItems.find((i) => i.medicine_name === 'OZX CREAM');
+  const olmesar = ordItems.find((i) => i.medicine_name === 'OLMESAR 10 TAB');
+  const telmaOrd = ordItems.find((i) => i.medicine_name === 'TELMA 40');
+  assert.equal(bril.pharmarack_product_code, 'PR-BRIL-90', 'never matches unrelated SKU by colliding customeritemcode');
+  assert.equal(bril.order_qty, 2, 'preserves exact ordqnty from Samarth order CSV');
+  assert.equal(foraResp.pharmarack_product_code, 'PR-FORA-05', 'matches 0.5mg to 500 MCG respules');
+  assert.equal(foraResp.order_qty, 16);
+  assert.equal(foraInh.selected_distributor_name, 'Unassigned Distributor', 'inhaler must never buy rotacap');
+  assert.equal(ozx.pharmarack_product_code, 'PR-OZX-10', 'exact 10GM pack beats cheaper 5GM pack');
+  assert.equal(olmesar.pharmarack_product_code, 'PR-OLM-10', 'preserves numeric strength before TAB in OLMESAR 10 TAB');
+  assert.equal(telmaOrd.pharmarack_product_code, 'PR-TEL-15', 'ignores Rs.0.01 promo dummy TELMA 40 % even when CSV omits PTR');
+
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');
 }

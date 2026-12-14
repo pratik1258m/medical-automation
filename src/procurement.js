@@ -59,31 +59,43 @@ const MED_MODIFIERS = new Set([
   'm', 'd', 'r', 'l', 'iv', 'im', 'dt', 'md', 'od', 'bd', 'ds', 'xt', 'af', 'lc', 'oz', 'lb', 'az',
 ]);
 
-const MED_NON_SOLID_FORMS = new Set(['syrup', 'drops', 'injection', 'gel', 'inhaler', 'powder']);
+const MED_NON_SOLID_FORMS = new Set(['syrup', 'drops', 'injection', 'gel', 'inhaler', 'powder', 'respules']);
 
 function extractDosageForm(text) {
-  const s = ` ${String(text || '').toLowerCase()} `;
+  const s = ` ${String(text || '').toLowerCase().replace(/\./g, ' ')} `;
+  if (/\brespules?\b/.test(s)) return 'respules';
+  if (/\b(rotacap|rotacaps|ciphaler)\b/.test(s)) return 'rotacap';
   if (/\b(drops?|eye\s*drop|ear\s*drop|nasal\s*drop)\b/.test(s)) return 'drops';
-  if (/\b(syp|syrup|susp|suspension|liquid|elixir)\b/.test(s)) return 'syrup';
+  if (/\b(syp|syrup|sy|susp|suspension|liquid|elixir|solution|soln)\b/.test(s)) return 'syrup';
   if (/\b(inj|injection|vial|ampoule|amp|infusion)\b/.test(s)) return 'injection';
   if (/\b(gel|oint|ointment|cream|lotion|paste)\b/.test(s)) return 'gel';
-  if (/\b(inhaler|rotacap|respules?|nasal\s*spray|spray)\b/.test(s)) return 'inhaler';
+  if (/\b(inhaler|inh|synch|synchrobreathe|nasal\s*spray|spray|\d+\s*md)\b/.test(s)) return 'inhaler';
   if (/\b(powder|sachet|granules)\b/.test(s)) return 'powder';
-  if (/\b(tab|tabs|tablet|tablets)\b/.test(s)) return 'tablet';
-  if (/\b(cap|caps|capsule|capsules)\b/.test(s)) return 'capsule';
+  if (/\b(tab|tabs|tablet|tablets|\d+\s*t)\b/.test(s)) return 'tablet';
+  if (/\b(cap|caps|capsule|capsules|\d+\s*c)\b/.test(s)) return 'capsule';
   return '';
 }
 
 function extractPackCount(packText, nameText = '') {
-  const combined = `${packText || ''} ${nameText || ''}`;
+  const packOnly = String(packText || '');
+  const multPack = packOnly.match(/\b\d+\s*[*x×]\s*(\d+)/i);
+  if (multPack) return Number(multPack[1]);
+  const packBeforeForm = packOnly.match(/\b(\d+)\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|t|c)\b/i);
+  if (packBeforeForm) return Number(packBeforeForm[1]);
+  const packS = packOnly.match(/\b(\d+)\s*'?\s*s\b/i);
+  if (packS) return Number(packS[1]);
+  const packVol = packOnly.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|md)\b/i);
+  if (packVol) return Number(packVol[1]);
+
+  const combined = `${packOnly} ${nameText || ''}`;
   const multMatch = combined.match(/\b\d+\s*[*x×]\s*(\d+)/i);
   if (multMatch) return Number(multMatch[1]);
   const formBeforeMatch = combined.match(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+(\d+)\b/i);
   if (formBeforeMatch) return Number(formBeforeMatch[1]);
-  const countBeforeFormMatch = combined.match(/\b(\d+)\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/i);
-  if (countBeforeFormMatch) return Number(countBeforeFormMatch[1]);
   const sMatch = combined.match(/\b(\d+)\s*'?\s*s\b/i);
   if (sMatch) return Number(sMatch[1]);
+  const volMatch = combined.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|md)\b/i);
+  if (volMatch) return Number(volMatch[1]);
   return 0;
 }
 
@@ -91,13 +103,13 @@ function extractPackCount(packText, nameText = '') {
 const STRENGTH_UNITS = new Set(['mg', 'mcg', 'ug', 'g', 'gm', 'ml', 'iu', 'meq', 'l']);
 
 function parseMedDescriptor(name, packSize = '') {
-  const raw = String(name || '').toLowerCase();
+  const raw = String(name || '').toLowerCase().replace(/(\d)\.(\d)/g, '$1DOT$2').replace(/\./g, ' ').replace(/(\d)DOT(\d)/g, '$1.$2');
   const form = extractDosageForm(raw) || extractDosageForm(packSize);
   const packCount = extractPackCount(packSize, raw);
   const cleaned = raw
     .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s))?\b/gi, ' ')
     .replace(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+\d+(?:\s*'\s*s|s)?(?=\b|\s|$)/gi, ' ')
-    .replace(/\b\d+\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)(?=\b|\s|$)/gi, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ml|gm|md)\b/gi, ' ')
     .replace(/\b\d+\s*'\s*s\b/gi, ' ')
     .replace(/\b\d+\s*s(?=\b|\s|$)/gi, ' ')
     .replace(/[^a-z0-9.]+/g, ' ')
@@ -105,7 +117,8 @@ function parseMedDescriptor(name, packSize = '') {
 
   const stopWords = new Set([
     'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules',
-    'syp', 'syrup', 'susp', 'suspension', 'inj', 'injection', 'drop', 'drops',
+    'syp', 'syrup', 'sy', 'susp', 'suspension', 'solution', 'soln', 'inj', 'injection', 'drop', 'drops',
+    'inhaler', 'inh', 'synch', 'synchrobreathe', 'respule', 'respules', 'rotacap', 'rotacaps',
     'gel', 'oint', 'ointment', 'cream', 'lotion', 'powder', 'sachet', 'strip',
     'pack', 'bottle', 'vial', 'amp', 'ip', 'bp', 'usp',
     'mg', 'mcg', 'ug', 'microgram', 'gm', 'g', 'ml', 'iu', 'meq', 'l',
@@ -240,10 +253,16 @@ function descriptorsCompatible(a, b) {
   const bUnits = (b.units || []).slice().sort().join('|');
   if (aUnits && bUnits && aUnits !== bUnits) return false;
 
-  // Strength guard.
+  // Strength guard (handles mg <-> mcg metric equivalence when one side writes mcg).
   if (a.strengths.length !== b.strengths.length) return false;
+  const hasMcgOnlyOneSide = ((a.units || []).includes('mcg') || (a.units || []).includes('ug'))
+    !== ((b.units || []).includes('mcg') || (b.units || []).includes('ug'));
   for (let i = 0; i < a.strengths.length; i++) {
-    if (Number(a.strengths[i]) !== Number(b.strengths[i])) return false;
+    const na = Number(a.strengths[i]);
+    const nb = Number(b.strengths[i]);
+    if (na === nb) continue;
+    if (hasMcgOnlyOneSide && (Math.abs(na * 1000 - nb) < 0.01 || Math.abs(nb * 1000 - na) < 0.01)) continue;
+    return false;
   }
   return true;
 }
@@ -259,9 +278,11 @@ function normalizeHeaderToken(raw) {
 }
 
 const SAMARTH_HEADER_ALIASES = {
-  item_code: 'item_code', code: 'item_code', sku: 'item_code', prod_code: 'item_code', product_code: 'item_code',
-  medicine_name: 'medicine_name', item_name: 'medicine_name', product_name: 'medicine_name', medicine: 'medicine_name', product: 'medicine_name', description: 'medicine_name', item: 'medicine_name',
-  pack_size: 'pack_size', pack: 'pack_size', packing: 'pack_size', unit_pack: 'pack_size',
+  item_code: 'item_code', code: 'item_code', sku: 'item_code', prod_code: 'item_code', product_code: 'item_code', customeritemcode: 'item_code', customer_item_code: 'item_code',
+  medicine_name: 'medicine_name', item_name: 'medicine_name', itemname: 'medicine_name', product_name: 'medicine_name', medicine: 'medicine_name', product: 'medicine_name', description: 'medicine_name', item: 'medicine_name',
+  pack_size: 'pack_size', pack: 'pack_size', packing: 'pack_size', unit_pack: 'pack_size', packname: 'pack_size',
+  order_qty: 'order_qty', ordqnty: 'order_qty', ordqty: 'order_qty', ord_qty: 'order_qty', order_quantity: 'order_qty', qty: 'order_qty',
+  custname: 'customer_name', customer_name: 'customer_name', ordno: 'order_no', orddt: 'order_date',
   current_stock: 'current_stock', stock: 'current_stock', closing_stock: 'current_stock', cl_stock: 'current_stock', qty_in_hand: 'current_stock', avail_stock: 'current_stock', balance_qty: 'current_stock',
   min_reorder_level: 'min_reorder_level', min_stock: 'min_reorder_level', reorder_level: 'min_reorder_level', min_level: 'min_reorder_level', rol: 'min_reorder_level', min_qty: 'min_reorder_level',
   sales_last_30d: 'sales_last_30d', sales_30d: 'sales_last_30d', monthly_sales: 'sales_last_30d', sale_qty: 'sales_last_30d', total_sale: 'sales_last_30d',
@@ -868,13 +889,26 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     // silently become NaN, which used to drop the medicine from the PO with no warning.
     const rawStock = row.current_stock;
     const stockMissing = rawStock === null || rawStock === undefined || String(rawStock).trim() === '';
+    const explicitOrderRaw = row.order_qty;
+    const hasExplicitOrderQty = explicitOrderRaw !== null && explicitOrderRaw !== undefined && String(explicitOrderRaw).trim() !== '';
+    const explicitOrderQty = hasExplicitOrderQty ? toNum(explicitOrderRaw, null) : null;
+    if (hasExplicitOrderQty && explicitOrderQty === null) {
+      warnings.push(`${medicineName}: Order quantity "${explicitOrderRaw}" is not a number — skipped.`);
+      continue;
+    }
+
     const currentStock = stockMissing ? 0 : toNum(rawStock, null);
     const minReorder = toNum(row.min_reorder_level, 0) ?? 0;
-    if (currentStock === null) {
+    if (!hasExplicitOrderQty && currentStock === null) {
       warnings.push(`${medicineName}: Stock value "${rawStock}" is not a number — skipped. Fix the export and re-run.`);
       continue;
     }
-    if (currentStock > minReorder) {
+    if (hasExplicitOrderQty) {
+      if (explicitOrderQty <= 0) {
+        skippedAboveThreshold += 1;
+        continue;
+      }
+    } else if (currentStock > minReorder) {
       skippedAboveThreshold += 1;
       continue;
     }
@@ -883,23 +917,42 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     const rawDaily = toNum(row.avg_daily_sales, 0) ?? 0;
     const avgDaily = rawDaily > 0 ? rawDaily : (salesLast30d > 0 ? round2(salesLast30d / 30) : 0);
     const targetStock = Math.max(minReorder * 2, Math.ceil(avgDaily * 21));
-    let orderQty = Math.max(1, Math.ceil(targetStock - currentStock));
+    let orderQty = hasExplicitOrderQty
+      ? Math.max(1, Math.ceil(explicitOrderQty))
+      : Math.max(1, Math.ceil(targetStock - (currentStock ?? 0)));
 
     const codeKey = itemCode.toLowerCase();
     const medKey = normalizeMedKey(medicineName);
     const candidateMap = new Map();
+
+    const rowPackCount = extractPackCount(packSize, medicineName);
+    const isPackExact = (off) => {
+      const cPack = extractPackCount(off.pack_size || off.Packing || '', off.medicine_name || off.ProductName || '');
+      return !(rowPackCount > 0 && cPack > 0 && rowPackCount !== cPack);
+    };
 
     const addCandidate = (off, matchScore = 1.0) => {
       const distName = String(off.distributor_name || '').trim();
       if (!distName || inactiveNames.has(distName.toLowerCase())) return;
       const key = distName.toLowerCase();
       const prev = candidateMap.get(key);
-      if (!prev || matchScore > prev._matchScore) {
-        candidateMap.set(key, { ...off, _matchScore: matchScore });
+      const nextExact = isPackExact(off);
+      const prevExact = prev ? Boolean(prev._packExact) : false;
+      if (!prev || (nextExact && !prevExact) || (nextExact === prevExact && matchScore > prev._matchScore)) {
+        candidateMap.set(key, { ...off, _matchScore: matchScore, _packExact: nextExact });
       }
     };
 
-    if (codeKey && offersByCode.has(codeKey)) offersByCode.get(codeKey).forEach((o) => addCandidate(o, 1.0));
+    // Only match by Samarth item_code for manual/CSV rate sheets unless the Pharmarack
+    // offer's medicine name also matches — Samarth internal customeritemcode can collide
+    // with unrelated Pharmarack distributor ProductCodes (e.g. "5225").
+    if (codeKey && offersByCode.has(codeKey)) {
+      offersByCode.get(codeKey).forEach((o) => {
+        if (!String(o.pharmarack_store_id || '').trim() || scoreMedicineMatch(row, o) > 0) {
+          addCandidate(o, 1.0);
+        }
+      });
+    }
     if (medKey && offersByMed.has(medKey)) offersByMed.get(medKey).forEach((o) => addCandidate(o, 0.98));
 
     const manualMapping = medKey ? mappingByMedKey.get(medKey) : null;
@@ -917,7 +970,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       const p = toNum(off.ptr_rate, 0) ?? 0;
       const hp = toNum(off.hidden_ptr, 0) ?? 0;
       const effPtr = hp > 0 ? Math.min(p || hp, hp) : p;
-      return effPtr > 0 && effPtr < 0.5 && refPtrForFilter >= 5;
+      return (effPtr > 0 && effPtr <= 0.1) || (effPtr > 0 && effPtr < 0.5 && refPtrForFilter >= 5);
     };
 
     if (activeOfferList.length > 0) {
@@ -997,6 +1050,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         is_mapped: isMapped,
         in_stock: inStock,
         available_qty: availQty,
+        pack_exact: cand._packExact !== undefined ? Boolean(cand._packExact) : isPackExact(cand),
         ...calc,
         mrp: round2(calc.mrp || toNum(row.mrp, 0) || 0),
       };
@@ -1033,7 +1087,9 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     }
 
     const inStockQuotes = eligibleQuotes.filter((q) => q.in_stock);
-    const pool = inStockQuotes.length > 0 ? inStockQuotes : eligibleQuotes;
+    const rawPool = inStockQuotes.length > 0 ? inStockQuotes : eligibleQuotes;
+    const exactPackPool = rawPool.filter((q) => q.pack_exact !== false);
+    const pool = exactPackPool.length > 0 ? exactPackPool : rawPool;
     if (inStockQuotes.length === 0 && pool.length > 0 && pool[0].distributor_name !== 'Unassigned Distributor') {
       warnings.push(`${medicineName}: All mapped distributors reported out-of-stock; kept lowest mapped rate as fallback.`);
     }
@@ -1539,9 +1595,11 @@ function validateAndGenerateDraftFromParsed({ headers, rows, csvText }, sourceLa
   if (!headers || headers.length === 0) {
     throw new GatewayError('Upload a Samarth inventory CSV/XLSX export. The file is empty.', 400, 'EMPTY_CSV');
   }
-  const requiredColumns = ['medicine_name', 'current_stock', 'min_reorder_level'];
-  const missingColumns = requiredColumns.filter((c) => !headers.includes(c));
-  if (missingColumns.length > 0) {
+  const hasOrderMode = headers.includes('medicine_name') && headers.includes('order_qty');
+  const hasStockMode = headers.includes('medicine_name') && headers.includes('current_stock') && headers.includes('min_reorder_level');
+  if (!hasOrderMode && !hasStockMode) {
+    const requiredColumns = ['medicine_name', 'current_stock', 'min_reorder_level'];
+    const missingColumns = requiredColumns.filter((c) => !headers.includes(c));
     throw new GatewayError(`Spreadsheet is missing required column(s): ${missingColumns.join(', ')}`, 400, 'MISSING_COLUMNS');
   }
   if (!rows || rows.length === 0) {

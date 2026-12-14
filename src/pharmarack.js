@@ -395,10 +395,17 @@ async function syncMappedStores() {
 
 function simplifySearchKeyword(kw) {
   return String(kw || '')
+    .replace(/[.]/g, ' ')
     .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|cap|caps|s))?\b/gi, ' ')
-    .replace(/\b(tablet|tablets|tab|tabs|capsule|capsules|cap|caps|syrup|syp|suspension|susp|drops?|injection|inj|ointment|oint|cream|gel|pack|strip)\b/gi, ' ')
+    .replace(/\b(tablet|tablets|tab|tabs|capsule|capsules|cap|caps|syrup|syp|sy|suspension|susp|drops?|injection|inj|ointment|oint|cream|gel|pack|strip|inhaler|inh|synch|synchrobreathe|solution|soln|respules?)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function shortSearchPrefix(kw) {
+  const tokens = simplifySearchKeyword(kw).split(/\s+/).filter(Boolean);
+  if (tokens.length <= 2) return '';
+  return tokens.slice(0, 2).join(' ');
 }
 
 /**
@@ -457,6 +464,13 @@ async function searchQuotes(keywords = []) {
       if (simplified && simplified.toLowerCase() !== kw.toLowerCase()) {
         await sleep(SEARCH_RETRY_GAP_MS);
         rows = await runQuery(simplified);
+      }
+      if (rows.length === 0) {
+        const prefix = shortSearchPrefix(kw);
+        if (prefix && prefix.toLowerCase() !== simplified.toLowerCase()) {
+          await sleep(SEARCH_RETRY_GAP_MS);
+          rows = await runQuery(prefix);
+        }
       }
     }
     for (const r of rows) {
