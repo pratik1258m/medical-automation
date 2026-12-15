@@ -323,7 +323,7 @@ function createRequestHandler({ openwa }) {
             ai_provider = ?, groq_api_key = ?, groq_model = ?, groq_vision_model = ?,
             gemini_api_key = ?, openai_api_key = ?, n8n_base_url = ?,
             workflow2_enabled = ?, auto_dispatch_po = ?, auto_unlock_schemes = ?,
-            only_mapped_distributors = ?, pharmarack_login_phone = ?,
+            only_mapped_distributors = ?, restrict_to_configured_distributors = ?, pharmarack_login_phone = ?,
             wa_watchdog_enabled = ?, wa_cooldown_ms = ?, wa_per_recipient_cooldown_sec = ?,
             wa_hourly_limit = ?, wa_daily_limit = ?, wa_inbound_spam_limit = ?,
             updated_at = ?
@@ -348,6 +348,7 @@ function createRequestHandler({ openwa }) {
           body.auto_dispatch_po !== undefined ? (body.auto_dispatch_po ? 1 : 0) : (current.auto_dispatch_po ? 1 : 0),
           body.auto_unlock_schemes !== undefined ? (body.auto_unlock_schemes ? 1 : 0) : (current.auto_unlock_schemes ? 1 : 0),
           body.only_mapped_distributors !== undefined ? (body.only_mapped_distributors ? 1 : 0) : (current.only_mapped_distributors ? 1 : 0),
+          body.restrict_to_configured_distributors !== undefined ? (body.restrict_to_configured_distributors ? 1 : 0) : (current.restrict_to_configured_distributors ? 1 : 0),
           normalizePhone(body.pharmarack_login_phone ?? current.pharmarack_login_phone),
           body.wa_watchdog_enabled !== undefined ? (body.wa_watchdog_enabled ? 1 : 0) : (current.wa_watchdog_enabled ? 1 : 0),
           Math.max(500, Number(body.wa_cooldown_ms ?? current.wa_cooldown_ms ?? 4000)),
@@ -437,9 +438,13 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'POST' && pathname === '/api/distributors') {
         const b = await readJsonBody(req);
         const id = b.distributor_id || `DIST-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const allowedSchemeRules = new Set(['standard', 'min_qty', 'full_half', 'none']);
+        const schemeRule = allowedSchemeRules.has(String(b.scheme_rule || '').trim()) ? String(b.scheme_rule).trim() : 'standard';
+        const minSchemeQty = Math.max(0, Math.floor(Number(b.min_scheme_qty || 0) || 0));
+        const activeVal = b.active !== undefined ? (b.active ? 1 : 0) : 1;
         db.prepare(`
-          INSERT INTO distributor_master (distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms, lead_time_days, priority, default_cd_pct, min_order_inr, active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+          INSERT INTO distributor_master (distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms, lead_time_days, priority, default_cd_pct, min_order_inr, scheme_rule, min_scheme_qty, active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(distributor_id) DO UPDATE SET
             distributor_name = excluded.distributor_name,
             whatsapp_number = excluded.whatsapp_number,
@@ -450,6 +455,8 @@ function createRequestHandler({ openwa }) {
             priority = excluded.priority,
             default_cd_pct = excluded.default_cd_pct,
             min_order_inr = excluded.min_order_inr,
+            scheme_rule = excluded.scheme_rule,
+            min_scheme_qty = excluded.min_scheme_qty,
             active = excluded.active
         `).run(
           id,
@@ -461,7 +468,10 @@ function createRequestHandler({ openwa }) {
           Number(b.lead_time_days || 1),
           Number(b.priority || 999),
           Math.max(0, Number(b.default_cd_pct || 0)),
-          Math.max(0, Number(b.min_order_inr || 0))
+          Math.max(0, Number(b.min_order_inr || 0)),
+          schemeRule,
+          minSchemeQty,
+          activeVal
         );
         logActivity('Distributor_Master', 'info', `Saved distributor ${b.distributor_name}`);
         return sendJson(res, 201, { ok: true, distributor: db.prepare('SELECT * FROM distributor_master WHERE distributor_id = ?').get(id) });

@@ -796,6 +796,33 @@ async function run() {
     pharmarackMod.searchQuotes = origSearchFn;
   }
 
+  // Verify restrict_to_configured_distributors preserves whitelist active=0 & owner priority/CD%/scheme_rule
+  const dbMod = require('./src/db');
+  dbMod.db.prepare('UPDATE business_profile SET restrict_to_configured_distributors = 1 WHERE id = 1').run();
+  await request('/api/distributors', {
+    method: 'POST',
+    body: { distributor_id: 'PR-1138', distributor_name: 'Chimanlal Sons', priority: 1, default_cd_pct: 5, scheme_rule: 'min_qty', min_scheme_qty: 3, active: 1 },
+  });
+  await request('/api/distributors', {
+    method: 'POST',
+    body: { distributor_id: 'PR-9999', distributor_name: 'Blocked Extra Dist', priority: 99, default_cd_pct: 0, active: 0 },
+  });
+  procurementMod.applyPharmarackStores([
+    { StoreId: 1138, StoreName: 'Chimanlal Sons', IsMapped: 1, Priority: 15 },
+    { StoreId: 9999, StoreName: 'Blocked Extra Dist', IsMapped: 1, Priority: 2 },
+    { StoreId: 8888, StoreName: 'Unrequested New Dist', IsMapped: 1, Priority: 1 },
+  ]);
+  const chRow = dbMod.db.prepare('SELECT active, priority, default_cd_pct, scheme_rule, min_scheme_qty FROM distributor_master WHERE distributor_id = ?').get('PR-1138');
+  const blkRow = dbMod.db.prepare('SELECT active FROM distributor_master WHERE distributor_id = ?').get('PR-9999');
+  const newRow = dbMod.db.prepare('SELECT active FROM distributor_master WHERE distributor_id = ?').get('PR-8888');
+  assert.equal(chRow.active, 1);
+  assert.equal(chRow.priority, 1, 'preserves owner priority instead of Pharmarack priority 15');
+  assert.equal(chRow.default_cd_pct, 5);
+  assert.equal(chRow.scheme_rule, 'min_qty');
+  assert.equal(chRow.min_scheme_qty, 3);
+  assert.equal(blkRow.active, 0, 'does not re-activate excluded distributor');
+  assert.equal(newRow.active, 0, 'new unrequested mapped store stays inactive when restricted');
+
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');
 }

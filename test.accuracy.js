@@ -168,6 +168,40 @@ check('scheme nudge points at the next unlock quantity', () => {
   assert.ok(r.scheme_nudge.includes('10'), 'nudge must name the unlock quantity');
 });
 
+check('distributor scheme_rule=min_qty: Chimanlal qty 3 gets 5% CD + pro-rata 10+1 (~25.91); qty 2 gets CD only (28.50)', () => {
+  const q3 = computeOfferEffectiveCost({ ptr_rate: 30, cd_pct: 5, scheme: '10+1', scheme_rule: 'min_qty', min_scheme_qty: 3 }, 3);
+  assert.equal(q3.scheme_applied, true);
+  assert.equal(q3.effective_unit_cost, 25.91);
+  const q2 = computeOfferEffectiveCost({ ptr_rate: 30, cd_pct: 5, scheme: '10+1', scheme_rule: 'min_qty', min_scheme_qty: 3 }, 2);
+  assert.equal(q2.scheme_applied, false);
+  assert.equal(q2.effective_unit_cost, 28.5);
+});
+
+check('distributor scheme_rule=min_qty: Innlife qty 1 & Galaxystar 4% CD match Nitin sheet (26.18)', () => {
+  const inn1 = computeOfferEffectiveCost({ ptr_rate: 30, cd_pct: 5, scheme: '10+1', scheme_rule: 'min_qty', min_scheme_qty: 1 }, 1);
+  assert.equal(inn1.scheme_applied, true);
+  assert.equal(inn1.effective_unit_cost, 25.91);
+  const gal3 = computeOfferEffectiveCost({ ptr_rate: 30, cd_pct: 4, scheme: '10+1', scheme_rule: 'min_qty', min_scheme_qty: 3 }, 3);
+  assert.equal(gal3.effective_unit_cost, 26.18);
+});
+
+check('distributor scheme_rule=full_half: Rathore skips at qty 3, applies half scheme at qty 5, full at qty 10', () => {
+  const at3 = computeOfferEffectiveCost({ ptr_rate: 30, cd_pct: 5, scheme: '10+1', scheme_rule: 'full_half' }, 3);
+  assert.equal(at3.scheme_applied, false);
+  assert.equal(at3.effective_unit_cost, 28.5);
+  const at5 = computeOfferEffectiveCost({ ptr_rate: 30, cd_pct: 5, scheme: '10+1', scheme_rule: 'full_half' }, 5);
+  assert.equal(at5.scheme_applied, true);
+  assert.equal(at5.free_units, 0.5);
+  assert.equal(at5.effective_unit_cost, 25.91);
+});
+
+check('distributor scheme_rule=none: Sau Pharma / Arihant ignore scheme offers completely', () => {
+  const r = computeOfferEffectiveCost({ ptr_rate: 30, cd_pct: 2, scheme: '10+1', scheme_rule: 'none' }, 10);
+  assert.equal(r.scheme_applied, false);
+  assert.equal(r.free_units, 0);
+  assert.equal(r.effective_unit_cost, 29.4);
+});
+
 // ---------------------------------------------------------------------------
 // 3. Fuzzy SKU matcher — must never buy the wrong drug
 // ---------------------------------------------------------------------------

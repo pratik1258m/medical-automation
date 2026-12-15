@@ -661,11 +661,63 @@ function parseSchemeSpec(rawScheme, explicitBuy = 0, explicitFree = 0, explicitP
   return { ...primary, scheme_label: fullLabel, tiers };
 }
 
-function evalTierAtQty(tier, qty, netRateBeforeScheme) {
+function evalTierAtQty(tier, qty, netRateBeforeScheme, schemeRule = 'standard', minSchemeQty = 0) {
   let freeUnits = 0;
   let effectiveUnitCost = netRateBeforeScheme;
   let billedLineOverride = null;
   let applied = false;
+
+  if (schemeRule === 'none') {
+    return { tier, freeUnits: 0, effectiveUnitCost: netRateBeforeScheme, billedLineOverride: null, applied: false };
+  }
+
+  if (schemeRule === 'min_qty') {
+    const threshold = Math.max(1, Math.floor(toNum(minSchemeQty, 1) || 1));
+    if (qty >= threshold) {
+      if (tier.scheme_buy > 0 && tier.scheme_free > 0) {
+        if (qty >= tier.scheme_buy && qty % tier.scheme_buy === 0) {
+          freeUnits = (qty / tier.scheme_buy) * tier.scheme_free;
+          effectiveUnitCost = (qty * netRateBeforeScheme) / (qty + freeUnits);
+        } else {
+          const factor = tier.scheme_buy / (tier.scheme_buy + tier.scheme_free);
+          effectiveUnitCost = netRateBeforeScheme * factor;
+          billedLineOverride = round2(qty * effectiveUnitCost);
+        }
+        applied = true;
+      } else if (tier.scheme_pct > 0) {
+        effectiveUnitCost = netRateBeforeScheme * (1 - tier.scheme_pct / 100);
+        billedLineOverride = round2(qty * effectiveUnitCost);
+        applied = true;
+      }
+    }
+    return { tier, freeUnits, effectiveUnitCost, billedLineOverride, applied };
+  }
+
+  if (schemeRule === 'full_half') {
+    if (tier.scheme_buy > 0 && tier.scheme_free > 0) {
+      if (qty >= tier.scheme_buy) {
+        freeUnits = Math.floor(qty / tier.scheme_buy) * tier.scheme_free;
+        effectiveUnitCost = (qty * netRateBeforeScheme) / (qty + freeUnits);
+        applied = true;
+      } else if (tier.scheme_buy >= 2) {
+        const halfBuy = Math.ceil(tier.scheme_buy / 2);
+        if (qty >= halfBuy) {
+          const halfFree = round2(tier.scheme_free / 2);
+          freeUnits = halfFree;
+          effectiveUnitCost = (qty * netRateBeforeScheme) / (qty + halfFree);
+          applied = true;
+        }
+      }
+    } else if (tier.scheme_pct > 0) {
+      const halfBuy = tier.scheme_buy >= 2 ? Math.ceil(tier.scheme_buy / 2) : Math.max(0, tier.scheme_buy);
+      if (halfBuy <= 0 || qty >= halfBuy) {
+        effectiveUnitCost = netRateBeforeScheme * (1 - tier.scheme_pct / 100);
+        billedLineOverride = round2(qty * effectiveUnitCost);
+        applied = true;
+      }
+    }
+    return { tier, freeUnits, effectiveUnitCost, billedLineOverride, applied };
+  }
 
   if (tier.scheme_buy > 0 && tier.scheme_free > 0 && qty >= tier.scheme_buy) {
     freeUnits = Math.floor(qty / tier.scheme_buy) * tier.scheme_free;
@@ -694,7 +746,11 @@ function computeOfferEffectiveCost(offer, orderQty) {
   const gstPct = Math.min(28, Math.max(0, toNum(offer.gst_pct, 0)));
   const tdPct = clampPct(offer.td_pct);
   const cdPct = clampPct(offer.cd_pct);
-  const scheme = parseSchemeSpec(offer.scheme, offer.scheme_buy, offer.scheme_free, offer.scheme_pct);
+  const schemeRule = String(offer.scheme_rule || 'standard').trim().toLowerCase() || 'standard';
+  const minSchemeQty = Math.max(0, Math.floor(toNum(offer.min_scheme_qty, 0) || 0));
+  const scheme = schemeRule === 'none'
+    ? { scheme_buy: 0, scheme_free: 0, scheme_pct: 0, scheme_label: 'None', tiers: [] }
+    : parseSchemeSpec(offer.scheme, offer.scheme_buy, offer.scheme_free, offer.scheme_pct);
   const tiers = scheme.tiers || [];
 
   // A quote with no readable PTR is not "free" — it is unpriceable. Returning a
@@ -706,7 +762,7 @@ function computeOfferEffectiveCost(offer, orderQty) {
 
   let best = { tier: scheme, freeUnits: 0, effectiveUnitCost: netRateBeforeScheme, billedLineOverride: null, applied: false };
   for (const t of tiers) {
-    const candidate = evalTierAtQty(t, qty, netRateBeforeScheme);
+    const candidate = evalTierAtQty(t, qty, netRateBeforeScheme, schemeRule, minSchemeQty);
     if (candidate.applied && (!best.applied || candidate.effectiveUnitCost < best.effectiveUnitCost)) {
       best = candidate;
     }
@@ -721,7 +777,7 @@ function computeOfferEffectiveCost(offer, orderQty) {
   for (const ht of higherTiers) {
     const gap = ht.scheme_buy - qty;
     if (gap <= Math.max(3, Math.ceil(ht.scheme_buy * 0.3))) {
-      const atMin = evalTierAtQty(ht, ht.scheme_buy, netRateBeforeScheme);
+      const atMin = evalTierAtQty(ht, ht.scheme_buy, netRateBeforeScheme, schemeRule, minSchemeQty);
       if (atMin.effectiveUnitCost < best.effectiveUnitCost) {
         const tag = ht.scheme_free > 0 ? 'free scheme' : 'discount';
         schemeNudge = `Order ${ht.scheme_buy} (+${gap}) to unlock ${ht.scheme_label} ${tag} (Rs.${round2(atMin.effectiveUnitCost)}/unit)`;
@@ -1132,13 +1188,22 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     const evaluatedQuotes = rawCandidates.map((cand) => {
       const distInfo = matchDistributorRecord(lookup, cand.distributor_name, cand.distributor_id);
       const effectiveCd = Math.max(toNum(cand.cd_pct, 0) ?? 0, toNum(distInfo?.default_cd_pct, 0) ?? 0);
-      const calc = computeOfferEffectiveCost({ ...cand, cd_pct: effectiveCd }, orderQty);
+      const schemeRule = String(distInfo?.scheme_rule || cand.scheme_rule || 'standard').trim() || 'standard';
+      const minSchemeQty = Math.max(0, Math.floor(toNum(distInfo?.min_scheme_qty ?? cand.min_scheme_qty, 0) || 0));
+      const calc = computeOfferEffectiveCost({
+        ...cand,
+        cd_pct: effectiveCd,
+        scheme_rule: schemeRule,
+        min_scheme_qty: minSchemeQty,
+      }, orderQty);
       const rawAvail = cand.available_qty !== undefined && cand.available_qty !== '' && cand.available_qty !== null
         ? toNum(cand.available_qty, NaN)
         : -1;
       const availQty = Number.isFinite(rawAvail) ? Math.floor(rawAvail) : -1;
       const inStock = toNum(cand.in_stock, 1) !== 0 && availQty !== 0;
       const isMapped = Boolean(distInfo) && toNum(cand.is_mapped, 1) !== 0;
+      const distPrio = toNum(distInfo?.priority, 999) ?? 999;
+      const resolvedPrio = (distPrio > 0 && distPrio < 999) ? distPrio : (toNum(cand.priority_id, distPrio) ?? 999);
       return {
         offer_id: cand.offer_id || '',
         distributor_id: distInfo ? distInfo.distributor_id : (cand.distributor_id || 'UNMAPPED'),
@@ -1150,8 +1215,10 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         pharmarack_product_code: String(cand.pharmarack_product_code || ''),
         gst_pct: toNum(cand.gst_pct, 0) ?? 0,
         hidden_ptr: toNum(cand.hidden_ptr, 0) ?? 0,
-        priority_id: toNum(cand.priority_id, toNum(distInfo?.priority, 999)) ?? 999,
+        priority_id: resolvedPrio,
         lead_time_days: distInfo ? (toNum(distInfo.lead_time_days, 1) ?? 1) : 1,
+        scheme_rule: schemeRule,
+        min_scheme_qty: minSchemeQty,
         is_mapped: isMapped,
         in_stock: inStock,
         available_qty: availQty,
@@ -2081,18 +2148,20 @@ async function dispatchDraftToDistributors(openwa, draftId, { distributorName = 
 }
 
 function applyPharmarackStores(stores, retailerProfile) {
+  const curProfile = getProfile(true) || {};
+  const preserveWhitelist = Boolean(curProfile.restrict_to_configured_distributors);
   const upsertDist = db.prepare(`
     INSERT INTO distributor_master (
       distributor_id, distributor_name, whatsapp_number, email, gstin, payment_terms,
       lead_time_days, active, pharmarack_store_id, party_code, priority
-    ) VALUES (?, ?, ?, '', '', 'Pharmarack Mapped', 1, 1, ?, ?, ?)
+    ) VALUES (?, ?, ?, '', '', 'Pharmarack Mapped', 1, ?, ?, ?, ?)
     ON CONFLICT(distributor_id) DO UPDATE SET
       distributor_name = excluded.distributor_name,
       whatsapp_number = CASE WHEN excluded.whatsapp_number != '' THEN excluded.whatsapp_number ELSE distributor_master.whatsapp_number END,
-      active = 1,
+      active = CASE WHEN ? = 1 THEN distributor_master.active ELSE 1 END,
       pharmarack_store_id = excluded.pharmarack_store_id,
       party_code = excluded.party_code,
-      priority = excluded.priority
+      priority = CASE WHEN ? = 1 THEN distributor_master.priority ELSE excluded.priority END
   `);
   const mappedMap = new Map();
   let skippedNonMapped = 0;
@@ -2120,14 +2189,22 @@ function applyPharmarackStores(stores, retailerProfile) {
     }
   }
   const mappedIds = Array.from(mappedMap.keys());
+  const defaultActiveForNew = preserveWhitelist ? 0 : 1;
+  const lockFlag = preserveWhitelist ? 1 : 0;
   for (const item of mappedMap.values()) {
     const mergedPartyCode = item.partyCodes.join(' / ');
-    const existingByName = db.prepare('SELECT distributor_id, whatsapp_number FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(item.name);
+    const existingByName = db.prepare('SELECT distributor_id FROM distributor_master WHERE LOWER(distributor_name) = LOWER(?)').get(item.name);
     if (existingByName && existingByName.distributor_id !== item.distId) {
-      db.prepare("UPDATE distributor_master SET pharmarack_store_id = ?, party_code = ?, priority = ?, whatsapp_number = CASE WHEN ? != '' THEN ? ELSE whatsapp_number END, active = 1 WHERE distributor_id = ?")
-        .run(item.storeId, mergedPartyCode, item.priority, item.phone, item.phone, existingByName.distributor_id);
+      db.prepare(`
+        UPDATE distributor_master SET
+          pharmarack_store_id = ?, party_code = ?,
+          priority = CASE WHEN ? = 1 THEN priority ELSE ? END,
+          whatsapp_number = CASE WHEN ? != '' THEN ? ELSE whatsapp_number END,
+          active = CASE WHEN ? = 1 THEN active ELSE 1 END
+        WHERE distributor_id = ?
+      `).run(item.storeId, mergedPartyCode, lockFlag, item.priority, item.phone, item.phone, lockFlag, existingByName.distributor_id);
     } else {
-      upsertDist.run(item.distId, item.name, item.phone, item.storeId, mergedPartyCode, item.priority);
+      upsertDist.run(item.distId, item.name, item.phone, defaultActiveForNew, item.storeId, mergedPartyCode, item.priority, lockFlag, lockFlag);
     }
   }
   if (mappedIds.length > 0) {

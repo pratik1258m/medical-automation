@@ -185,10 +185,13 @@ function ensureProfileColumns() {
   if (!distCols.has('priority')) db.exec('ALTER TABLE distributor_master ADD COLUMN priority INTEGER NOT NULL DEFAULT 999');
   if (!distCols.has('default_cd_pct')) db.exec('ALTER TABLE distributor_master ADD COLUMN default_cd_pct REAL NOT NULL DEFAULT 0');
   if (!distCols.has('min_order_inr')) db.exec('ALTER TABLE distributor_master ADD COLUMN min_order_inr REAL NOT NULL DEFAULT 0');
+  if (!distCols.has('scheme_rule')) db.exec("ALTER TABLE distributor_master ADD COLUMN scheme_rule TEXT NOT NULL DEFAULT 'standard'");
+  if (!distCols.has('min_scheme_qty')) db.exec('ALTER TABLE distributor_master ADD COLUMN min_scheme_qty INTEGER NOT NULL DEFAULT 0');
   if (!cols.has('last_watched_export_key')) db.exec("ALTER TABLE business_profile ADD COLUMN last_watched_export_key TEXT NOT NULL DEFAULT ''");
   if (!cols.has('auto_dispatch_po')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_dispatch_po INTEGER NOT NULL DEFAULT 0');
   if (!cols.has('auto_unlock_schemes')) db.exec('ALTER TABLE business_profile ADD COLUMN auto_unlock_schemes INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('only_mapped_distributors')) db.exec('ALTER TABLE business_profile ADD COLUMN only_mapped_distributors INTEGER NOT NULL DEFAULT 1');
+  if (!cols.has('restrict_to_configured_distributors')) db.exec('ALTER TABLE business_profile ADD COLUMN restrict_to_configured_distributors INTEGER NOT NULL DEFAULT 0');
   if (!cols.has('pharmarack_login_phone')) db.exec("ALTER TABLE business_profile ADD COLUMN pharmarack_login_phone TEXT NOT NULL DEFAULT ''");
 }
 
@@ -309,6 +312,7 @@ function getProfile(includeSecrets = false) {
     auto_dispatch_po: Boolean(row.auto_dispatch_po),
     auto_unlock_schemes: Boolean(row.auto_unlock_schemes),
     only_mapped_distributors: row.only_mapped_distributors !== 0,
+    restrict_to_configured_distributors: Boolean(row.restrict_to_configured_distributors),
     pharmarack_login_phone: String(row.pharmarack_login_phone || ''),
     wa_watchdog_enabled: row.wa_watchdog_enabled !== 0,
     auto_notify_status: false,
