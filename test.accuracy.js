@@ -495,6 +495,69 @@ check('plan: duplicate input CSV rows merge into one allocation instead of dupli
   assert.equal(plan.items[0].selected_distributor_name, 'Chimanlal');
 });
 
+check('plan: highest total benefit % vs MRP beats lower old-MRP PTR (even when one distributor feed omits GST)', () => {
+  const chim = { distributor_id: 'D-C', distributor_name: 'CHIMANLAL', priority: 1, default_cd_pct: 5, min_order_inr: 0 };
+  const gala = { distributor_id: 'D-G', distributor_name: 'GALAXYSTAR', priority: 4, default_cd_pct: 4, min_order_inr: 0 };
+  const plan = buildOptimizedPoPlan(
+    [inventoryRow({ medicine_name: 'NEBI 5MG', pack_size: '10T', order_qty: 3 })],
+    [chim, gala],
+    [
+      offerRow({ offer_id: 'OFF-G', distributor_id: 'D-G', distributor_name: 'GALAXYSTAR', medicine_name: 'NEBI 5 TAB 10', pack_size: '10`s', mrp: 117, ptr_rate: 89.28, cd_pct: 4, gst_pct: 5 }),
+      offerRow({ offer_id: 'OFF-C', distributor_id: 'D-C', distributor_name: 'CHIMANLAL', medicine_name: 'NEBI 5 TAB 10', pack_size: '10`', mrp: 125, ptr_rate: 95.24, cd_pct: 5, gst_pct: 0 }),
+    ],
+    { onlyMappedDistributors: true }
+  );
+  assert.equal(plan.items[0].selected_distributor_name, 'CHIMANLAL');
+  assert.equal(plan.items[0].benefit_margin_pct, 24);
+});
+
+check('plan: exact Gemer 1 client check — Innlife 5% CD (24.0% margin) beats Galaxystar 4% CD (23.2% margin)', () => {
+  const inn = { distributor_id: 'D-I', distributor_name: 'INNLIFE', priority: 2, default_cd_pct: 5, min_order_inr: 0 };
+  const gala = { distributor_id: 'D-G', distributor_name: 'GALAXYSTAR', priority: 4, default_cd_pct: 4, min_order_inr: 0 };
+  const plan = buildOptimizedPoPlan(
+    [inventoryRow({ medicine_name: 'GEMER 1', pack_size: '15TAB', order_qty: 1 })],
+    [inn, gala],
+    [
+      offerRow({ offer_id: 'OFF-I', distributor_id: 'D-I', distributor_name: 'INNLIFE', medicine_name: 'GEMER PR 1 TAB 15', pack_size: '15 TAB', mrp: 183, ptr_rate: 139.43, cd_pct: 5, gst_pct: 5 }),
+      offerRow({ offer_id: 'OFF-G', distributor_id: 'D-G', distributor_name: 'GALAXYSTAR', medicine_name: 'GEMER PR 1 TAB 15', pack_size: '15`s', mrp: 183, ptr_rate: 139.43, cd_pct: 4, gst_pct: 5 }),
+    ],
+    { onlyMappedDistributors: true }
+  );
+  assert.equal(plan.items[0].selected_distributor_name, 'INNLIFE');
+  assert.equal(plan.items[0].benefit_margin_pct, 24);
+});
+
+check('plan: distributor Packing typo ("10TAB" on "MOKTEL TAB 15") does not steal win from 5% CD Chimanlal', () => {
+  const chim = { distributor_id: 'D-C', distributor_name: 'CHIMANLAL', priority: 1, default_cd_pct: 5, min_order_inr: 0 };
+  const kay = { distributor_id: 'D-K', distributor_name: 'KAY PHARMA', priority: 10, default_cd_pct: 2, min_order_inr: 0 };
+  const plan = buildOptimizedPoPlan(
+    [inventoryRow({ medicine_name: 'MOKTEL TAB', pack_size: '10TAB', order_qty: 1 })],
+    [chim, kay],
+    [
+      offerRow({ offer_id: 'OFF-K', distributor_id: 'D-K', distributor_name: 'KAY PHARMA', medicine_name: 'MOKTEL TAB 15', pack_size: '10TAB', mrp: 226, ptr_rate: 172.19, cd_pct: 2, gst_pct: 0 }),
+      offerRow({ offer_id: 'OFF-C', distributor_id: 'D-C', distributor_name: 'CHIMANLAL', medicine_name: 'MOKTEL TAB 15', pack_size: '15 TAB', mrp: 226, ptr_rate: 172.19, cd_pct: 5, gst_pct: 5 }),
+    ],
+    { onlyMappedDistributors: true }
+  );
+  assert.equal(plan.items[0].selected_distributor_name, 'CHIMANLAL');
+  assert.equal(plan.items[0].benefit_margin_pct, 24);
+});
+
+check('plan: two batches under same distributor pick deeper stock (120) instead of splitting 4 + 12', () => {
+  const chim = { distributor_id: 'PR-1138', distributor_name: 'CHIMANLAL SONS MEDICARE PRODUCTS PVT LTD', priority: 1, default_cd_pct: 5, min_order_inr: 0 };
+  const plan = buildOptimizedPoPlan(
+    [inventoryRow({ medicine_name: 'FORACORT 0.5 RESPULES', pack_size: '2ML', order_qty: 16 })],
+    [chim],
+    [
+      offerRow({ offer_id: 'OFF-1', distributor_id: 'PR-1138', distributor_name: 'CHIMANLAL SONS MEDICARE PRODUCTS PRIVATE LIMITED', medicine_name: 'FORACORT 500 MCG RESPULES 2ML', pack_size: '2 ML', mrp: 90.88, ptr_rate: 69.24, cd_pct: 5, gst_pct: 5, available_qty: 4 }),
+      offerRow({ offer_id: 'OFF-2', distributor_id: 'PR-1138', distributor_name: 'CHIMANLAL SONS MEDICARE PRODUCTS PRIVATE LIMITED', medicine_name: 'FORACORT 500 MCG RESPULES 2ML', pack_size: '2 ML', mrp: 90.88, ptr_rate: 69.24, cd_pct: 5, gst_pct: 5, available_qty: 120 }),
+    ],
+    { onlyMappedDistributors: true }
+  );
+  assert.equal(plan.items.length, 1);
+  assert.equal(plan.items[0].order_qty, 16);
+});
+
 // ---------------------------------------------------------------------------
 
 console.log('');

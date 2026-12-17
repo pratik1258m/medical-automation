@@ -323,9 +323,9 @@ async function run() {
     body: {
       regenerate_draft: true,
       offers: [
-        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'DOLO650', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 32.28, PTR: 24.59, HiddenPTR: 24.59, StoreProductGST: 12, Scheme: '5+1,10+2', Stock: 14048, _priority: 1 },
-        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'DOLO650-IN', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 32.28, PTR: 23.00, HiddenPTR: 23.00, StoreProductGST: 12, Scheme: '6+16.67%', Stock: 8202, _priority: 2 },
-        { StoreId: 99999, StoreName: '7 Star NonMapped', IsMapped: 0, ProductCode: 'DOLO650-NM', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 32.28, PTR: 10.00, StoreProductGST: 12, Scheme: '10+5', Stock: 500, _priority: 99 },
+        { StoreId: 18290, StoreName: 'Chimanlal Sons Medicare', IsMapped: 1, ProductCode: 'DOLO650', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 34.5, PTR: 24.59, HiddenPTR: 24.59, StoreProductGST: 12, Scheme: '5+1,10+2', Stock: 14048, _priority: 1 },
+        { StoreId: 61841, StoreName: 'Innlife Distributors', IsMapped: 1, ProductCode: 'DOLO650-IN', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 34.5, PTR: 23.00, HiddenPTR: 23.00, StoreProductGST: 12, Scheme: '6+16.67%', Stock: 8202, _priority: 2 },
+        { StoreId: 99999, StoreName: '7 Star NonMapped', IsMapped: 0, ProductCode: 'DOLO650-NM', ProductName: 'Dolo 650', Packing: '1*15TAB', MRP: 34.5, PTR: 10.00, StoreProductGST: 12, Scheme: '10+5', Stock: 500, _priority: 99 },
       ],
     },
   });

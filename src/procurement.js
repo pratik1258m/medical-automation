@@ -83,11 +83,15 @@ function extractPackCount(packText, nameText = '') {
   if (boxVolPack) return Number(boxVolPack[1]) * Number(boxVolPack[2]);
   const multPack = packOnly.match(/\b\d+\s*[*x×]\s*(\d+)/i);
   if (multPack) return Number(multPack[1]);
+  // Pharmarack's master ProductName ("MOKTEL TAB 15", "TONACT-EZ ... TABLET 15")
+  // reflects the true strip size even when a distributor's Packing column has a typo ("10TAB").
+  const nameExplicitCount = String(nameText || '').match(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\s+(\d+)\b/i);
+  const packVol = packOnly.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|mdi?)\b/i);
+  if (nameExplicitCount && !packVol) return Number(nameExplicitCount[1]);
   const packBeforeForm = packOnly.match(/\b(\d+)\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|t|c)\b/i);
   if (packBeforeForm) return Number(packBeforeForm[1]);
   const packS = packOnly.match(/\b(\d+)\s*'?\s*s\b/i);
   if (packS) return Number(packS[1]);
-  const packVol = packOnly.match(/\b(\d+(?:\.\d+)?)\s*(?:ml|gm|mdi?)\b/i);
   if (packVol) return Number(packVol[1]);
 
   const combined = `${packOnly} ${nameText || ''}`;
@@ -1061,7 +1065,8 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     const addCandidate = (off, matchScore = 1.0) => {
       const distName = String(off.distributor_name || '').trim();
       if (!distName || inactiveNames.has(distName.toLowerCase())) return;
-      const key = distName.toLowerCase();
+      const distHit = matchDistributorRecord(lookup, distName, off.distributor_id);
+      const key = distHit ? String(distHit.distributor_id) : distName.toLowerCase();
       const prev = candidateMap.get(key);
       const nextStock = candInStock(off);
       const prevStock = prev ? candInStock(prev) : false;
@@ -1069,7 +1074,10 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       const prevExact = prev ? Boolean(prev._packExact) : false;
       const nextPtr = toNum(off.net_rate, toNum(off.ptr_rate, 0)) ?? 0;
       const prevPtr = prev ? (toNum(prev.net_rate, toNum(prev.ptr_rate, 0)) ?? 0) : 0;
-      const cheaperTie = prev && nextStock === prevStock && nextExact === prevExact && matchScore === prev._matchScore && nextPtr > 0 && (prevPtr <= 0 || nextPtr < prevPtr);
+      const nextAvail = off.available_qty !== undefined && off.available_qty !== null && off.available_qty !== '' ? toNum(off.available_qty, -1) : -1;
+      const prevAvail = prev && prev.available_qty !== undefined && prev.available_qty !== null && prev.available_qty !== '' ? toNum(prev.available_qty, -1) : -1;
+      const betterStockDepth = nextAvail < 0 ? prevAvail >= 0 : (prevAvail >= 0 && nextAvail > prevAvail);
+      const cheaperTie = prev && nextStock === prevStock && nextExact === prevExact && matchScore === prev._matchScore && ((nextPtr > 0 && (prevPtr <= 0 || nextPtr < prevPtr)) || (nextPtr === prevPtr && betterStockDepth));
       const upgradeStock = prev && nextStock && !prevStock;
       const sameStockBetter = prev && nextStock === prevStock && ((nextExact && !prevExact) || (nextExact === prevExact && matchScore > prev._matchScore));
       if (!prev || upgradeStock || sameStockBetter || cheaperTie) {
@@ -1124,9 +1132,6 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
     if (activeOfferList.length > 0) {
       for (const off of activeOfferList) {
         if (isPromoPlaceholder(off)) continue;
-        const key = String(off.distributor_name || '').trim().toLowerCase();
-        const existing = candidateMap.get(key);
-        if (existing && existing._matchScore >= 0.98 && candInStock(existing) && existing._packExact !== false) continue;
         const sc = scoreMedicineMatch(row, off);
         if (sc > 0) addCandidate(off, sc);
       }
@@ -1288,6 +1293,34 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       });
     }
 
+    // Infer one consistent product GST% across quotes for this medicine so
+    // distributors with missing/stale StoreProductGST (e.g. 0%) are compared
+    // apples-to-apples against distributors that report GST (e.g. 5% or 18%).
+    const gstCounts = new Map();
+    for (const q of eligibleQuotes) {
+      const g = Number(q.gst_pct || 0);
+      if (q.priced && g > 0 && g <= 28) gstCounts.set(g, (gstCounts.get(g) || 0) + 1);
+    }
+    let productGstPct = 0;
+    let bestGstCount = 0;
+    for (const [g, cnt] of gstCounts.entries()) {
+      if (cnt > bestGstCount || (cnt === bestGstCount && g > productGstPct)) {
+        bestGstCount = cnt;
+        productGstPct = g;
+      }
+    }
+
+    for (const q of evaluatedQuotes) {
+      const compareGst = productGstPct > 0 ? productGstPct : Number(q.gst_pct || 0);
+      q.compare_gst_pct = compareGst;
+      if (q.priced && q.mrp > 0) {
+        const landedWithGst = q.effective_unit_cost * (1 + compareGst / 100);
+        q.benefit_margin_pct = round2(((q.mrp - landedWithGst) / q.mrp) * 100);
+      } else {
+        q.benefit_margin_pct = null;
+      }
+    }
+
     const inStockQuotes = eligibleQuotes.filter((q) => q.in_stock);
     const rawPool = inStockQuotes.length > 0 ? inStockQuotes : eligibleQuotes;
     const exactPackPool = rawPool.filter((q) => q.pack_exact !== false);
@@ -1299,20 +1332,40 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       warnings.push(`${medicineName}: No valid PTR anywhere — order will be placed, but cost and profit cannot be calculated.`);
     }
 
-    pool.sort((a, b) => {
-      if (a.effective_unit_cost !== b.effective_unit_cost) return a.effective_unit_cost - b.effective_unit_cost;
+    const compareQuotesByBenefit = (a, b) => {
+      if (a.priced !== b.priced) return a.priced ? -1 : 1;
+      const ptrA = Number(a.ptr_rate || 0);
+      const ptrB = Number(b.ptr_rate || 0);
+      const samePtr = ptrA > 0 && ptrB > 0
+        && Math.abs(ptrA - ptrB) <= Math.max(0.05, Math.min(ptrA, ptrB) * 0.002);
+
+      if (!samePtr && a.benefit_margin_pct !== null && b.benefit_margin_pct !== null) {
+        // Ignore sub-0.15% MRP integer rounding noise (e.g. Rs.232 vs Rs.231.60).
+        if (Math.abs(b.benefit_margin_pct - a.benefit_margin_pct) >= 0.15) {
+          return b.benefit_margin_pct - a.benefit_margin_pct;
+        }
+      } else if (Math.abs(a.effective_unit_cost - b.effective_unit_cost) >= 0.01) {
+        return a.effective_unit_cost - b.effective_unit_cost;
+      }
+
       const discA = a.td_pct + a.cd_pct;
       const discB = b.td_pct + b.cd_pct;
       if (discA !== discB) return discB - discA;
       const prioA = a.priority_id > 0 ? a.priority_id : 999;
       const prioB = b.priority_id > 0 ? b.priority_id : 999;
       if (prioA !== prioB) return prioA - prioB;
+      if (Math.abs(a.effective_unit_cost - b.effective_unit_cost) >= 0.01) {
+        return a.effective_unit_cost - b.effective_unit_cost;
+      }
+      if ((b.mrp || 0) !== (a.mrp || 0)) return (b.mrp || 0) - (a.mrp || 0);
       return a.lead_time_days - b.lead_time_days;
-    });
+    };
+
+    pool.sort(compareQuotesByBenefit);
 
     const sortedDisplayQuotes = evaluatedQuotes.slice().sort((a, b) => {
       if (a.in_stock !== b.in_stock) return a.in_stock ? -1 : 1;
-      return a.effective_unit_cost - b.effective_unit_cost;
+      return compareQuotesByBenefit(a, b);
     });
 
     let unlockedSchemeNote = '';
@@ -1382,9 +1435,13 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
       const splitTag = allocations.length > 1
         ? `Split ${splitIdx + 1}/${allocations.length}${cand.available_qty >= 0 ? ` (max ${cand.available_qty} avail)` : ' (fallback)'}`
         : '';
+      const itemGstPct = cand.compare_gst_pct !== undefined ? cand.compare_gst_pct : gstPct;
+      const itemBenefitMarginPct = itemMrp > 0
+        ? round2(((itemMrp - allocCalc.effective_unit_cost * (1 + itemGstPct / 100)) / itemMrp) * 100)
+        : null;
       const altNote = pool.length > 1
-        ? `Beat ${pool.length - 1} other quote(s); next best ${pool[1].distributor_name} @ Rs.${pool[1].effective_unit_cost}/u`
-        : 'Single available quote';
+        ? `Beat ${pool.length - 1} other quote(s)${itemBenefitMarginPct !== null ? ` (${itemBenefitMarginPct}% margin on MRP)` : ''}; next best ${pool[1].distributor_name} @ Rs.${pool[1].effective_unit_cost}/u`
+        : `Single available quote${itemBenefitMarginPct !== null ? ` (${itemBenefitMarginPct}% margin on MRP)` : ''}`;
 
       const rowPackCount = extractPackCount(packSize, medicineName);
       const candPackCount = extractPackCount(cand.pack_size, cand.medicine_name);
@@ -1422,6 +1479,8 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         priced: allocCalc.priced !== false,
         ptr_rate: allocCalc.ptr_rate,
         mrp: itemMrp,
+        compare_gst_pct: itemGstPct,
+        benefit_margin_pct: itemBenefitMarginPct,
         td_pct: allocCalc.td_pct,
         cd_pct: allocCalc.cd_pct,
         scheme: allocCalc.scheme,
@@ -1735,8 +1794,9 @@ function formatCartReadySummary(plan, {
     for (const it of (d.items || []).slice(0, 8)) {
       const itemFree = it.free_units ? ` (+${it.free_units} free)` : '';
       const schTag = !it.free_units && it.scheme && it.scheme !== 'None' ? ` | ${it.scheme}` : '';
+      const marginTag = Number.isFinite(Number(it.benefit_margin_pct)) ? ` | Margin *${Number(it.benefit_margin_pct).toFixed(1)}%*` : '';
       const savedTag = it.savings_inr > 0 ? ` | Saved ₹${formatInr(it.savings_inr)}` : '';
-      distBlocks.push(`• ${it.medicine_name}: *${it.order_qty} qty*${itemFree} | Rate ₹${formatInr(it.effective_unit_cost)}${schTag}${savedTag}`);
+      distBlocks.push(`• ${it.medicine_name}: *${it.order_qty} qty*${itemFree} | Rate ₹${formatInr(it.effective_unit_cost)}${schTag}${marginTag}${savedTag}`);
     }
     if ((d.items || []).length > 8) {
       distBlocks.push(`• ...and ${(d.items || []).length - 8} more item(s)`);
