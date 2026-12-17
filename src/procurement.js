@@ -1464,6 +1464,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         sales_last_30d: salesLast30d,
         avg_daily_sales: avgDaily,
         order_qty: allocQty,
+        distributor_stock: cand.available_qty,
         requested_total_qty: orderQty,
         split_note: splitTag,
         selected_distributor_id: cand.distributor_id,
@@ -1787,19 +1788,36 @@ function formatCartReadySummary(plan, {
     }
   }
 
+  const getDistStock = (it) => {
+    if (it.distributor_stock !== undefined && it.distributor_stock !== null && Number(it.distributor_stock) >= 0) {
+      return Number(it.distributor_stock);
+    }
+    const q = (it.quotes || []).find((cand) => (
+      (it.pharmarack_product_code && cand.pharmarack_product_code === it.pharmarack_product_code)
+      || String(cand.distributor_name || '').toLowerCase() === String(it.selected_distributor_name || '').toLowerCase()
+    ));
+    return q && Number(q.available_qty) >= 0 ? Number(q.available_qty) : null;
+  };
+
   const distBlocks = [];
   displayDists.forEach((d, i) => {
     if (i > 0) distBlocks.push('');
-    distBlocks.push(`*${i + 1}. ${d.distributor_name}* — Approx. Bill: *₹${formatInr(d.estimated_total_inr)}*`);
-    for (const it of (d.items || []).slice(0, 8)) {
+    const dItems = d.items || [];
+    const distOrderQty = dItems.reduce((sum, it) => sum + Number(it.order_qty || 0), 0);
+    const distFreeQty = dItems.reduce((sum, it) => sum + Number(it.free_units || 0), 0);
+    const freeSummary = distFreeQty > 0 ? ` +${distFreeQty} free` : '';
+    distBlocks.push(`*${i + 1}. ${d.distributor_name}* (${dItems.length} item${dItems.length === 1 ? '' : 's'}, ${distOrderQty} qty${freeSummary}) — Approx. Bill: *₹${formatInr(d.estimated_total_inr)}*`);
+    for (const it of dItems.slice(0, 8)) {
       const itemFree = it.free_units ? ` (+${it.free_units} free)` : '';
+      const distStock = getDistStock(it);
+      const stockTag = distStock !== null ? ` (Dist. Qty: ${distStock})` : '';
       const schTag = !it.free_units && it.scheme && it.scheme !== 'None' ? ` | ${it.scheme}` : '';
       const marginTag = Number.isFinite(Number(it.benefit_margin_pct)) ? ` | Margin *${Number(it.benefit_margin_pct).toFixed(1)}%*` : '';
       const savedTag = it.savings_inr > 0 ? ` | Saved ₹${formatInr(it.savings_inr)}` : '';
-      distBlocks.push(`• ${it.medicine_name}: *${it.order_qty} qty*${itemFree} | Rate ₹${formatInr(it.effective_unit_cost)}${schTag}${marginTag}${savedTag}`);
+      distBlocks.push(`• ${it.medicine_name}: *${it.order_qty} qty*${itemFree}${stockTag} | Rate ₹${formatInr(it.effective_unit_cost)}${schTag}${marginTag}${savedTag}`);
     }
-    if ((d.items || []).length > 8) {
-      distBlocks.push(`• ...and ${(d.items || []).length - 8} more item(s)`);
+    if (dItems.length > 8) {
+      distBlocks.push(`• ...and ${dItems.length - 8} more item(s)`);
     }
   });
 

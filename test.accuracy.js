@@ -20,6 +20,7 @@ const {
   parseSchemeSpec,
   computeOfferEffectiveCost,
   buildOptimizedPoPlan,
+  formatCartReadySummary,
 } = require('./src/procurement.js');
 
 let passed = 0;
@@ -556,6 +557,9 @@ check('plan: two batches under same distributor pick deeper stock (120) instead 
   );
   assert.equal(plan.items.length, 1);
   assert.equal(plan.items[0].order_qty, 16);
+  const summary = formatCartReadySummary(plan, { addedCount: 1, mode: 'proposal', draftId: 'DFT-TEST' });
+  assert.match(summary, /1 item, 16 qty/);
+  assert.match(summary, /Dist\. Qty: 120/);
 });
 
 // ---------------------------------------------------------------------------
