@@ -761,8 +761,13 @@ function computeOfferEffectiveCost(offer, orderQty) {
   const netRateBeforeScheme = afterTd * (1 - cdPct / 100);
 
   let best = { tier: scheme, freeUnits: 0, effectiveUnitCost: netRateBeforeScheme, billedLineOverride: null, applied: false };
-  for (const t of tiers) {
-    const candidate = evalTierAtQty(t, qty, netRateBeforeScheme, schemeRule, minSchemeQty);
+  for (let ti = 0; ti < tiers.length; ti++) {
+    const t = tiers[ti];
+    // Under min_qty ("gives scheme from qty 1/2/3"), only apply pro-rata below
+    // buy threshold on the base entry slab (ti === 0) so higher bulk slabs like
+    // "8+50%" in "1+6%,8+50%,14+1" do not fire before qty reaches 8.
+    const effRule = (schemeRule === 'min_qty' && t.scheme_buy > qty && ti > 0) ? 'standard' : schemeRule;
+    const candidate = evalTierAtQty(t, qty, netRateBeforeScheme, effRule, minSchemeQty);
     if (candidate.applied && (!best.applied || candidate.effectiveUnitCost < best.effectiveUnitCost)) {
       best = candidate;
     }
@@ -974,7 +979,32 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
   const lineItems = [];
   let skippedAboveThreshold = 0;
 
-  for (const row of (inventoryRows || [])) {
+  // Deduplicate repeated medicine rows in a single order export so one item never
+  // generates overlapping distributor lines.
+  const mergedInputRows = [];
+  const rowIndexBySig = new Map();
+  for (const rawRow of (inventoryRows || [])) {
+    const medName = String(rawRow.medicine_name || '').trim();
+    const mKey = normalizeMedKey(medName);
+    const ordRaw = rawRow.order_qty;
+    const ordNum = ordRaw !== null && ordRaw !== undefined && String(ordRaw).trim() !== '' ? toNum(ordRaw, null) : null;
+    if (mKey && ordNum !== null && ordNum > 0) {
+      const pCount = extractPackCount(rawRow.pack_size || '', medName);
+      const sig = `${mKey}|${pCount}`;
+      if (rowIndexBySig.has(sig)) {
+        const idx = rowIndexBySig.get(sig);
+        mergedInputRows[idx] = {
+          ...mergedInputRows[idx],
+          order_qty: (toNum(mergedInputRows[idx].order_qty, 0) ?? 0) + ordNum,
+        };
+        continue;
+      }
+      rowIndexBySig.set(sig, mergedInputRows.length);
+    }
+    mergedInputRows.push(rawRow);
+  }
+
+  for (const row of mergedInputRows) {
     const medicineName = String(row.medicine_name || '').trim();
     if (!medicineName) continue;
     const itemCode = String(row.item_code || '').trim();
@@ -1381,6 +1411,7 @@ function buildOptimizedPoPlan(inventoryRows, distributors, offers, opts = {}) {
         split_note: splitTag,
         selected_distributor_id: cand.distributor_id,
         selected_distributor_name: cand.distributor_name,
+        selected_product_name: String(cand.medicine_name || ''),
         pharmarack_store_id: cand.pharmarack_store_id || '',
         pharmarack_product_code: cand.pharmarack_product_code || '',
         gst_pct: gstPct,
@@ -2559,6 +2590,39 @@ async function resolveUnassignedFromOrderHistory(plan, { mappedStoreIds = [] } =
   return { resolvedCount: learned.length, learned };
 }
 
+function areSameMedicineForCart(planItem, cartItem) {
+  const planCode = String(planItem?.pharmarack_product_code || '').trim();
+  const cartCode = String(cartItem?.product_code || '').trim();
+  const planStore = String(planItem?.pharmarack_store_id || '').trim();
+  const cartStore = String(cartItem?.store_id || '').trim();
+  if (planCode && cartCode && planCode === cartCode && (!planStore || !cartStore || planStore === cartStore)) {
+    return true;
+  }
+  const primaryPlanName = String(planItem?.selected_product_name || planItem?.medicine_name || '').trim();
+  const planNames = Array.from(new Set([primaryPlanName, String(planItem?.medicine_name || '').trim()].filter(Boolean)));
+  const cartNames = [cartItem?.product_name, cartItem?.store_product_name].map((s) => String(s || '').trim()).filter(Boolean);
+  for (const pn of planNames) {
+    const pk = normalizeMedKey(pn);
+    const a = parseMedDescriptor(pn, planItem?.offer_pack_size || planItem?.pack_size || '');
+    for (const cn of cartNames) {
+      if (pk && pk === normalizeMedKey(cn)) return true;
+      const b = parseMedDescriptor(cn, cartItem?.pack_size || '');
+      if (!sameBrandTokens(a, b)) continue;
+      if (a.modifiers.join('|') !== b.modifiers.join('|')) continue;
+      const formsCompatible = !a.form || !b.form || a.form === b.form || (isOralSolidForm(a.form) && isOralSolidForm(b.form));
+      if (!formsCompatible) continue;
+      if (a.strengths.length === 0 || b.strengths.length === 0) {
+        if (a.strengths.length === b.strengths.length) return true;
+        continue;
+      }
+      if (a.strengths.join('/') === b.strengths.join('/') || strengthsSubset(a, b) || strengthsSubset(b, a)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Full server-side Option A flow (zero open Pharmarack tab needed):
  * sync mapped stores -> fetch live quotes -> regenerate draft -> add winners to cart -> notify owner.
@@ -2627,16 +2691,41 @@ async function runOptionAPipeline({
       ? allItems.filter((it) => selectedSet.has(String(it.selected_distributor_name || '').trim().toLowerCase()))
       : allItems;
 
+    // Cross-distributor duplicate filter: if a product is already sitting in ANY
+    // distributor's Pharmarack cart (e.g. already added under Chimanlal), do not
+    // propose or add it again under a second distributor.
+    const liveCart = typeof pharmarack.getCartItems === 'function'
+      ? await pharmarack.getCartItems().catch(() => null)
+      : null;
+    const cartExistingItems = Array.isArray(liveCart?.items) ? liveCart.items : [];
+    const alreadyInCartSkipped = [];
+    const filteredToPush = [];
+    for (const it of itemsToPush) {
+      const hit = cartExistingItems.find((ci) => areSameMedicineForCart(it, ci));
+      if (hit) {
+        alreadyInCartSkipped.push({
+          medicine_name: it.medicine_name,
+          reason: `Already in ${hit.store_name || 'Pharmarack'} cart (qty ${hit.quantity}) — duplicate skipped`,
+        });
+      } else {
+        filteredToPush.push(it);
+      }
+    }
+
     if (!addToCart) {
       pharmarack.markSynced();
-      const mapped = itemsToPush.filter((i) => i.selected_distributor_name !== 'Unassigned Distributor' && i.is_mapped !== false);
-      const unmapped = itemsToPush.filter((i) => i.selected_distributor_name === 'Unassigned Distributor' || i.is_mapped === false);
+      const mapped = filteredToPush.filter((i) => i.selected_distributor_name !== 'Unassigned Distributor' && i.is_mapped !== false);
+      const unmapped = filteredToPush.filter((i) => i.selected_distributor_name === 'Unassigned Distributor' || i.is_mapped === false);
+      const allSkipped = [
+        ...alreadyInCartSkipped,
+        ...unmapped.map((i) => ({ medicine_name: i.medicine_name, reason: 'Needs 1-time SKU mapping' })),
+      ];
       const notifyRes = await notifyCartReadyForDraft(openwa, finalDraft.draft_id, {
         mode: 'proposal',
         added_count: mapped.length,
-        skipped_count: unmapped.length,
+        skipped_count: allSkipped.length,
         added_items: mapped.map((i) => ({ line_id: i.line_id, distributor: i.selected_distributor_name, medicine_name: i.medicine_name })),
-        skipped_items: unmapped.map((i) => ({ medicine_name: i.medicine_name, reason: 'Needs 1-time SKU mapping' })),
+        skipped_items: allSkipped,
       });
       return {
         ok: true,
@@ -2650,25 +2739,26 @@ async function runOptionAPipeline({
         unassigned_items: unmapped.length,
         offers_synced: offersResult ? (offersResult.mapped + offersResult.non_mapped) : 0,
         added_count: 0,
-        skipped_count: unmapped.length,
+        skipped_count: allSkipped.length,
         failed_count: 0,
         whatsapp_sent: Boolean(notifyRes.whatsapp_sent),
         wa_error: notifyRes.wa_error || '',
         added: [],
-        skipped: [],
+        skipped: allSkipped,
         errors: [],
       };
     }
 
-    const cartRes = await pharmarack.addToCart(itemsToPush);
+    const cartRes = await pharmarack.addToCart(filteredToPush, { isSameProductFn: areSameMedicineForCart });
     pharmarack.markSynced();
 
+    const combinedSkipped = [...alreadyInCartSkipped, ...cartRes.skipped];
     const notifyRes = await notifyCartReadyForDraft(openwa, finalDraft.draft_id, {
       mode: 'added',
       added_count: cartRes.added.length,
-      skipped_count: cartRes.skipped.length,
+      skipped_count: combinedSkipped.length,
       added_items: cartRes.added,
-      skipped_items: cartRes.skipped,
+      skipped_items: combinedSkipped,
       failed_items: cartRes.errors,
     });
 
@@ -2684,12 +2774,12 @@ async function runOptionAPipeline({
       unassigned_items: draftResult ? draftResult.unassigned_items : 0,
       offers_synced: offersResult ? (offersResult.mapped + offersResult.non_mapped) : 0,
       added_count: cartRes.added.length,
-      skipped_count: cartRes.skipped.length,
+      skipped_count: combinedSkipped.length,
       failed_count: cartRes.errors.length,
       whatsapp_sent: Boolean(notifyRes.whatsapp_sent),
       wa_error: notifyRes.wa_error || '',
       added: cartRes.added,
-      skipped: cartRes.skipped,
+      skipped: combinedSkipped,
       errors: cartRes.errors,
     };
   } finally {
@@ -2955,5 +3045,6 @@ module.exports = {
   getMappedStoreIdsFromDb,
   upsertMedicineMapping,
   resolveUnassignedFromOrderHistory,
+  areSameMedicineForCart,
   handleOwnerWhatsAppCommand,
 };

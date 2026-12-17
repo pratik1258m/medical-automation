@@ -823,6 +823,90 @@ async function run() {
   assert.equal(blkRow.active, 0, 'does not re-activate excluded distributor');
   assert.equal(newRow.active, 0, 'new unrequested mapped store stays inactive when restricted');
 
+  assert.equal(
+    procurementMod.areSameMedicineForCart(
+      { medicine_name: 'NEBI 5MG', selected_product_name: 'NEBI 5MG TAB' },
+      { product_name: 'NEBI*5 TAB' }
+    ),
+    true,
+    'matches NEBI 5MG across distributor naming variants'
+  );
+  assert.equal(
+    procurementMod.areSameMedicineForCart(
+      { medicine_name: 'TELMA 40 TAB', selected_product_name: 'TELMA 40MG' },
+      { product_name: 'TELMA 20MG TAB' }
+    ),
+    false,
+    'does not treat different strength TELMA 40 vs 20 as cart duplicate'
+  );
+  assert.equal(
+    procurementMod.areSameMedicineForCart(
+      { medicine_name: 'FORACORT 200 SYNCH', selected_product_name: 'FORACORT 200 SYNCHROBREATHE' },
+      { product_name: 'FORACORT 0.5 RESPULES' }
+    ),
+    false,
+    'does not treat different inhaler vs respules form/strength as cart duplicate'
+  );
+
+  const origFetch = globalThis.fetch;
+  try {
+    pharmarackMod.saveSession('test-jwt-header.test-jwt-payload.sig', '919326553051');
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('GetUserCartDetails')) {
+        const body = {
+          statusCode: 200,
+          IList: [
+            {
+              StoreId: 101,
+              StoreName: 'CHIMANLAL',
+              lineItems: [
+                {
+                  StoreId: 101,
+                  StoreName: 'CHIMANLAL',
+                  ProductCode: 'P-NEBI',
+                  ProductName: 'NEBI 5MG TAB',
+                  StoreProductName: 'NEBI 5MG TAB',
+                  Packing: '1x10',
+                  Quantity: 3,
+                  IsDeleted: 0,
+                },
+              ],
+            },
+          ],
+        };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => body,
+          text: async () => JSON.stringify(body),
+        };
+      }
+      throw new Error(`Unexpected Pharmarack fetch in duplicate-cart test: ${url}`);
+    };
+    const cartState = await pharmarackMod.getCartItems();
+    assert.equal(cartState.items.length, 1, 'getCartItems parses live cart entries');
+    const addRes = await pharmarackMod.addToCart(
+      [
+        {
+          pharmarack_store_id: 202,
+          selected_distributor_name: 'A PHARMA',
+          pharmarack_product_code: 'AP-NEBI',
+          selected_product_name: 'NEBI*5 TAB',
+          medicine_name: 'NEBI 5MG',
+          order_qty: 3,
+          is_mapped: true,
+        },
+      ],
+      { isSameProductFn: procurementMod.areSameMedicineForCart }
+    );
+    assert.equal(addRes.added.length, 0, 'duplicate item must not be added to A Pharma cart');
+    assert.equal(addRes.skipped.length, 1, 'duplicate item must be recorded in skipped');
+    assert.match(addRes.skipped[0].reason, /CHIMANLAL/i, 'skip reason must name conflicting cart store');
+  } finally {
+    globalThis.fetch = origFetch;
+    pharmarackMod.clearSession('test cleanup');
+  }
+
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');
 }

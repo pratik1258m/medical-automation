@@ -648,14 +648,23 @@ async function findHistoricalProductMatches(medicineName, opts = {}) {
   };
 }
 
+function normalizeCartProductKey(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/\b\d+\s*[*x×]\s*\d+(?:\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s))?\b/gi, ' ')
+    .replace(/\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|syp|syrup|sy|susp|suspension|solution|soln|inj|injection|drops?|gel|cream|oint|ointment|inhaler|inh|respules?|mg|mcg|ug|gm|g|ml|iu|mdi?|strip|pack)\b/gi, ' ')
+    .replace(/\b\d+\s*s\b/gi, ' ')
+    .replace(/[^a-z0-9.]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
- * Option A — add winning lines to the Pharmarack cart.
- * Adds to cart ONLY. Never calls any order-placement endpoint.
+ * Read current live Pharmarack cart lines across all distributors.
  */
-async function addToCart(items = []) {
+async function getCartItems() {
   assertUsable();
   const headers = authHeaders();
-
   const cartResp = await fetch(`${PR_API}/cart/api/v1/GetUserCartDetails`, {
     method: 'GET',
     headers,
@@ -674,15 +683,64 @@ async function addToCart(items = []) {
     markExpired(reason);
     throw new GatewayError(`Pharmarack login expired (${reason}).`, 401, 'PR_EXPIRED');
   }
+  if (!cartResp.ok) {
+    const reason = cartData.Message || cartData.message || `HTTP ${cartResp.status}`;
+    markError(reason);
+    throw new GatewayError(`Pharmarack cart fetch failed: ${reason}`, 502, 'PR_HTTP_ERROR');
+  }
 
-  const existingMap = new Map();
-  if (cartResp.ok && Array.isArray(cartData.IList)) {
+  const items = [];
+  if (Array.isArray(cartData.IList)) {
     for (const distGroup of cartData.IList) {
+      const storeNameFallback = String(distGroup.StoreName || '').trim();
+      const storeIdFallback = String(distGroup.StoreId ?? '').trim();
       for (const li of (distGroup.lineItems || [])) {
-        existingMap.set(`${String(li.StoreId)}|${String(li.ProductCode)}`, Number(li.Quantity || 0));
+        if (Number(li.IsDeleted || 0) === 1) continue;
+        const prodName = String(li.ProductName || '').trim();
+        const storeProdName = String(li.StoreProductName || '').trim();
+        items.push({
+          store_id: String(li.StoreId ?? storeIdFallback).trim(),
+          store_name: String(li.StoreName || storeNameFallback).trim(),
+          product_code: String(li.ProductCode || '').trim(),
+          product_name: prodName,
+          store_product_name: storeProdName,
+          pack_size: String(li.Packing || '').trim(),
+          quantity: Number(li.Quantity || 0),
+          norm_keys: Array.from(new Set([normalizeCartProductKey(prodName), normalizeCartProductKey(storeProdName)].filter(Boolean))),
+        });
       }
     }
   }
+  return { ok: true, items, cartTotal: cartData.cartTotal || null };
+}
+
+/**
+ * Option A — add winning lines to the Pharmarack cart.
+ * Adds to cart ONLY. Never calls any order-placement endpoint.
+ * Deduplicates both same-store AND cross-store overlapping products already in cart.
+ */
+async function addToCart(items = [], opts = {}) {
+  assertUsable();
+  const headers = authHeaders();
+  const cartState = await getCartItems();
+
+  const existingSameStoreMap = new Map();
+  const existingGlobalItems = [];
+  for (const ci of cartState.items) {
+    existingSameStoreMap.set(`${ci.store_id}|${ci.product_code}`, ci.quantity);
+    existingGlobalItems.push(ci);
+  }
+
+  const matchSameProduct = (item, existingCartItem) => {
+    if (typeof opts.isSameProductFn === 'function') {
+      return Boolean(opts.isSameProductFn(item, existingCartItem));
+    }
+    const candKeys = [
+      normalizeCartProductKey(item.selected_product_name || ''),
+      normalizeCartProductKey(item.medicine_name || ''),
+    ].filter(Boolean);
+    return candKeys.some((ck) => existingCartItem.norm_keys.includes(ck));
+  };
 
   const added = [];
   const skipped = [];
@@ -694,9 +752,11 @@ async function addToCart(items = []) {
       skipped.push({ medicine_name: it.medicine_name, reason: 'Not mapped or missing Pharmarack StoreId/ProductCode' });
       continue;
     }
-    const key = `${String(it.pharmarack_store_id)}|${String(it.pharmarack_product_code)}`;
-    if (existingMap.has(key)) {
-      const prevQty = existingMap.get(key);
+    const storeIdStr = String(it.pharmarack_store_id);
+    const prodCodeStr = String(it.pharmarack_product_code);
+    const key = `${storeIdStr}|${prodCodeStr}`;
+    if (existingSameStoreMap.has(key)) {
+      const prevQty = existingSameStoreMap.get(key);
       const plannedQty = Number(it.order_qty || 1);
       const reason = prevQty === plannedQty
         ? `Already in Pharmarack cart (qty ${prevQty})`
@@ -704,12 +764,21 @@ async function addToCart(items = []) {
       skipped.push({ medicine_name: it.medicine_name, reason });
       continue;
     }
+
+    const crossStoreHit = existingGlobalItems.find((ci) => matchSameProduct(it, ci));
+    if (crossStoreHit) {
+      skipped.push({
+        medicine_name: it.medicine_name,
+        reason: `Already in Pharmarack cart under ${crossStoreHit.store_name || `Store ${crossStoreHit.store_id}`} (qty ${crossStoreHit.quantity}) — duplicate skipped`,
+      });
+      continue;
+    }
     if (i > 0) await sleep(500);
 
     const payload = {
       StoreId: Number(it.pharmarack_store_id) || it.pharmarack_store_id,
       Quantity: Number(it.order_qty || 1),
-      ProductCode: String(it.pharmarack_product_code),
+      ProductCode: prodCodeStr,
       PTR: Number(it.ptr_rate || 0),
       HiddenPTR: Number(it.hidden_ptr || it.ptr_rate || 0),
       GSTPercentage: Number(it.gst_pct || 0),
@@ -750,13 +819,26 @@ async function addToCart(items = []) {
     );
 
     if (isAddOk) {
-      existingMap.set(key, Number(it.order_qty || 1));
+      existingSameStoreMap.set(key, Number(it.order_qty || 1));
+      existingGlobalItems.push({
+        store_id: storeIdStr,
+        store_name: String(it.selected_distributor_name || ''),
+        product_code: prodCodeStr,
+        product_name: String(it.selected_product_name || it.medicine_name || ''),
+        store_product_name: String(it.medicine_name || ''),
+        pack_size: String(it.offer_pack_size || it.pack_size || ''),
+        quantity: Number(it.order_qty || 1),
+        norm_keys: Array.from(new Set([
+          normalizeCartProductKey(it.selected_product_name || ''),
+          normalizeCartProductKey(it.medicine_name || ''),
+        ].filter(Boolean))),
+      });
       added.push({
         line_id: it.line_id || '',
         medicine_name: it.medicine_name,
         distributor: it.selected_distributor_name,
-        store_id: String(it.pharmarack_store_id),
-        product_code: String(it.pharmarack_product_code),
+        store_id: storeIdStr,
+        product_code: prodCodeStr,
         qty: Number(it.order_qty || 1),
       });
     } else {
@@ -786,5 +868,6 @@ module.exports = {
   searchQuotes,
   simplifySearchKeyword,
   findHistoricalProductMatches,
+  getCartItems,
   addToCart,
 };

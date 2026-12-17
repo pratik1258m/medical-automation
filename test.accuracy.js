@@ -202,6 +202,29 @@ check('distributor scheme_rule=none: Sau Pharma / Arihant ignore scheme offers c
   assert.equal(r.effective_unit_cost, 29.4);
 });
 
+check('multi-tier scheme 1+6%,8+50%,14+1 with min_qty=1 applies base 6% at qty=1 and 50% only at qty>=8', () => {
+  const q1 = computeOfferEffectiveCost(
+    { ptr_rate: 100, cd_pct: 5, scheme: '1+6%,8+50%,14+1', scheme_rule: 'min_qty', min_scheme_qty: 1 },
+    1
+  );
+  assert.equal(q1.scheme_applied, true);
+  assert.equal(q1.effective_unit_cost, 89.3);
+
+  const q3 = computeOfferEffectiveCost(
+    { ptr_rate: 100, cd_pct: 5, scheme: '1+6%,8+50%,14+1', scheme_rule: 'min_qty', min_scheme_qty: 3 },
+    3
+  );
+  assert.equal(q3.scheme_applied, true);
+  assert.equal(q3.effective_unit_cost, 89.3);
+
+  const q8 = computeOfferEffectiveCost(
+    { ptr_rate: 100, cd_pct: 5, scheme: '1+6%,8+50%,14+1', scheme_rule: 'min_qty', min_scheme_qty: 1 },
+    8
+  );
+  assert.equal(q8.scheme_applied, true);
+  assert.equal(q8.effective_unit_cost, 47.5);
+});
+
 // ---------------------------------------------------------------------------
 // 3. Fuzzy SKU matcher — must never buy the wrong drug
 // ---------------------------------------------------------------------------
@@ -449,6 +472,27 @@ check('plan: totals never contain NaN/Infinity', () => {
   for (const n of [plan.gross_total_inr, plan.net_total_inr, plan.expected_profit_inr, plan.total_savings_inr]) {
     assert.ok(Number.isFinite(n), `expected a finite total, got ${n}`);
   }
+});
+
+check('plan: duplicate input CSV rows merge into one allocation instead of duplicating across distributors', () => {
+  const plan = buildOptimizedPoPlan(
+    [
+      inventoryRow({ medicine_name: 'DOLO 650 TAB', pack_size: '1x15', order_qty: 2 }),
+      inventoryRow({ medicine_name: 'Dolo 650 Tab', pack_size: '1x15', order_qty: 3 }),
+    ],
+    [
+      { ...DIST_A, distributor_name: 'Chimanlal' },
+      { ...DIST_B, distributor_name: 'A Pharma' },
+    ],
+    [
+      offerRow({ offer_id: 'OFF-A', distributor_id: 'D-A', distributor_name: 'Chimanlal', medicine_name: 'DOLO 650 TAB', ptr_rate: 22 }),
+      offerRow({ offer_id: 'OFF-B', distributor_id: 'D-B', distributor_name: 'A Pharma', medicine_name: 'DOLO 650 TAB', ptr_rate: 24 }),
+    ],
+    { onlyMappedDistributors: true }
+  );
+  assert.equal(plan.items.length, 1, `expected merged single item, got ${plan.items.length}`);
+  assert.equal(plan.items[0].requested_total_qty, 5);
+  assert.equal(plan.items[0].selected_distributor_name, 'Chimanlal');
 });
 
 // ---------------------------------------------------------------------------
