@@ -276,7 +276,7 @@ class OpenWAManager {
     try {
       const hostNum = await Promise.race([
         this.client.getHostNumber(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Heartbeat timeout')), 10_000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Heartbeat timeout')), 30_000)),
       ]);
       if (hostNum) this.state.hostNumber = hostNum;
       this.state.watchdog.lastHeartbeatAt = nowIstIso();
@@ -285,11 +285,11 @@ class OpenWAManager {
       this.consecutiveHeartbeatFailures = 0;
     } catch (err) {
       this.consecutiveHeartbeatFailures += 1;
-      if (this.consecutiveHeartbeatFailures >= 2) {
+      if (this.consecutiveHeartbeatFailures >= 3) {
         this.consecutiveHeartbeatFailures = 0;
         await this.attemptRecovery(`Watchdog heartbeat failed: ${err.message}`);
       } else {
-        logActivity('Watchdog', 'warn', `Transient heartbeat check missed (#1): ${err.message}`);
+        logActivity('Watchdog', 'warn', `Transient heartbeat check missed (#${this.consecutiveHeartbeatFailures}): ${err.message}`);
       }
     }
   }
