@@ -465,12 +465,12 @@ function findHeaderRowIndex(matrix, aliasMap = SAMARTH_HEADER_ALIASES) {
   return bestIdx;
 }
 
-function parseCsvRecords(csvText) {
+function parseCsvRecords(csvText, aliasMap = SAMARTH_HEADER_ALIASES) {
   const lines = String(csvText || '').split(/\r?\n/).filter((l) => l.trim());
   if (lines.length === 0) return { headers: [], rows: [] };
   const delimiter = detectDelimiter(lines);
   const matrix = lines.map((l) => parseCsvLine(l, delimiter));
-  const headerIdx = findHeaderRowIndex(matrix);
+  const headerIdx = findHeaderRowIndex(matrix, aliasMap);
   const headers = matrix[headerIdx].map((h) => h.toLowerCase().trim());
   const rows = [];
   for (let i = headerIdx + 1; i < matrix.length; i++) {
@@ -507,7 +507,7 @@ function decodeTextBuffer(buf) {
   return utf8;
 }
 
-async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename = '' } = {}) {
+async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename = '', aliasMap = SAMARTH_HEADER_ALIASES, includeRaw = false } = {}) {
   const isXlsxName = /\.(xlsx|xlsm)$/i.test(String(filename || ''));
   let buf = null;
   if (file_base64) {
@@ -551,57 +551,89 @@ async function parseSpreadsheetInput({ csv_text = '', file_base64 = '', filename
 
     const candidates = nonEmpty.map((sheet) => {
       const matrix = readMatrix(sheet);
-      const headerIdx = matrix.length > 0 ? findHeaderRowIndex(matrix) : 0;
+      const headerIdx = matrix.length > 0 ? findHeaderRowIndex(matrix, aliasMap) : 0;
+      const rawColHeaders = matrix.length > 0 ? matrix[headerIdx].map((h) => String(h || '').trim()) : [];
       const headerTokens = matrix.length > 0
-        ? matrix[headerIdx].map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h))
+        ? matrix[headerIdx].map((h) => aliasMap[normalizeHeaderToken(h)] || normalizeHeaderToken(h))
         : [];
-      const score = ['medicine_name', 'current_stock', 'min_reorder_level']
-        .reduce((n, req) => n + (headerTokens.includes(req) ? 1 : 0), 0);
-      return { sheet, matrix, headerIdx, headerTokens, score };
+      const score = aliasMap === SAMARTH_HEADER_ALIASES
+        ? ['medicine_name', 'current_stock', 'min_reorder_level'].reduce((n, req) => n + (headerTokens.includes(req) ? 1 : 0), 0)
+        : headerTokens.filter((t) => Boolean(aliasMap[t] || Object.values(aliasMap).includes(t))).length;
+      return { sheet, matrix, headerIdx, rawColHeaders, headerTokens, score };
     });
     candidates.sort((a, b) => b.score - a.score);
     const chosen = candidates[0];
-    const { matrix: rawMatrix, headerIdx, headerTokens: rawHeaders } = chosen;
+    const { matrix: rawMatrix, headerIdx, rawColHeaders, headerTokens: rawHeaders } = chosen;
     if (rawMatrix.length === 0) return { headers: [], rows: [], csvText: '' };
 
     const rows = [];
+    const rawRows = [];
     for (let i = headerIdx + 1; i < rawMatrix.length; i++) {
       const cols = rawMatrix[i];
       if (cols.every((c) => !c)) continue;
       const obj = {};
+      const rawObj = {};
       rawHeaders.forEach((h, idx) => {
         // First non-empty value wins, matching the CSV path — otherwise the same
         // file produced different data depending on whether it was .csv or .xlsx.
         if (h && (obj[h] === undefined || obj[h] === '')) obj[h] = cols[idx] !== undefined ? cols[idx] : '';
       });
+      rawColHeaders.forEach((h, idx) => {
+        const key = String(h || '').trim().toLowerCase();
+        if (key && (rawObj[key] === undefined || rawObj[key] === '')) rawObj[key] = cols[idx] !== undefined ? cols[idx] : '';
+      });
       rows.push(obj);
+      if (includeRaw) rawRows.push(rawObj);
     }
-    return { headers: rawHeaders.filter(Boolean), rows, csvText: rowsToCsvText(rows) };
+    const out = { headers: rawHeaders.filter(Boolean), rows, csvText: rowsToCsvText(rows) };
+    if (includeRaw) {
+      out.rawHeaders = rawColHeaders.map((h) => String(h || '').trim().toLowerCase()).filter(Boolean);
+      out.rawRows = rawRows;
+    }
+    return out;
   }
 
   const text = buf ? decodeTextBuffer(buf) : String(csv_text || '');
   if (/<table[\s>]/i.test(text) && /<tr[\s>]/i.test(text)) {
     const htmlMatrix = parseHtmlTableMatrix(text);
     if (htmlMatrix.length > 0) {
-      const headerIdx = findHeaderRowIndex(htmlMatrix);
-      const rawHeaders = htmlMatrix[headerIdx].map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h));
+      const headerIdx = findHeaderRowIndex(htmlMatrix, aliasMap);
+      const rawColHeaders = htmlMatrix[headerIdx].map((h) => String(h || '').trim());
+      const rawHeaders = htmlMatrix[headerIdx].map((h) => aliasMap[normalizeHeaderToken(h)] || normalizeHeaderToken(h));
       const rows = [];
+      const rawRows = [];
       for (let i = headerIdx + 1; i < htmlMatrix.length; i++) {
         const cols = htmlMatrix[i];
         if (cols.every((c) => !c)) continue;
         const obj = {};
+        const rawObj = {};
         rawHeaders.forEach((h, idx) => {
           if (h && (obj[h] === undefined || obj[h] === '')) obj[h] = cols[idx] !== undefined ? cols[idx] : '';
         });
+        rawColHeaders.forEach((h, idx) => {
+          const key = String(h || '').trim().toLowerCase();
+          if (key && (rawObj[key] === undefined || rawObj[key] === '')) rawObj[key] = cols[idx] !== undefined ? cols[idx] : '';
+        });
         rows.push(obj);
+        if (includeRaw) rawRows.push(rawObj);
       }
-      return { headers: rawHeaders.filter(Boolean), rows, csvText: rowsToCsvText(rows) };
+      const out = { headers: rawHeaders.filter(Boolean), rows, csvText: rowsToCsvText(rows) };
+      if (includeRaw) {
+        out.rawHeaders = rawColHeaders.map((h) => String(h || '').trim().toLowerCase()).filter(Boolean);
+        out.rawRows = rawRows;
+      }
+      return out;
     }
   }
-  const parsed = parseCsvRecords(text);
-  const mappedRows = parsed.rows.map((r) => mapCanonicalRow(r));
-  const mappedHeaders = Array.from(new Set(parsed.headers.map((h) => SAMARTH_HEADER_ALIASES[normalizeHeaderToken(h)] || normalizeHeaderToken(h))));
-  return { headers: mappedHeaders, rows: mappedRows, csvText: mappedRows.length ? rowsToCsvText(mappedRows) : text };
+  const parsed = parseCsvRecords(text, aliasMap);
+  const mappedRows = parsed.rows.map((r) => mapCanonicalRow(r, aliasMap));
+  const mappedHeaders = Array.from(new Set(parsed.headers.map((h) => aliasMap[normalizeHeaderToken(h)] || normalizeHeaderToken(h))));
+  const out = { headers: mappedHeaders, rows: mappedRows, csvText: mappedRows.length ? rowsToCsvText(mappedRows) : text };
+  if (includeRaw) {
+    out.rawHeaders = parsed.headers;
+    out.rawRows = parsed.rows;
+  }
+  return out;
 }
 
 function parseSingleSchemeTier(tierText) {
@@ -3091,6 +3123,7 @@ async function runFolderScan({ force, openwa }) {
 
 module.exports = {
   round2,
+  toNum,
   clampPct,
   normalizeMedKey,
   csvEscape,

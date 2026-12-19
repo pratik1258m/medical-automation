@@ -11,6 +11,7 @@ const {
   scanSamarthExportFolder,
   handleOwnerWhatsAppCommand,
 } = require('./src/procurement');
+const { syncGmailInvoices, handleOwnerInvoiceCommand } = require('./src/invoices');
 const { createRequestHandler } = require('./src/router');
 
 if (!Number.isFinite(PORT) || PORT <= 0 || PORT > 65535) {
@@ -23,9 +24,11 @@ const openwa = new OpenWAManager({
     const parsed = await parseSpreadsheetInput({ file_base64, filename });
     return importOffersFromParsed(parsed, distributorName);
   },
-  onOwnerCommand: async ({ text, senderPhone, replyTarget }) => (
-    handleOwnerWhatsAppCommand(openwa, { text, senderPhone, replyTarget })
-  ),
+  onOwnerCommand: async ({ text, senderPhone, replyTarget }) => {
+    const invRes = await handleOwnerInvoiceCommand(openwa, { text, replyTarget });
+    if (invRes && invRes.handled) return invRes;
+    return handleOwnerWhatsAppCommand(openwa, { text, senderPhone, replyTarget });
+  },
 });
 
 const server = http.createServer(createRequestHandler({ openwa }));
@@ -91,6 +94,16 @@ server.listen(PORT, HOST, () => {
     }
   }, 60000);
   dailyScheduleTimer.unref();
+
+  // Background Gmail IMAP sync every 2 minutes when enabled & configured.
+  const gmailWatchTimer = setInterval(() => {
+    const profile = getProfile(true) || {};
+    if (!profile.gmail_sync_enabled || !profile.gmail_email || !profile.has_gmail_password) return;
+    syncGmailInvoices({ force: false, openwa, notifyOwner: true }).catch((err) => {
+      logActivity('GmailSync', 'warn', `Background sync check failed: ${err.message}`);
+    });
+  }, 120000);
+  gmailWatchTimer.unref();
 });
 
 let shuttingDown = false;

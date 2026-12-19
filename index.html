@@ -169,6 +169,8 @@
           <span x-text="t.label"></span>
           <span x-show="t.id === 'orders' && pending().length"
             class="bg-coral text-ink text-xs font-bold rounded-full px-2" x-text="pending().length"></span>
+          <span x-show="t.id === 'invoices' && pendingInvoices().length"
+            class="bg-coral text-ink text-xs font-bold rounded-full px-2" x-text="pendingInvoices().length"></span>
         </a>
       </template>
     </nav>
@@ -188,6 +190,8 @@
         class="relative px-3 py-2 rounded-full text-[12px] font-bold">
         <span x-text="t.short"></span>
         <span x-show="t.id === 'orders' && pending().length"
+          class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-coral"></span>
+        <span x-show="t.id === 'invoices' && pendingInvoices().length"
           class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-coral"></span>
       </a>
     </template>
@@ -597,6 +601,152 @@
       </div>
     </section>
 
+    <!-- ===== INVOICES ===== -->
+    <section x-show="route === 'invoices'" class="space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="h text-3xl font-extrabold">Purchase Invoices</h1>
+          <p class="text-sm text-ink/70 mt-1">Read distributor e-Bills from Gmail or upload CSV/Excel, check Batch &amp; Expiry, then 1-click export for Samarth Purchase Import.</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn b-main" :disabled="Boolean(busy.gmailSync)" @click="syncGmail(false)"
+            x-text="busy.gmailSync ? 'Checking Gmail…' : 'Sync Gmail now'"></button>
+          <label class="btn b-line cursor-pointer">
+            <span x-text="busy.invUpload ? 'Reading bill…' : 'Upload e-Bill CSV / Excel'"></span>
+            <input type="file" accept=".csv,.xlsx,.xlsm,.xls,.tsv,.txt" class="sr-only" @change="uploadInvoiceFile($event)"
+              :disabled="Boolean(busy.invUpload)" />
+          </label>
+        </div>
+      </div>
+
+      <div x-show="!profile.gmail_email || !profile.has_gmail_password"
+        class="pane border border-ink/15 flex flex-wrap items-center justify-between gap-3 bg-white">
+        <div>
+          <div class="font-bold">Connect Gmail for automatic e-Bill reading</div>
+          <div class="text-sm text-ink/70">Add your Gmail address and 16-digit Gmail App Password in Settings to pull purchase invoices automatically.</div>
+        </div>
+        <button type="button" class="btn b-line" @click="go('settings')">Open Settings</button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap gap-2">
+          <template x-for="f in ['all', 'Pending', 'Exported', 'Skipped']" :key="f">
+            <button type="button" class="btn !py-1.5 !text-sm"
+              :class="invFilter === f ? 'b-main' : 'b-line'"
+              @click="invFilter = f"
+              x-text="f === 'all' ? 'All (' + invoices.length + ')' : f + ' (' + invoices.filter(x => x.status === f).length + ')'"></button>
+          </template>
+        </div>
+        <div class="text-xs text-ink/60" x-show="profile.gmail_last_sync_at"
+          x-text="'Last Gmail sync: ' + new Date(profile.gmail_last_sync_at).toLocaleString()"></div>
+      </div>
+
+      <div x-show="!filteredInvoices().length" class="pane text-center py-10 text-ink/60">
+        No purchase invoices here yet. Click <strong>Sync Gmail now</strong> or upload a distributor e-Bill CSV/Excel file above.
+      </div>
+
+      <template x-for="inv in filteredInvoices()" :key="inv.invoice_id">
+        <div class="pane space-y-4">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="h text-xl font-bold" x-text="inv.supplier_name"></h2>
+                <span class="text-xs font-bold px-2.5 py-0.5 rounded-full"
+                  :class="inv.status === 'Exported' ? 'bg-mint/15 text-mint' : inv.status === 'Skipped' ? 'bg-fog text-ink/60' : 'bg-coral/20 text-ink'"
+                  x-text="inv.status === 'Exported' ? 'Ready / Exported' : inv.status"></span>
+                <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-fog text-ink/70"
+                  x-text="inv.source === 'gmail' ? 'Gmail' : 'Uploaded'"></span>
+              </div>
+              <div class="text-sm text-ink/70 mt-1"
+                x-text="'Bill #' + inv.bill_no + (inv.bill_date ? ' · ' + inv.bill_date : '') + (inv.supplier_gstin ? ' · GSTIN ' + inv.supplier_gstin : '')"></div>
+              <div class="text-xs text-ink/60 mt-1" x-show="inv.po_match_summary" x-text="inv.po_match_summary"></div>
+            </div>
+            <div class="text-right">
+              <div class="h text-2xl font-extrabold" x-text="'₹' + (inv.reported_net_amt || inv.computed_net_amt)"></div>
+              <div class="text-xs font-semibold"
+                :class="inv.reconcile_status === 'matched' ? 'text-mint' : 'text-coral'"
+                x-text="inv.reconcile_status === 'matched' ? ('Math verified (' + inv.item_count + ' items, ' + inv.total_qty + (inv.total_free ? ' +' + inv.total_free + ' free' : '') + ' qty)') : ('Calc ₹' + inv.computed_net_amt + ' · Diff ₹' + inv.reconcile_diff)"></div>
+            </div>
+          </div>
+
+          <div x-show="inv.warnings && inv.warnings.length" class="rounded-xl bg-coral/15 px-3.5 py-2.5 text-sm font-semibold text-ink">
+            <span class="text-coral font-bold">Check: </span>
+            <span x-text="(inv.warnings || []).join(' · ')"></span>
+          </div>
+
+          <details :open="inv.status === 'Pending'" class="bg-fog/60 rounded-2xl p-3">
+            <summary class="cursor-pointer font-bold text-sm">Batch, Expiry &amp; Item Details (<span x-text="inv.items.length"></span> items)</summary>
+            <div class="overflow-x-auto mt-3">
+              <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr class="border-b border-ink/10 text-ink/60">
+                    <th class="py-2 pr-3">Medicine</th>
+                    <th class="py-2 pr-3">Pack</th>
+                    <th class="py-2 pr-3">Batch No</th>
+                    <th class="py-2 pr-3">Expiry</th>
+                    <th class="py-2 pr-3 text-right">Qty</th>
+                    <th class="py-2 pr-3 text-right">Rate</th>
+                    <th class="py-2 pr-3 text-right">MRP</th>
+                    <th class="py-2 pr-3 text-right">Disc / GST</th>
+                    <th class="py-2 text-right">Total ₹</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-ink/10">
+                  <template x-for="(it, idx) in inv.items" :key="idx">
+                    <tr>
+                      <td class="py-2 pr-3">
+                        <div class="font-bold text-ink" x-text="it.item_description"></div>
+                        <div class="text-[11px] text-mint" x-show="it.samarth_medicine_name"
+                          x-text="'Samarth: ' + it.samarth_medicine_name + (it.samarth_item_code ? ' (' + it.samarth_item_code + ')' : '')"></div>
+                      </td>
+                      <td class="py-2 pr-3 text-ink/70" x-text="it.packing || '-'"></td>
+                      <td class="py-2 pr-3 font-mono font-bold" :class="!it.batch_no ? 'text-coral' : ''"
+                        x-text="it.batch_no || 'MISSING'"></td>
+                      <td class="py-2 pr-3 font-semibold"
+                        :class="it.exp_status === 'expired' || it.exp_status === 'missing' ? 'text-coral' : it.exp_status === 'near_expiry' ? 'text-amber-700' : ''"
+                        x-text="it.exp_dt || 'MISSING'"></td>
+                      <td class="py-2 pr-3 text-right font-bold"
+                        x-text="it.qnty + (it.free > 0 ? ' +' + it.free : '')"></td>
+                      <td class="py-2 pr-3 text-right" x-text="it.rate"></td>
+                      <td class="py-2 pr-3 text-right" x-text="it.mrp"></td>
+                      <td class="py-2 pr-3 text-right text-ink/70"
+                        x-text="(it.disc > 0 ? '-₹' + it.disc + ' / ' : '') + '₹' + it.gst_amt"></td>
+                      <td class="py-2 text-right font-bold" x-text="'₹' + it.line_total"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </details>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="text-xs text-ink/60" x-show="inv.exported_csv_path"
+              x-text="'Exported to: ' + inv.exported_csv_path"></div>
+            <div class="flex flex-wrap gap-2 ml-auto">
+              <button type="button" x-show="inv.status !== 'Exported'" class="btn b-coral"
+                :disabled="Boolean(busy.invAction)" @click="approveInvoice(inv.invoice_id, false)">
+                1-Click Export to Samarth
+              </button>
+              <button type="button" x-show="inv.status === 'Exported'" class="btn b-line"
+                :disabled="Boolean(busy.invAction)" @click="approveInvoice(inv.invoice_id, true)">
+                Re-export CSV
+              </button>
+              <a :href="API_BASE + '/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/csv'"
+                class="btn b-line inline-block">Download CSV</a>
+              <button type="button" x-show="inv.status === 'Pending'" class="btn b-line"
+                :disabled="Boolean(busy.invAction)" @click="skipInvoice(inv.invoice_id)">Skip</button>
+              <button type="button" x-show="confirmId !== inv.invoice_id" class="btn b-line"
+                @click="confirmId = inv.invoice_id">Delete</button>
+              <button type="button" x-show="confirmId === inv.invoice_id" class="btn b-coral"
+                @click="delInvoice(inv.invoice_id)">Yes, delete</button>
+              <button type="button" x-show="confirmId === inv.invoice_id" class="btn b-line"
+                @click="confirmId = null">Keep</button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
+
     <!-- ===== WHATSAPP ===== -->
     <section x-show="route === 'whatsapp'" class="space-y-6 max-w-2xl">
       <h1 class="h text-3xl font-extrabold">WhatsApp</h1>
@@ -662,10 +812,33 @@
                 x-model="profile.drug_license_no" /></label>
             <label class="text-sm font-bold">GSTIN<input class="inp mt-1 font-normal" x-model="profile.gstin" /></label>
             <label class="text-sm font-bold">Samarth export folder<input class="inp mt-1 font-normal"
-                x-model="profile.samarth_export_dir" /></label>
+                x-model="profile.samarth_export_dir" placeholder="Low-stock exports from Samarth" /></label>
+            <label class="text-sm font-bold">Samarth purchase import folder<input class="inp mt-1 font-normal"
+                x-model="profile.samarth_import_dir" placeholder="Folder where 1-click e-Bill CSVs save" /></label>
             <label class="text-sm font-bold sm:col-span-2">Address<input class="inp mt-1 font-normal"
                 x-model="profile.address" /></label>
           </div>
+        </div>
+        <div class="pane space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="h text-xl font-bold">Gmail Purchase Invoice Sync</h2>
+              <p class="text-sm text-ink/70">Automatically reads distributor e-Bill CSV/Excel attachments via IMAP.</p>
+            </div>
+            <button type="button" class="btn b-line !py-1.5 !text-sm" :disabled="Boolean(busy.gmailTest)" @click="testGmail()"
+              x-text="busy.gmailTest ? 'Testing…' : 'Test Gmail Login'"></button>
+          </div>
+          <label class="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-fog cursor-pointer">
+            <span><span class="block font-bold">Auto-sync Gmail every 2 minutes</span><span class="block text-sm text-ink/70">Detects new distributor e-Bills in Inbox and sends a WhatsApp summary.</span></span>
+            <input type="checkbox" class="sr-only peer" x-model="profile.gmail_sync_enabled" /><span class="tog" aria-hidden="true"></span>
+          </label>
+          <div class="grid sm:grid-cols-2 gap-4">
+            <label class="text-sm font-bold">Gmail address<input class="inp mt-1 font-normal" type="email"
+                x-model="profile.gmail_email" placeholder="pharmacy@gmail.com" /></label>
+            <label class="text-sm font-bold">Gmail 16-digit App Password<input class="inp mt-1 font-normal" type="password"
+                x-model="profile.gmail_app_password" placeholder="xxxx xxxx xxxx xxxx" /></label>
+          </div>
+          <p class="text-xs text-ink/60">Create an App Password in Google Account → Security → 2-Step Verification → App passwords (do not use your normal Gmail password). Save changes first, then click <strong>Test Gmail Login</strong>.</p>
         </div>
         <div class="pane space-y-3">
           <h2 class="h text-xl font-bold">How should ordering work?</h2>
@@ -752,15 +925,17 @@
       return {
         route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false, logFilter: 'all', modalOpener: null,
         fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '',
-        busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false },
+        busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invAction: false },
         extReady: false,
         prStatus: {},
-        profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [], mappings: [], logs: [],
+        invFilter: 'all',
+        profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [], mappings: [], invoices: [], logs: [],
         newOffer: { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' },
         newDist: { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 },
         newMap: { samarth_name: '', pharmarack_product_name: '', pharmarack_product_code: '' },
         tabs: [
           { id: 'home', label: 'Home', short: 'Home' }, { id: 'orders', label: 'Orders', short: 'Orders' },
+          { id: 'invoices', label: 'Invoices', short: 'Invoices' },
           { id: 'suppliers', label: 'Suppliers & rates', short: 'Suppliers' }, { id: 'whatsapp', label: 'WhatsApp', short: 'WhatsApp' },
           { id: 'settings', label: 'Settings', short: 'Settings' }, { id: 'logs', label: 'Logs', short: 'Logs' },
         ],
@@ -820,7 +995,7 @@
           return d;
         },
         async refresh() {
-          const loaders = ['loadConfig', 'loadHealth', 'loadApprovals', 'loadDrafts', 'loadDists', 'loadOffers', 'loadMappings', 'loadLogs', 'loadPrStatus'];
+          const loaders = ['loadConfig', 'loadHealth', 'loadApprovals', 'loadDrafts', 'loadDists', 'loadOffers', 'loadMappings', 'loadInvoices', 'loadLogs', 'loadPrStatus'];
           const r = await Promise.allSettled(loaders.map((k) => this[k]()));
           const failed = r.filter((x) => x.status === 'rejected').length;
           // Only claim the server is unreachable when literally everything failed —
@@ -856,6 +1031,7 @@
         async loadDists() { this.distributors = (await this.api('/api/distributors')).distributors || []; },
         async loadOffers() { this.offers = (await this.api('/api/offers')).offers || []; },
         async loadMappings() { this.mappings = (await this.api('/api/mappings')).mappings || []; },
+        async loadInvoices() { this.invoices = (await this.api('/api/invoices')).invoices || []; },
         async loadLogs() { this.logs = (await this.api('/api/logs')).logs || []; },
         async loadPrStatus() { this.prStatus = await this.api('/api/pharmarack/status'); },
         async loadDrafts() {
@@ -1119,6 +1295,56 @@
             this.newMap = { samarth_name: '', pharmarack_product_name: '', pharmarack_product_code: '' };
             this.say('SKU mapping saved', 'success'); await this.loadMappings();
           } finally { this.busy.mutate = false; }
+        },
+        pendingInvoices() { return this.invoices.filter(i => i.status === 'Pending'); },
+        filteredInvoices() { return this.invFilter === 'all' ? this.invoices : this.invoices.filter(i => i.status === this.invFilter); },
+        async uploadInvoiceFile(e) {
+          const f = e.target.files && e.target.files[0]; if (!f || this.busy.invUpload) return;
+          this.busy.invUpload = true;
+          try {
+            const p = await this.filePayload(f); e.target.value = '';
+            const r = await this.api('/api/invoices/upload', { method: 'POST', body: JSON.stringify({ ...p, notify_owner: false }) });
+            const msg = r.created_count
+              ? `Loaded ${r.created_count} invoice(s)` + (r.duplicate_count ? ` (${r.duplicate_count} duplicate skipped)` : '')
+              : (r.duplicate_count ? 'Invoice already exists in your list.' : 'No new invoices found.');
+            this.say(msg, r.created_count ? 'success' : 'info');
+            await this.loadInvoices(); await this.loadHealth();
+          } finally { this.busy.invUpload = false; }
+        },
+        async syncGmail(force = false) {
+          if (this.busy.gmailSync) return; this.busy.gmailSync = true;
+          try {
+            const r = await this.api('/api/invoices/gmail-sync', { method: 'POST', body: JSON.stringify({ force }) });
+            this.say(`Gmail sync: ${r.created_count || 0} new invoice(s) from ${r.messages_scanned || 0} email(s).`, r.created_count ? 'success' : 'info');
+            await this.loadInvoices(); await this.loadConfig(); await this.loadHealth();
+          } finally { this.busy.gmailSync = false; }
+        },
+        async testGmail() {
+          if (this.busy.gmailTest) return; this.busy.gmailTest = true;
+          try {
+            const r = await this.api('/api/invoices/gmail-test', { method: 'POST', body: '{}' });
+            this.say(`Gmail connected (${r.email}) — ${r.messages} message(s) in Inbox.`, 'success');
+          } finally { this.busy.gmailTest = false; }
+        },
+        async approveInvoice(id, force = false) {
+          if (this.busy.invAction) return; this.busy.invAction = true;
+          try {
+            const r = await this.api('/api/invoices/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: JSON.stringify({ force }) });
+            const where = r.written_to_samarth_dir ? 'Saved into Samarth Import folder!' : 'CSV exported & ready to download.';
+            this.say(where, 'success');
+            if (r.folder_note) this.say(r.folder_note, 'warn');
+            await this.loadInvoices(); await this.loadHealth();
+          } finally { this.busy.invAction = false; }
+        },
+        async skipInvoice(id) {
+          if (this.busy.invAction) return; this.busy.invAction = true;
+          try { await this.api('/api/invoices/' + encodeURIComponent(id) + '/skip', { method: 'POST', body: '{}' }); this.say('Invoice skipped', 'info'); await this.loadInvoices(); await this.loadHealth(); }
+          finally { this.busy.invAction = false; }
+        },
+        async delInvoice(id) {
+          if (this.busy.invAction) return; this.busy.invAction = true;
+          try { this.confirmId = null; await this.api('/api/invoices/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Invoice removed'); await this.loadInvoices(); await this.loadHealth(); }
+          finally { this.busy.invAction = false; }
         },
         async delMapping(id) { if (this.busy.mutate) return; this.busy.mutate = true; try { this.confirmId = null; await this.api('/api/mappings/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Mapping removed'); await this.loadMappings(); } finally { this.busy.mutate = false; } },
       };

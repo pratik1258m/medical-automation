@@ -1,0 +1,1058 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { ImapFlow } = require('imapflow');
+const { simpleParser } = require('mailparser');
+const {
+  PORT,
+  INVOICE_EXPORT_DIR,
+  LATEST_EXPORT_PATH,
+  GatewayError,
+  nowIstIso,
+  normalizePhone,
+  toChatId,
+} = require('./config');
+const { db, logActivity, getProfile } = require('./db');
+const {
+  round2,
+  toNum,
+  normalizeMedKey,
+  csvEscape,
+  scoreMedicineMatch,
+  parseSpreadsheetInput,
+} = require('./procurement');
+
+const EBILL_CANONICAL_COLUMNS = [
+  'billno', 'billdate', 'srno', 'itemcode', 'itemdescription', 'packing', 'manf', 'companyname',
+  'batchno', 'expdt', 'rate', 'mrp', 'itemvalue', 'qnty', 'free', 'scheme', 'cd', 'disc',
+  'cnno', 'cnamount', 'add', 'netamt', 'upc', 'duedate', 'ptr', 'sgstper', 'sgstamt',
+  'cgstper', 'cgstamt', 'igstper', 'igstamt', 'cessper', 'cessamt', 'hsncode', 'gstin', 'ewbno', 'pts',
+];
+
+const INVOICE_HEADER_ALIASES = {
+  billno: 'billno', bill_no: 'billno', bill_number: 'billno', invno: 'billno', inv_no: 'billno', invoice_no: 'billno', invoiceno: 'billno', invoice_number: 'billno',
+  billdate: 'billdate', bill_date: 'billdate', invdate: 'billdate', inv_date: 'billdate', invoice_date: 'billdate', date: 'billdate',
+  srno: 'srno', sr_no: 'srno', sno: 'srno', sl_no: 'srno',
+  itemcode: 'itemcode', item_code: 'itemcode', prodcode: 'itemcode', prod_code: 'itemcode', product_code: 'itemcode', code: 'itemcode', sku: 'itemcode',
+  itemdescription: 'itemdescription', item_description: 'itemdescription', item_name: 'itemdescription', itemname: 'itemdescription', product_name: 'itemdescription', medicine_name: 'itemdescription', medicine: 'itemdescription', description: 'itemdescription',
+  packing: 'packing', pack: 'packing', pack_size: 'packing', packsize: 'packing',
+  manf: 'manf', mfg: 'manf', mfr: 'manf', manufacturer: 'manf',
+  companyname: 'companyname', company_name: 'companyname', company: 'companyname',
+  batchno: 'batchno', batch_no: 'batchno', batch: 'batchno', batch_number: 'batchno',
+  expdt: 'expdt', exp_dt: 'expdt', expdate: 'expdt', exp_date: 'expdt', expiry: 'expdt', expiry_date: 'expdt', exp: 'expdt',
+  rate: 'rate', pur_rate: 'rate', purchase_rate: 'rate',
+  mrp: 'mrp',
+  itemvalue: 'itemvalue', item_value: 'itemvalue', taxable: 'itemvalue', taxable_amt: 'itemvalue', amount: 'itemvalue', gross_amt: 'itemvalue',
+  qnty: 'qnty', qty: 'qnty', quantity: 'qnty', billed_qty: 'qnty',
+  free: 'free', free_qty: 'free', freeqty: 'free',
+  scheme: 'scheme', offer: 'scheme',
+  cd: 'cd', cd_per: 'cd', cd_pct: 'cd', cash_disc: 'cd',
+  disc: 'disc', disc_amt: 'disc', discount: 'disc', discamt: 'disc',
+  cnno: 'cnno', cn_no: 'cnno',
+  cnamount: 'cnamount', cn_amount: 'cnamount',
+  add: 'add', add_amt: 'add',
+  netamt: 'netamt', net_amt: 'netamt', net_amount: 'netamt', bill_amount: 'netamt', grand_total: 'netamt', total_amount: 'netamt',
+  upc: 'upc',
+  duedate: 'duedate', due_date: 'duedate',
+  ptr: 'ptr',
+  sgstper: 'sgstper', sgst_per: 'sgstper', sgst_pct: 'sgstper',
+  sgstamt: 'sgstamt', sgst_amt: 'sgstamt',
+  cgstper: 'cgstper', cgst_per: 'cgstper', cgst_pct: 'cgstper',
+  cgstamt: 'cgstamt', cgst_amt: 'cgstamt',
+  igstper: 'igstper', igst_per: 'igstper', igst_pct: 'igstper',
+  igstamt: 'igstamt', igst_amt: 'igstamt',
+  cessper: 'cessper', cess_per: 'cessper',
+  cessamt: 'cessamt', cess_amt: 'cessamt',
+  hsncode: 'hsncode', hsn_code: 'hsncode', hsn: 'hsncode',
+  gstin: 'gstin', supplier_gstin: 'gstin', party_gstin: 'gstin', dist_gstin: 'gstin', gst_no: 'gstin',
+  ewbno: 'ewbno', ewb_no: 'ewbno',
+  pts: 'pts',
+  supplier_name: 'supplier_name', distributor_name: 'supplier_name', party_name: 'supplier_name', stockist: 'supplier_name',
+};
+
+const MONTH_MAP = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+/** Parse Indian pharmacy dates cleanly without US MM/DD locale flipping. */
+function parseInvoiceDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  let m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+  if (m) {
+    const day = Number(m[1]);
+    const month = Number(m[2]);
+    let year = Number(m[3]);
+    if (year < 100) year += 2000;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return new Date(Date.UTC(year, month - 1, day));
+    }
+  }
+
+  m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) {
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return new Date(Date.UTC(year, month - 1, day));
+    }
+  }
+
+  m = s.match(/^(\d{1,2})[-/.](\d{2,4})$/);
+  if (m) {
+    const month = Number(m[1]);
+    let year = Number(m[2]);
+    if (year < 100) year += 2000;
+    if (month >= 1 && month <= 12) {
+      // Month-year expiries are valid through the end of that month.
+      return new Date(Date.UTC(year, month, 0));
+    }
+  }
+
+  m = s.match(/^([a-z]{3})[-/\s](\d{2,4})$/i);
+  if (m && MONTH_MAP[m[1].toLowerCase()]) {
+    const month = MONTH_MAP[m[1].toLowerCase()];
+    let year = Number(m[2]);
+    if (year < 100) year += 2000;
+    return new Date(Date.UTC(year, month, 0));
+  }
+
+  return null;
+}
+
+function checkExpiryStatus(expdt, nowMs = Date.now()) {
+  const raw = String(expdt || '').trim();
+  if (!raw) return { valid: false, expired: false, expiringSoon: false, daysRemaining: null, isoDate: '' };
+  const parsed = parseInvoiceDate(raw);
+  if (!parsed) return { valid: false, expired: false, expiringSoon: false, daysRemaining: null, isoDate: '' };
+  const daysRemaining = Math.floor((parsed.getTime() - nowMs) / 86400000);
+  return {
+    valid: true,
+    expired: daysRemaining < 0,
+    expiringSoon: daysRemaining >= 0 && daysRemaining <= 90,
+    daysRemaining,
+    isoDate: parsed.toISOString().slice(0, 10),
+  };
+}
+
+/** Verify parsed spreadsheet looks like an actual purchase e-Bill, not a quote sheet or random CSV. */
+function hasInvoiceSignature(parsed) {
+  const headers = new Set((parsed?.headers || []).map((h) => String(h || '').toLowerCase()));
+  const hasItem = headers.has('itemdescription');
+  const hasBill = headers.has('billno');
+  const hasBatchOrExp = headers.has('batchno') || headers.has('expdt');
+  const hasQtyOrRate = headers.has('qnty') || headers.has('rate') || headers.has('ptr');
+  return hasItem && (hasBill || hasBatchOrExp) && hasQtyOrRate;
+}
+
+function sanitizeFilenamePart(value) {
+  return String(value || '').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'INV';
+}
+
+let cachedSamarthCatalog = { mtimeMs: 0, items: [] };
+
+async function loadSamarthCatalog() {
+  if (!fs.existsSync(LATEST_EXPORT_PATH)) return [];
+  try {
+    const st = fs.statSync(LATEST_EXPORT_PATH);
+    if (cachedSamarthCatalog.mtimeMs === st.mtimeMs && cachedSamarthCatalog.items.length > 0) {
+      return cachedSamarthCatalog.items;
+    }
+    const csvText = fs.readFileSync(LATEST_EXPORT_PATH, 'utf8');
+    const parsed = await parseSpreadsheetInput({ csv_text: csvText, filename: 'latest_samarth_export.csv' });
+    const items = (parsed.rows || [])
+      .filter((r) => String(r.medicine_name || '').trim())
+      .map((r) => ({
+        item_code: String(r.item_code || '').trim(),
+        medicine_name: String(r.medicine_name || '').trim(),
+        pack_size: String(r.pack_size || '').trim(),
+        key: normalizeMedKey(r.medicine_name),
+      }));
+    cachedSamarthCatalog = { mtimeMs: st.mtimeMs, items };
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+function matchDistributorForInvoice({ gstin = '', supplierNameHint = '', emailFrom = '', filename = '' } = {}) {
+  const cleanGstin = String(gstin || '').trim().toUpperCase();
+  const dists = db.prepare('SELECT * FROM distributor_master ORDER BY priority ASC, distributor_name ASC').all();
+
+  if (cleanGstin) {
+    const byGstin = dists.find((d) => String(d.gstin || '').trim().toUpperCase() === cleanGstin);
+    if (byGstin) return byGstin;
+  }
+
+  const cleanEmail = String(emailFrom || '').trim().toLowerCase();
+  const emailAddrMatch = cleanEmail.match(/<([^>]+)>/);
+  const senderAddr = (emailAddrMatch ? emailAddrMatch[1] : cleanEmail).trim();
+  if (senderAddr) {
+    const byEmail = dists.find((d) => String(d.email || '').trim().toLowerCase() === senderAddr);
+    if (byEmail) return byEmail;
+    const domain = senderAddr.split('@')[1] || '';
+    const domainRoot = domain.split('.')[0] || '';
+    if (domainRoot && domainRoot.length >= 4 && !['gmail', 'yahoo', 'outlook', 'hotmail'].includes(domainRoot)) {
+      const byDomain = dists.find((d) => normalizeMedKey(d.distributor_name).includes(domainRoot));
+      if (byDomain) return byDomain;
+    }
+  }
+
+  const hint = normalizeMedKey(`${supplierNameHint} ${filename}`);
+  if (hint) {
+    const byName = dists.find((d) => {
+      const firstWord = normalizeMedKey(d.distributor_name).split(' ')[0];
+      return firstWord && firstWord.length >= 4 && hint.includes(firstWord);
+    });
+    if (byName) return byName;
+  }
+  return null;
+}
+
+function inferSupplierNameFromBill({ billNo = '', gstin = '', emailFrom = '', filename = '', matchedDist = null, rowSupplierName = '' }) {
+  if (matchedDist?.distributor_name) return matchedDist.distributor_name;
+  if (rowSupplierName && String(rowSupplierName).trim()) return String(rowSupplierName).trim();
+  const fromClean = String(emailFrom || '').replace(/<[^>]+>/g, '').replace(/["']/g, '').trim();
+  if (fromClean && !/@/.test(fromClean)) return fromClean;
+  if (gstin) return `Supplier GSTIN ${gstin}`;
+  if (billNo) return `Bill ${billNo}`;
+  return filename ? path.basename(filename, path.extname(filename)) : 'Unknown Supplier';
+}
+
+function buildSamarthPurchaseCsvFromRows(rawHeaders = [], rawRows = [], normalizedItems = []) {
+  const cleanRawHeaders = Array.isArray(rawHeaders) && rawHeaders.length > 0
+    ? rawHeaders.map((h) => String(h || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+
+  // Preserve full exact distributor e-Bill columns when already present; otherwise emit full 37 e-Bill headers.
+  const hasCoreEbillCols = cleanRawHeaders.includes('billno') && cleanRawHeaders.includes('itemdescription') && cleanRawHeaders.includes('batchno');
+  const cols = hasCoreEbillCols
+    ? cleanRawHeaders
+    : EBILL_CANONICAL_COLUMNS;
+
+  const lines = [cols.join(',')];
+  const sourceRows = (hasCoreEbillCols && Array.isArray(rawRows) && rawRows.length === normalizedItems.length)
+    ? rawRows
+    : normalizedItems.map((it) => ({
+      billno: it.bill_no,
+      billdate: it.bill_date,
+      srno: it.sr_no,
+      itemcode: it.item_code,
+      itemdescription: it.item_description,
+      packing: it.packing,
+      manf: it.manf,
+      companyname: it.company_name,
+      batchno: it.batch_no,
+      expdt: it.exp_dt,
+      rate: it.rate,
+      mrp: it.mrp,
+      itemvalue: it.item_value,
+      qnty: it.qnty,
+      free: it.free,
+      scheme: it.scheme,
+      cd: it.cd,
+      disc: it.disc,
+      cnno: it.cn_no,
+      cnamount: it.cn_amount,
+      add: it.add_amt,
+      netamt: it.reported_row_net_amt,
+      upc: it.upc,
+      duedate: it.due_date,
+      ptr: it.ptr,
+      sgstper: it.sgst_per,
+      sgstamt: it.sgst_amt,
+      cgstper: it.cgst_per,
+      cgstamt: it.cgst_amt,
+      igstper: it.igst_per,
+      igstamt: it.igst_amt,
+      cessper: it.cess_per,
+      cessamt: it.cess_amt,
+      hsncode: it.hsn_code,
+      gstin: it.gstin,
+      ewbno: it.ewb_no,
+      pts: it.pts,
+    }));
+
+  for (const r of sourceRows) {
+    lines.push(cols.map((c) => csvEscape(r[c] ?? '')).join(','));
+  }
+  return lines.join('\n');
+}
+
+function formatInvoiceRowForApi(row) {
+  if (!row) return null;
+  let items = [];
+  let warnings = [];
+  try { items = JSON.parse(row.items_json || '[]'); } catch { items = []; }
+  try { warnings = JSON.parse(row.warnings_json || '[]'); } catch { warnings = []; }
+  return {
+    invoice_id: row.invoice_id,
+    supplier_gstin: row.supplier_gstin,
+    bill_no: row.bill_no,
+    bill_date: row.bill_date,
+    supplier_name: row.supplier_name,
+    distributor_id: row.distributor_id,
+    source: row.source,
+    email_uid: row.email_uid,
+    email_from: row.email_from,
+    email_subject: row.email_subject,
+    filename: row.filename,
+    exported_csv_path: row.exported_csv_path,
+    csv_download_url: `http://localhost:${PORT}/api/invoices/${encodeURIComponent(row.invoice_id)}/csv`,
+    item_count: Number(row.item_count || 0),
+    total_qty: Number(row.total_qty || 0),
+    total_free: Number(row.total_free || 0),
+    reported_net_amt: round2(row.reported_net_amt),
+    computed_net_amt: round2(row.computed_net_amt),
+    reconcile_diff: round2(row.reconcile_diff),
+    reconcile_status: row.reconcile_status,
+    matched_po_draft_id: row.matched_po_draft_id,
+    po_match_summary: row.po_match_summary,
+    warnings,
+    items,
+    status: row.status,
+    wa_notified: Boolean(row.wa_notified),
+    created_at: row.created_at,
+    approved_at: row.approved_at,
+    approved_by: row.approved_by,
+  };
+}
+
+function formatOwnerInvoiceWhatsAppAlert(inv) {
+  const lines = [
+    `*Purchase Invoice Received — ${inv.supplier_name}*`,
+    `Bill No: *${inv.bill_no}* (${inv.bill_date || 'Today'})`,
+    `Items: *${inv.item_count}* (${inv.total_qty} qty${inv.total_free > 0 ? ` +${inv.total_free} free` : ''})`,
+    `Bill Total: *₹${round2(inv.reported_net_amt || inv.computed_net_amt)}* (${inv.reconcile_status === 'matched' ? 'Math Verified' : `Check Diff ₹${inv.reconcile_diff}`})`,
+  ];
+  if (inv.po_match_summary) lines.push(`PO Check: ${inv.po_match_summary}`);
+  lines.push('');
+  for (const it of (inv.items || []).slice(0, 6)) {
+    const qtyTag = it.free > 0 ? `${it.qnty}+${it.free} free` : `${it.qnty}`;
+    lines.push(`• ${it.item_description} | Qty *${qtyTag}* | Batch \`${it.batch_no || 'MISSING'}\` | Exp *${it.exp_dt || 'MISSING'}* | ₹${round2(it.line_total)}`);
+  }
+  if ((inv.items || []).length > 6) {
+    lines.push(`• ...and ${(inv.items || []).length - 6} more item(s)`);
+  }
+  if ((inv.warnings || []).length > 0) {
+    lines.push('');
+    lines.push(`*Warnings:* ${inv.warnings.slice(0, 3).join(' | ')}`);
+  }
+  lines.push('');
+  lines.push(`Reply *APPROVE INV ${inv.bill_no}* (or *APPROVE INV*) for 1-click Samarth Import CSV, or *SKIP INV ${inv.bill_no}*.`);
+  return lines.join('\n');
+}
+
+async function notifyOwnerOfInvoice(openwa, inv) {
+  if (!openwa || !openwa.isLive()) return { sent: false, reason: 'WhatsApp offline' };
+  const profile = getProfile(true) || {};
+  const ownerWa = normalizePhone(profile.owner_whatsapp || '');
+  if (!ownerWa) return { sent: false, reason: 'Owner WhatsApp not configured' };
+
+  const text = formatOwnerInvoiceWhatsAppAlert(inv);
+  await openwa.sendText(toChatId(ownerWa), text);
+  db.prepare('UPDATE purchase_invoices SET wa_notified = 1 WHERE invoice_id = ?').run(inv.invoice_id);
+  return { sent: true };
+}
+
+/**
+ * Parse, validate, reconcile, and persist one or more purchase invoices from an uploaded/emailed spreadsheet.
+ */
+async function ingestInvoiceSpreadsheet({
+  csv_text = '',
+  file_base64 = '',
+  filename = '',
+  source = 'upload',
+  emailUid = 0,
+  emailFrom = '',
+  emailSubject = '',
+  strictSignature = false,
+  openwa = null,
+  notifyOwner = false,
+} = {}) {
+  const parsed = await parseSpreadsheetInput({
+    csv_text,
+    file_base64,
+    filename,
+    aliasMap: INVOICE_HEADER_ALIASES,
+    includeRaw: true,
+  });
+
+  if (!parsed.rows || parsed.rows.length === 0) {
+    throw new GatewayError('Invoice file contains no line items.', 400, 'EMPTY_INVOICE');
+  }
+  if (strictSignature && !hasInvoiceSignature(parsed)) {
+    return { skipped_non_invoice: true, invoices: [], duplicates: [] };
+  }
+  if (!parsed.headers.includes('itemdescription')) {
+    throw new GatewayError(
+      'Missing item description column (expected itemdescription / item_name / medicine_name).',
+      400,
+      'INVALID_INVOICE_HEADERS'
+    );
+  }
+
+  const rawRows = Array.isArray(parsed.rawRows) && parsed.rawRows.length === parsed.rows.length
+    ? parsed.rawRows
+    : parsed.rows;
+
+  // Group lines into separate invoices by (gstin || supplier, billno, billdate).
+  const groups = new Map();
+  for (let idx = 0; idx < parsed.rows.length; idx++) {
+    const r = parsed.rows[idx];
+    const rawR = rawRows[idx] || {};
+    const itemDesc = String(r.itemdescription || '').trim();
+    const qnty = toNum(r.qnty, 0);
+    const rate = toNum(r.rate, toNum(r.ptr, 0));
+    const itemValue = toNum(r.itemvalue, 0);
+    if (!itemDesc || (qnty <= 0 && itemValue <= 0)) continue;
+
+    const billNo = String(r.billno || '').trim() || `UPLOAD-${path.basename(filename || 'BILL', path.extname(filename || '')).slice(0, 24)}`;
+    const billDate = String(r.billdate || '').trim();
+    const gstin = String(r.gstin || '').trim().toUpperCase();
+    const dedupParty = gstin || normalizeMedKey(r.supplier_name || emailFrom || filename || 'UNKNOWN').toUpperCase();
+    const key = `${dedupParty}::${billNo}::${billDate}`;
+
+    if (!groups.has(key)) {
+      groups.set(key, {
+        billNo,
+        billDate,
+        gstin,
+        dedupParty,
+        supplierNameHint: String(r.supplier_name || '').trim(),
+        rows: [],
+        rawRows: [],
+      });
+    }
+    groups.get(key).rows.push(r);
+    groups.get(key).rawRows.push(rawR);
+  }
+
+  if (groups.size === 0) {
+    throw new GatewayError('No valid medicine line items found in the invoice.', 400, 'NO_INVOICE_ITEMS');
+  }
+
+  const samarthCatalog = await loadSamarthCatalog();
+  const mappingRows = db.prepare('SELECT * FROM medicine_mappings').all();
+  const mappingByKey = new Map(mappingRows.map((m) => [normalizeMedKey(m.pharmarack_product_name || m.samarth_name), m]));
+  const recentDrafts = db.prepare("SELECT draft_id, created_at, plan_json FROM po_drafts WHERE status != 'Cancelled' ORDER BY created_at DESC LIMIT 8").all();
+
+  const created = [];
+  const duplicates = [];
+
+  for (const grp of groups.values()) {
+    const existing = db.prepare(
+      'SELECT * FROM purchase_invoices WHERE supplier_gstin = ? AND bill_no = ? AND bill_date = ?'
+    ).get(grp.gstin || grp.dedupParty, grp.billNo, grp.billDate);
+
+    if (existing) {
+      duplicates.push(formatInvoiceRowForApi(existing));
+      continue;
+    }
+
+    const matchedDist = matchDistributorForInvoice({
+      gstin: grp.gstin,
+      supplierNameHint: grp.supplierNameHint,
+      emailFrom,
+      filename,
+    });
+    const supplierName = inferSupplierNameFromBill({
+      billNo: grp.billNo,
+      gstin: grp.gstin,
+      emailFrom,
+      filename,
+      matchedDist,
+      rowSupplierName: grp.supplierNameHint,
+    });
+
+    const warnings = [];
+    const items = [];
+    let totalQty = 0;
+    let totalFree = 0;
+    let computedNetAmt = 0;
+    let missingBatchCount = 0;
+    let missingExpCount = 0;
+    let expiredCount = 0;
+    let expiringSoonCount = 0;
+    let matchedSamarthCount = 0;
+
+    for (let i = 0; i < grp.rows.length; i++) {
+      const r = grp.rows[i];
+      const itemDesc = String(r.itemdescription || '').trim();
+      const packing = String(r.packing || '').trim();
+      const batchNo = String(r.batchno || '').trim();
+      const expDt = String(r.expdt || '').trim();
+      const qnty = round2(toNum(r.qnty, 0));
+      const free = round2(toNum(r.free, 0));
+      const rate = round2(toNum(r.rate, toNum(r.ptr, 0)));
+      const ptr = round2(toNum(r.ptr, rate));
+      const mrp = round2(toNum(r.mrp, 0));
+      const itemValue = round2(toNum(r.itemvalue, round2(rate * qnty)));
+      const cd = round2(toNum(r.cd, 0));
+      const disc = round2(toNum(r.disc, 0));
+      const cnAmount = round2(toNum(r.cnamount, 0));
+      const addAmt = round2(toNum(r.add, 0));
+      const sgstPer = round2(toNum(r.sgstper, 0));
+      const cgstPer = round2(toNum(r.cgstper, 0));
+      const igstPer = round2(toNum(r.igstper, 0));
+      const cessPer = round2(toNum(r.cessper, 0));
+      const sgstAmt = round2(toNum(r.sgstamt, 0));
+      const cgstAmt = round2(toNum(r.cgstamt, 0));
+      const igstAmt = round2(toNum(r.igstamt, 0));
+      const cessAmt = round2(toNum(r.cessamt, 0));
+      const rowNetAmt = round2(toNum(r.netamt, 0));
+
+      const taxable = round2(Math.max(0, (itemValue > 0 ? itemValue : rate * qnty) - disc));
+      let gstAmt = round2(sgstAmt + cgstAmt + igstAmt + cessAmt);
+      if (gstAmt === 0 && (sgstPer + cgstPer + igstPer + cessPer) > 0) {
+        gstAmt = round2((taxable * (sgstPer + cgstPer + igstPer + cessPer)) / 100);
+      }
+      const lineTotal = round2(taxable + gstAmt + addAmt - cnAmount);
+
+      if (!batchNo) missingBatchCount += 1;
+      const expCheck = checkExpiryStatus(expDt);
+      if (!expCheck.valid) missingExpCount += 1;
+      else if (expCheck.expired) expiredCount += 1;
+      else if (expCheck.expiringSoon) expiringSoonCount += 1;
+
+      // Samarth SKU reconciliation
+      let samarthMatch = null;
+      const mappedEntry = mappingByKey.get(normalizeMedKey(itemDesc));
+      if (mappedEntry) {
+        samarthMatch = { medicine_name: mappedEntry.samarth_name, item_code: '', score: 1 };
+      } else if (samarthCatalog.length > 0) {
+        let bestScore = 0;
+        let bestRow = null;
+        for (const cat of samarthCatalog) {
+          const sc = scoreMedicineMatch(itemDesc, cat.medicine_name, packing, cat.pack_size);
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestRow = cat;
+          }
+        }
+        if (bestRow && bestScore >= 0.72) {
+          samarthMatch = { medicine_name: bestRow.medicine_name, item_code: bestRow.item_code, score: round2(bestScore) };
+        }
+      }
+      if (samarthMatch) matchedSamarthCount += 1;
+
+      totalQty = round2(totalQty + qnty);
+      totalFree = round2(totalFree + free);
+      computedNetAmt = round2(computedNetAmt + lineTotal);
+
+      items.push({
+        bill_no: grp.billNo,
+        bill_date: grp.billDate,
+        sr_no: String(r.srno || i + 1),
+        item_code: String(r.itemcode || '').trim(),
+        item_description: itemDesc,
+        packing,
+        manf: String(r.manf || '').trim(),
+        company_name: String(r.companyname || '').trim(),
+        batch_no: batchNo,
+        exp_dt: expDt,
+        exp_iso: expCheck.isoDate,
+        exp_days_left: expCheck.daysRemaining,
+        exp_status: !expCheck.valid ? 'missing' : expCheck.expired ? 'expired' : expCheck.expiringSoon ? 'near_expiry' : 'ok',
+        rate,
+        ptr,
+        mrp,
+        item_value: itemValue,
+        qnty,
+        free,
+        scheme: String(r.scheme || '').trim(),
+        cd,
+        disc,
+        cn_no: String(r.cnno || '').trim(),
+        cn_amount: cnAmount,
+        add_amt: addAmt,
+        reported_row_net_amt: rowNetAmt,
+        sgst_per: sgstPer,
+        sgst_amt: sgstAmt,
+        cgst_per: cgstPer,
+        cgst_amt: cgstAmt,
+        igst_per: igstPer,
+        igst_amt: igstAmt,
+        cess_per: cessPer,
+        cess_amt: cessAmt,
+        hsn_code: String(r.hsncode || '').trim(),
+        gstin: grp.gstin,
+        ewb_no: String(r.ewbno || '').trim(),
+        pts: round2(toNum(r.pts, 0)),
+        upc: String(r.upc || '').trim(),
+        due_date: String(r.duedate || '').trim(),
+        taxable_amt: taxable,
+        gst_amt: gstAmt,
+        line_total: lineTotal,
+        samarth_medicine_name: samarthMatch ? samarthMatch.medicine_name : '',
+        samarth_item_code: samarthMatch ? samarthMatch.item_code : '',
+        samarth_match_score: samarthMatch ? samarthMatch.score : 0,
+      });
+    }
+
+    // Reconcile reported bill total (handles standard e-Bill CSVs where netamt repeats grand total on every row).
+    const rowNets = items.map((x) => x.reported_row_net_amt).filter((n) => n > 0);
+    let reportedNetAmt = 0;
+    if (rowNets.length > 0) {
+      const uniqueNets = Array.from(new Set(rowNets.map((n) => round2(n))));
+      const sumNets = round2(rowNets.reduce((a, b) => a + b, 0));
+      const maxNet = Math.max(...rowNets);
+      if (uniqueNets.length === 1 || Math.abs(maxNet - computedNetAmt) <= Math.abs(sumNets - computedNetAmt)) {
+        reportedNetAmt = maxNet;
+      } else {
+        reportedNetAmt = sumNets;
+      }
+    }
+    const reconcileDiff = reportedNetAmt > 0 ? round2(reportedNetAmt - computedNetAmt) : 0;
+    const reconcileStatus = reportedNetAmt > 0 && Math.abs(reconcileDiff) > 1.5 ? 'mismatch' : 'matched';
+
+    if (missingBatchCount > 0) warnings.push(`${missingBatchCount} item(s) missing batch no.`);
+    if (missingExpCount > 0) warnings.push(`${missingExpCount} item(s) missing/invalid expiry`);
+    if (expiredCount > 0) warnings.push(`${expiredCount} EXPIRED item(s)!`);
+    if (expiringSoonCount > 0) warnings.push(`${expiringSoonCount} item(s) expiring within 90 days`);
+    if (reconcileStatus === 'mismatch') {
+      warnings.push(`Bill total ₹${reportedNetAmt} vs calculated ₹${computedNetAmt} (diff ₹${reconcileDiff})`);
+    }
+
+    // PO draft reconciliation check
+    let matchedPoDraftId = '';
+    let poMatchSummary = '';
+    let bestPoScore = 0;
+    let rateOvercharges = 0;
+    for (const d of recentDrafts) {
+      let plan = {};
+      try { plan = JSON.parse(d.plan_json || '{}'); } catch { continue; }
+      const poItems = Array.isArray(plan.items) ? plan.items : [];
+      let matchedHere = 0;
+      let localOvercharges = 0;
+      for (const invItem of items) {
+        const hit = poItems.find((pi) => (
+          (matchedDist && pi.selected_distributor_name === matchedDist.distributor_name && scoreMedicineMatch(invItem.item_description, pi.medicine_name, invItem.packing, pi.pack_size) >= 0.7)
+          || scoreMedicineMatch(invItem.item_description, pi.medicine_name, invItem.packing, pi.pack_size) >= 0.8
+        ));
+        if (hit) {
+          matchedHere += 1;
+          const quotedPtr = Number(hit.ptr_rate || hit.effective_unit_cost || 0);
+          if (quotedPtr > 0 && invItem.ptr > quotedPtr * 1.02) {
+            localOvercharges += 1;
+          }
+        }
+      }
+      if (matchedHere > bestPoScore) {
+        bestPoScore = matchedHere;
+        matchedPoDraftId = d.draft_id;
+        rateOvercharges = localOvercharges;
+      }
+    }
+    if (matchedPoDraftId) {
+      poMatchSummary = `Matched ${bestPoScore}/${items.length} item(s) in ${matchedPoDraftId}${rateOvercharges > 0 ? ` • ${rateOvercharges} rate higher than quote` : ' • rates within quote'}`;
+      if (rateOvercharges > 0) warnings.push(`${rateOvercharges} item(s) billed higher than quoted PTR`);
+    } else if (samarthCatalog.length > 0) {
+      poMatchSummary = `${matchedSamarthCount}/${items.length} item(s) matched to Samarth stock`;
+    }
+
+    const invoiceId = `INV-${nowIstIso().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const rawCsvContent = buildSamarthPurchaseCsvFromRows(parsed.rawHeaders, grp.rawRows, items);
+    const rawArchiveName = `${invoiceId}_${sanitizeFilenamePart(grp.billNo)}.csv`;
+    const rawCsvPath = path.join(INVOICE_EXPORT_DIR, rawArchiveName);
+    fs.writeFileSync(rawCsvPath, rawCsvContent, 'utf8');
+
+    const dedupGstin = grp.gstin || grp.dedupParty;
+    db.prepare(`
+      INSERT INTO purchase_invoices (
+        invoice_id, supplier_gstin, bill_no, bill_date, supplier_name, distributor_id,
+        source, email_uid, email_from, email_subject, filename, raw_csv_path, exported_csv_path,
+        item_count, total_qty, total_free, reported_net_amt, computed_net_amt, reconcile_diff,
+        reconcile_status, matched_po_draft_id, po_match_summary, warnings_json, items_json,
+        raw_headers_json, raw_rows_json, status, wa_notified, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 0, ?)
+    `).run(
+      invoiceId,
+      dedupGstin,
+      grp.billNo,
+      grp.billDate,
+      supplierName,
+      matchedDist?.distributor_id || '',
+      source,
+      Number(emailUid || 0),
+      String(emailFrom || ''),
+      String(emailSubject || ''),
+      String(filename || rawArchiveName),
+      rawCsvPath,
+      items.length,
+      totalQty,
+      totalFree,
+      reportedNetAmt,
+      computedNetAmt,
+      reconcileDiff,
+      reconcileStatus,
+      matchedPoDraftId,
+      poMatchSummary,
+      JSON.stringify(warnings),
+      JSON.stringify(items),
+      JSON.stringify(parsed.rawHeaders || []),
+      JSON.stringify(grp.rawRows || []),
+      nowIstIso()
+    );
+
+    const savedRow = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+    const formatted = formatInvoiceRowForApi(savedRow);
+    logActivity(
+      'PurchaseInvoices',
+      warnings.length ? 'warn' : 'success',
+      `Ingested invoice ${grp.billNo} from ${supplierName} (${items.length} items, Rs.${reportedNetAmt || computedNetAmt}) via ${source}`
+    );
+
+    if (notifyOwner && openwa && openwa.isLive()) {
+      try {
+        await notifyOwnerOfInvoice(openwa, formatted);
+        formatted.wa_notified = true;
+      } catch (waErr) {
+        logActivity('PurchaseInvoices', 'warn', `WhatsApp invoice alert failed for ${grp.billNo}: ${waErr.message}`);
+      }
+    }
+    created.push(formatted);
+  }
+
+  return {
+    ok: true,
+    skipped_non_invoice: false,
+    created_count: created.length,
+    duplicate_count: duplicates.length,
+    invoices: created,
+    duplicates,
+  };
+}
+
+function getInvoiceCsvText(invoiceId) {
+  const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+  if (!row) throw new GatewayError('Invoice not found', 404, 'INVOICE_NOT_FOUND');
+  if (row.raw_csv_path && fs.existsSync(row.raw_csv_path)) {
+    return {
+      row,
+      filename: `Samarth_Purchase_${sanitizeFilenamePart(row.bill_no)}_${sanitizeFilenamePart(row.supplier_name)}.csv`,
+      csv: fs.readFileSync(row.raw_csv_path, 'utf8'),
+    };
+  }
+  const rawHeaders = JSON.parse(row.raw_headers_json || '[]');
+  const rawRows = JSON.parse(row.raw_rows_json || '[]');
+  const items = JSON.parse(row.items_json || '[]');
+  return {
+    row,
+    filename: `Samarth_Purchase_${sanitizeFilenamePart(row.bill_no)}_${sanitizeFilenamePart(row.supplier_name)}.csv`,
+    csv: buildSamarthPurchaseCsvFromRows(rawHeaders, rawRows, items),
+  };
+}
+
+/** 1-Click Approve & Export invoice CSV into Samarth Purchase Import folder + archive. */
+async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = false, openwa = null } = {}) {
+  const { row, filename, csv } = getInvoiceCsvText(invoiceId);
+  if (row.status === 'Exported' && !force) {
+    return {
+      ok: true,
+      already_exported: true,
+      invoice: formatInvoiceRowForApi(row),
+      exported_csv_path: row.exported_csv_path,
+      written_to_samarth_dir: Boolean(row.exported_csv_path && row.exported_csv_path !== row.raw_csv_path),
+    };
+  }
+
+  const profile = getProfile(true) || {};
+  const archivePath = path.join(INVOICE_EXPORT_DIR, filename);
+  fs.writeFileSync(archivePath, csv, 'utf8');
+
+  let finalExportPath = archivePath;
+  let writtenToSamarthDir = false;
+  let folderNote = '';
+
+  const samarthImportDir = String(profile.samarth_import_dir || '').trim();
+  if (samarthImportDir) {
+    const resolvedDir = path.resolve(samarthImportDir);
+    if (fs.existsSync(resolvedDir) && fs.statSync(resolvedDir).isDirectory()) {
+      const targetPath = path.join(resolvedDir, filename);
+      const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmpPath, csv, 'utf8');
+      fs.renameSync(tmpPath, targetPath);
+      finalExportPath = targetPath;
+      writtenToSamarthDir = true;
+    } else {
+      folderNote = `Samarth Import folder does not exist yet: ${resolvedDir}`;
+      logActivity('PurchaseInvoices', 'warn', folderNote);
+    }
+  }
+
+  const approvedAt = nowIstIso();
+  db.prepare(`
+    UPDATE purchase_invoices
+    SET status = 'Exported', exported_csv_path = ?, approved_at = ?, approved_by = ?
+    WHERE invoice_id = ?
+  `).run(finalExportPath, approvedAt, String(by || 'Admin Panel'), invoiceId);
+
+  const updated = formatInvoiceRowForApi(
+    db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId)
+  );
+  logActivity(
+    'PurchaseInvoices',
+    'success',
+    `1-Click Approved & Exported Bill ${row.bill_no} (${row.supplier_name}) by ${by} -> ${finalExportPath}`
+  );
+
+  // If approved from WhatsApp or WhatsApp is connected, send CSV file or confirmation to owner when triggered via WA.
+  if (openwa && openwa.isLive() && String(by).toLowerCase().includes('whatsapp')) {
+    const ownerWa = normalizePhone(profile.owner_whatsapp || '');
+    if (ownerWa) {
+      const caption = writtenToSamarthDir
+        ? `Ready for Samarth Import! Saved *${filename}* to \`${samarthImportDir}\` and attached here.`
+        : `Ready for Samarth Import! Open the attached *${filename}* in Samarth Purchase Import.`;
+      await openwa.sendFile(toChatId(ownerWa), archivePath, filename, caption).catch(() => {});
+    }
+  }
+
+  return {
+    ok: true,
+    already_exported: false,
+    invoice: updated,
+    exported_csv_path: finalExportPath,
+    written_to_samarth_dir: writtenToSamarthDir,
+    folder_note: folderNote,
+  };
+}
+
+function buildImapClient(profile) {
+  const email = String(profile.gmail_email || '').trim();
+  const pass = String(profile.gmail_app_password || '').replace(/\s+/g, '').trim();
+  const host = String(profile.gmail_imap_host || 'imap.gmail.com').trim() || 'imap.gmail.com';
+  const port = Number(profile.gmail_imap_port || 993);
+  if (!email || !pass) {
+    throw new GatewayError('Configure Gmail address and Gmail App Password in Settings first.', 400, 'GMAIL_NOT_CONFIGURED');
+  }
+  return new ImapFlow({
+    host,
+    port,
+    secure: port === 993,
+    auth: { user: email, pass },
+    logger: false,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+  });
+}
+
+async function testGmailConnection() {
+  const profile = getProfile(true) || {};
+  const client = buildImapClient(profile);
+  try {
+    await client.connect();
+    const status = await client.status('INBOX', { messages: true, unseen: true, uidNext: true });
+    await client.logout();
+    return {
+      ok: true,
+      email: profile.gmail_email,
+      messages: Number(status.messages || 0),
+      unseen: Number(status.unseen || 0),
+      uid_next: Number(status.uidNext || 0),
+    };
+  } catch (err) {
+    try { client.close(); } catch { /* ignore */ }
+    throw new GatewayError(`Gmail IMAP login failed: ${err.message}`, 400, 'GMAIL_AUTH_FAILED');
+  }
+}
+
+let gmailSyncRunning = false;
+
+async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = null, notifyOwner = true } = {}) {
+  if (gmailSyncRunning) {
+    return { ok: true, skipped_busy: true, created_count: 0, duplicate_count: 0, invoices: [] };
+  }
+  const profile = getProfile(true) || {};
+  if (!String(profile.gmail_email || '').trim() || !String(profile.gmail_app_password || '').trim()) {
+    throw new GatewayError('Configure Gmail address and Gmail App Password in Settings first.', 400, 'GMAIL_NOT_CONFIGURED');
+  }
+
+  gmailSyncRunning = true;
+  const client = buildImapClient(profile);
+  try {
+    await client.connect();
+    const lock = await client.getMailboxLock('INBOX');
+    const createdAll = [];
+    const duplicatesAll = [];
+    let messagesScanned = 0;
+    let attachmentsChecked = 0;
+    let highestUid = Number(profile.gmail_last_uid || 0);
+
+    try {
+      const searchCriteria = (!force && highestUid > 0)
+        ? { uid: `${highestUid + 1}:*` }
+        : { since: new Date(Date.now() - Math.max(1, Number(lookbackDays || 7)) * 86400 * 1000) };
+
+      const uids = await client.search(searchCriteria, { uid: true });
+      const filteredUids = (!force && highestUid > 0)
+        ? uids.filter((u) => Number(u) > highestUid)
+        : uids;
+
+      // Cap a manual force rescan to the most recent 60 messages so old mailboxes don't stall.
+      const targetUids = filteredUids.slice(-60);
+      if (targetUids.length > 0) {
+        for await (const msg of client.fetch(targetUids, { uid: true, source: true }, { uid: true })) {
+          messagesScanned += 1;
+          const uid = Number(msg.uid || 0);
+          if (uid > highestUid) highestUid = uid;
+          if (!msg.source) continue;
+
+          const mail = await simpleParser(msg.source);
+          const attachments = Array.isArray(mail.attachments) ? mail.attachments : [];
+          const invoiceFiles = attachments.filter((att) => /\.(csv|xlsx|xlsm|tsv|txt)$/i.test(String(att.filename || '')));
+          if (invoiceFiles.length === 0) continue;
+
+          const emailFrom = mail.from?.text || '';
+          const emailSubject = mail.subject || '';
+          for (const att of invoiceFiles) {
+            attachmentsChecked += 1;
+            try {
+              const res = await ingestInvoiceSpreadsheet({
+                file_base64: Buffer.from(att.content).toString('base64'),
+                filename: att.filename || `gmail_${uid}.csv`,
+                source: 'gmail',
+                emailUid: uid,
+                emailFrom,
+                emailSubject,
+                strictSignature: true,
+                openwa,
+                notifyOwner,
+              });
+              if (res.invoices?.length) createdAll.push(...res.invoices);
+              if (res.duplicates?.length) duplicatesAll.push(...res.duplicates);
+            } catch (attErr) {
+              logActivity('GmailSync', 'warn', `Skipped attachment ${att.filename} (UID ${uid}): ${attErr.message}`);
+            }
+          }
+        }
+      }
+    } finally {
+      lock.release();
+    }
+
+    await client.logout();
+    const syncAt = nowIstIso();
+    db.prepare('UPDATE business_profile SET gmail_last_uid = ?, gmail_last_sync_at = ?, updated_at = ? WHERE id = 1')
+      .run(highestUid, syncAt, syncAt);
+
+    if (createdAll.length > 0) {
+      logActivity('GmailSync', 'success', `Synced ${createdAll.length} new invoice(s) from Gmail (${messagesScanned} emails checked)`);
+    }
+    return {
+      ok: true,
+      messages_scanned: messagesScanned,
+      attachments_checked: attachmentsChecked,
+      created_count: createdAll.length,
+      duplicate_count: duplicatesAll.length,
+      last_uid: highestUid,
+      last_sync_at: syncAt,
+      invoices: createdAll,
+      duplicates: duplicatesAll,
+    };
+  } catch (err) {
+    try { client.close(); } catch { /* ignore */ }
+    logActivity('GmailSync', 'error', `Gmail sync failed: ${err.message}`);
+    throw err instanceof GatewayError ? err : new GatewayError(`Gmail sync failed: ${err.message}`, 500, 'GMAIL_SYNC_FAILED');
+  } finally {
+    gmailSyncRunning = false;
+  }
+}
+
+/** Handle owner WhatsApp commands related to Purchase Invoices (INV, APPROVE INV, SKIP INV). */
+async function handleOwnerInvoiceCommand(openwa, { text = '', replyTarget = '' } = {}) {
+  const raw = String(text || '').trim();
+  const upper = raw.toUpperCase();
+
+  const isListInv = /^(INV|INVOICES)$/i.test(upper);
+  const approveMatch = raw.match(/^(?:APPROVE|IMPORT|EXPORT)\s+INV(?:OICE)?(?:\s+(.+))?$/i);
+  const skipMatch = raw.match(/^(?:SKIP|REJECT|IGNORE)\s+INV(?:OICE)?(?:\s+(.+))?$/i);
+
+  if (!isListInv && !approveMatch && !skipMatch) {
+    return { handled: false };
+  }
+
+  const reply = async (msg) => {
+    if (replyTarget && openwa && openwa.isLive()) {
+      await openwa.sendText(replyTarget, msg).catch(() => {});
+    }
+    return msg;
+  };
+
+  if (isListInv) {
+    const pending = db.prepare("SELECT * FROM purchase_invoices WHERE status = 'Pending' ORDER BY created_at DESC LIMIT 5").all();
+    if (!pending.length) {
+      const msg = 'No pending purchase invoices right now.';
+      await reply(msg);
+      return { handled: true, action: 'list_invoices', message: msg };
+    }
+    const lines = [`*${pending.length} Pending Purchase Invoice(s):*`];
+    for (const r of pending) {
+      lines.push(`• *${r.bill_no}* — ${r.supplier_name} (${r.item_count} items, ₹${round2(r.reported_net_amt || r.computed_net_amt)})`);
+    }
+    lines.push('\nReply *APPROVE INV <billno>* (or *APPROVE INV*) to export CSV for Samarth.');
+    const msg = lines.join('\n');
+    await reply(msg);
+    return { handled: true, action: 'list_invoices', count: pending.length, message: msg };
+  }
+
+  const selector = String((approveMatch && approveMatch[1]) || (skipMatch && skipMatch[1]) || '').trim();
+  let targetRow = null;
+  if (selector) {
+    targetRow = db.prepare(
+      "SELECT * FROM purchase_invoices WHERE status = 'Pending' AND (UPPER(bill_no) = UPPER(?) OR UPPER(invoice_id) = UPPER(?)) ORDER BY created_at DESC LIMIT 1"
+    ).get(selector, selector);
+    if (!targetRow) {
+      targetRow = db.prepare(
+        "SELECT * FROM purchase_invoices WHERE status = 'Pending' AND UPPER(bill_no) LIKE UPPER(?) ORDER BY created_at DESC LIMIT 1"
+      ).get(`%${selector}%`);
+    }
+  } else {
+    targetRow = db.prepare("SELECT * FROM purchase_invoices WHERE status = 'Pending' ORDER BY created_at DESC LIMIT 1").get();
+  }
+
+  if (!targetRow) {
+    const msg = selector
+      ? `No pending purchase invoice found matching "${selector}".`
+      : 'No pending purchase invoices found right now.';
+    await reply(msg);
+    return { handled: true, action: 'invoice_not_found', message: msg };
+  }
+
+  if (skipMatch) {
+    db.prepare("UPDATE purchase_invoices SET status = 'Skipped', approved_at = ?, approved_by = 'Owner WhatsApp' WHERE invoice_id = ?")
+      .run(nowIstIso(), targetRow.invoice_id);
+    logActivity('PurchaseInvoices', 'info', `Owner skipped invoice ${targetRow.bill_no} (${targetRow.supplier_name}) via WhatsApp`);
+    const msg = `Skipped purchase invoice *${targetRow.bill_no}* (${targetRow.supplier_name}).`;
+    await reply(msg);
+    return { handled: true, action: 'invoice_skipped', invoice_id: targetRow.invoice_id, message: msg };
+  }
+
+  const res = await approveAndExportInvoice(targetRow.invoice_id, { by: 'Owner WhatsApp', openwa });
+  const msg = res.written_to_samarth_dir
+    ? `Exported *${targetRow.bill_no}* (${targetRow.supplier_name}) to Samarth Import folder: \`${res.exported_csv_path}\``
+    : `Approved *${targetRow.bill_no}* (${targetRow.supplier_name}). Samarth Import CSV sent/ready.`;
+  await reply(msg);
+  return { handled: true, action: 'invoice_exported', invoice_id: targetRow.invoice_id, result: res, message: msg };
+}
+
+module.exports = {
+  EBILL_CANONICAL_COLUMNS,
+  INVOICE_HEADER_ALIASES,
+  parseInvoiceDate,
+  checkExpiryStatus,
+  hasInvoiceSignature,
+  formatInvoiceRowForApi,
+  formatOwnerInvoiceWhatsAppAlert,
+  ingestInvoiceSpreadsheet,
+  getInvoiceCsvText,
+  approveAndExportInvoice,
+  testGmailConnection,
+  syncGmailInvoices,
+  handleOwnerInvoiceCommand,
+};

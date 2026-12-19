@@ -155,6 +155,42 @@ db.exec(`
     pack_size TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS purchase_invoices (
+    invoice_id TEXT PRIMARY KEY,
+    supplier_gstin TEXT NOT NULL DEFAULT '',
+    bill_no TEXT NOT NULL,
+    bill_date TEXT NOT NULL DEFAULT '',
+    supplier_name TEXT NOT NULL DEFAULT '',
+    distributor_id TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'upload',
+    email_uid INTEGER NOT NULL DEFAULT 0,
+    email_from TEXT NOT NULL DEFAULT '',
+    email_subject TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL DEFAULT '',
+    raw_csv_path TEXT NOT NULL DEFAULT '',
+    exported_csv_path TEXT NOT NULL DEFAULT '',
+    item_count INTEGER NOT NULL DEFAULT 0,
+    total_qty REAL NOT NULL DEFAULT 0,
+    total_free REAL NOT NULL DEFAULT 0,
+    reported_net_amt REAL NOT NULL DEFAULT 0,
+    computed_net_amt REAL NOT NULL DEFAULT 0,
+    reconcile_diff REAL NOT NULL DEFAULT 0,
+    reconcile_status TEXT NOT NULL DEFAULT 'matched',
+    matched_po_draft_id TEXT NOT NULL DEFAULT '',
+    po_match_summary TEXT NOT NULL DEFAULT '',
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    raw_headers_json TEXT NOT NULL DEFAULT '[]',
+    raw_rows_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'Pending',
+    wa_notified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    approved_at TEXT NOT NULL DEFAULT '',
+    approved_by TEXT NOT NULL DEFAULT ''
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_invoices_dedup
+    ON purchase_invoices(supplier_gstin, bill_no, bill_date);
 `);
 
 function ensureProfileColumns() {
@@ -193,6 +229,14 @@ function ensureProfileColumns() {
   if (!cols.has('only_mapped_distributors')) db.exec('ALTER TABLE business_profile ADD COLUMN only_mapped_distributors INTEGER NOT NULL DEFAULT 1');
   if (!cols.has('restrict_to_configured_distributors')) db.exec('ALTER TABLE business_profile ADD COLUMN restrict_to_configured_distributors INTEGER NOT NULL DEFAULT 0');
   if (!cols.has('pharmarack_login_phone')) db.exec("ALTER TABLE business_profile ADD COLUMN pharmarack_login_phone TEXT NOT NULL DEFAULT ''");
+  if (!cols.has('samarth_import_dir')) db.exec("ALTER TABLE business_profile ADD COLUMN samarth_import_dir TEXT NOT NULL DEFAULT ''");
+  if (!cols.has('gmail_email')) db.exec("ALTER TABLE business_profile ADD COLUMN gmail_email TEXT NOT NULL DEFAULT ''");
+  if (!cols.has('gmail_app_password')) db.exec("ALTER TABLE business_profile ADD COLUMN gmail_app_password TEXT NOT NULL DEFAULT ''");
+  if (!cols.has('gmail_imap_host')) db.exec("ALTER TABLE business_profile ADD COLUMN gmail_imap_host TEXT NOT NULL DEFAULT 'imap.gmail.com'");
+  if (!cols.has('gmail_imap_port')) db.exec('ALTER TABLE business_profile ADD COLUMN gmail_imap_port INTEGER NOT NULL DEFAULT 993');
+  if (!cols.has('gmail_sync_enabled')) db.exec('ALTER TABLE business_profile ADD COLUMN gmail_sync_enabled INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('gmail_last_uid')) db.exec('ALTER TABLE business_profile ADD COLUMN gmail_last_uid INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('gmail_last_sync_at')) db.exec("ALTER TABLE business_profile ADD COLUMN gmail_last_sync_at TEXT NOT NULL DEFAULT ''");
 }
 
 function purgeDemoRecords() {
@@ -289,15 +333,29 @@ function initDefaults() {
       nowIstIso()
     );
     logActivity('Gateway', 'info', 'Created blank business profile. Complete it in Admin Panel > Settings.');
-  } else if (process.env.GROQ_API_KEY && !existingProfile.groq_api_key) {
-    db.prepare('UPDATE business_profile SET ai_provider = ?, groq_api_key = ?, groq_model = ?, groq_vision_model = ?, updated_at = ? WHERE id = 1')
-      .run(
-        process.env.AI_PROVIDER || 'groq',
-        process.env.GROQ_API_KEY,
-        process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b',
-        process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b',
-        nowIstIso()
-      );
+  } else {
+    if (process.env.GROQ_API_KEY && !existingProfile.groq_api_key) {
+      db.prepare('UPDATE business_profile SET ai_provider = ?, groq_api_key = ?, groq_model = ?, groq_vision_model = ?, updated_at = ? WHERE id = 1')
+        .run(
+          process.env.AI_PROVIDER || 'groq',
+          process.env.GROQ_API_KEY,
+          process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b',
+          process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b',
+          nowIstIso()
+        );
+    }
+    if (process.env.GMAIL_EMAIL && !existingProfile.gmail_email) {
+      db.prepare('UPDATE business_profile SET gmail_email = ?, updated_at = ? WHERE id = 1')
+        .run(String(process.env.GMAIL_EMAIL).trim(), nowIstIso());
+    }
+    if (process.env.GMAIL_APP_PASSWORD && !existingProfile.gmail_app_password) {
+      db.prepare('UPDATE business_profile SET gmail_app_password = ?, updated_at = ? WHERE id = 1')
+        .run(String(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '').trim(), nowIstIso());
+    }
+    if (process.env.SAMARTH_IMPORT_DIR && !existingProfile.samarth_import_dir) {
+      db.prepare('UPDATE business_profile SET samarth_import_dir = ?, updated_at = ? WHERE id = 1')
+        .run(String(process.env.SAMARTH_IMPORT_DIR).trim(), nowIstIso());
+    }
   }
 }
 
@@ -316,6 +374,14 @@ function getProfile(includeSecrets = false) {
     pharmarack_login_phone: String(row.pharmarack_login_phone || ''),
     wa_watchdog_enabled: row.wa_watchdog_enabled !== 0,
     auto_notify_status: false,
+    gmail_sync_enabled: Boolean(row.gmail_sync_enabled),
+    samarth_import_dir: String(row.samarth_import_dir || ''),
+    gmail_email: String(row.gmail_email || ''),
+    gmail_imap_host: String(row.gmail_imap_host || 'imap.gmail.com'),
+    gmail_imap_port: Number(row.gmail_imap_port || 993),
+    gmail_last_uid: Number(row.gmail_last_uid || 0),
+    gmail_last_sync_at: String(row.gmail_last_sync_at || ''),
+    has_gmail_password: Boolean(row.gmail_app_password),
     has_groq_key: Boolean(row.groq_api_key),
     has_gemini_key: Boolean(row.gemini_api_key),
     has_openai_key: Boolean(row.openai_api_key),
@@ -327,6 +393,7 @@ function getProfile(includeSecrets = false) {
     result.groq_api_key = row.groq_api_key ? `••••${row.groq_api_key.slice(-4)}` : '';
     result.gemini_api_key = row.gemini_api_key ? `••••${row.gemini_api_key.slice(-4)}` : '';
     result.openai_api_key = row.openai_api_key ? `••••${row.openai_api_key.slice(-4)}` : '';
+    result.gmail_app_password = row.gmail_app_password ? `••••${row.gmail_app_password.slice(-4)}` : '';
   }
   return result;
 }

@@ -907,6 +907,122 @@ async function run() {
     pharmarackMod.clearSession('test cleanup');
   }
 
+  // --- 10. Purchase Invoice extraction, batch/expiry checks, 1-click export & WA approval ---
+  const samarthImportTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'samarth-import-'));
+  try {
+    const cfgInv = await request('/api/config', {
+      method: 'PUT',
+      body: {
+        samarth_import_dir: samarthImportTempDir,
+        gmail_email: 'store@example.com',
+        gmail_app_password: 'abcd efgh ijkl mnop',
+        gmail_sync_enabled: true,
+      },
+    });
+    assert.equal(cfgInv.status, 200);
+    assert.equal(cfgInv.data.profile.samarth_import_dir, samarthImportTempDir);
+    assert.equal(cfgInv.data.profile.has_gmail_password, true);
+    assert.ok(String(cfgInv.data.profile.gmail_app_password).startsWith('••••'), 'App password must stay masked in GET/PUT config');
+
+    const sampleBillCsv = [
+      'billno,billdate,srno,itemcode,itemdescription,packing,manf,companyname,batchno,expdt,rate,mrp,itemvalue,qnty,free,scheme,cd,disc,cnno,cnamount,add,netamt,upc,duedate,ptr,sgstper,sgstamt,cgstper,cgstamt,igstper,igstamt,cessper,cessamt,hsncode,gstin,ewbno,pts',
+      'IDB26516456,19/12/2026,1,3610,GLYCOMET GP 2 TAB,15 TAB,USV,USV LIMITED*,60003222,01-08-2028,144,189,288.00,2.00,0.00,0,5,14.4,0,0,0,1137.00,,19/12/2026,144,2.50,6.84,2.50,6.84,0.00,0.00,0.00,0.00,30049099,27AADCN5894P1ZJ,,0',
+      'IDB26516456,19/12/2026,2,5195,COL PERIOGARD TOOTHPASTE,90 GM,COLGATE,COLGATE PALMOLIVE (I) LTD,B21,01-05-2028,161.9,204,809.50,5.00,0.00,0,0,0,0,0,0,1137.00,,19/12/2026,161.9,2.50,20.24,2.50,20.24,0.00,0.00,0.00,0.00,33061020,27AADCN5894P1ZJ,,0',
+    ].join('\n');
+
+    const upInv = await request('/api/invoices/upload', {
+      method: 'POST',
+      body: { filename: 'IDB26516456_59124.csv', csv_text: sampleBillCsv },
+    });
+    assert.equal(upInv.status, 201);
+    assert.equal(upInv.data.created_count, 1);
+    const inv = upInv.data.invoices[0];
+    assert.equal(inv.bill_no, 'IDB26516456');
+    assert.equal(inv.supplier_gstin, '27AADCN5894P1ZJ');
+    assert.equal(inv.item_count, 2);
+    assert.equal(inv.total_qty, 7);
+    assert.equal(inv.reported_net_amt, 1137);
+    assert.equal(inv.computed_net_amt, 1137.26);
+    assert.equal(inv.reconcile_status, 'matched');
+    assert.equal(inv.items[0].batch_no, '60003222');
+    assert.equal(inv.items[0].exp_iso, '2028-08-01', 'DD-MM-YYYY expiry 01-08-2028 must parse as August 2028');
+    assert.equal(inv.items[1].exp_iso, '2028-05-01', 'DD-MM-YYYY expiry 01-05-2028 must parse as May 2028');
+
+    const listInv = await request('/api/invoices');
+    assert.equal(listInv.status, 200);
+    assert.ok(listInv.data.invoices.some((x) => x.invoice_id === inv.invoice_id));
+
+    const dlInvCsv = await request(`/api/invoices/${encodeURIComponent(inv.invoice_id)}/csv`);
+    assert.equal(dlInvCsv.status, 200);
+    assert.ok(String(dlInvCsv.data).includes('IDB26516456'));
+
+    // Duplicate upload of same billno + gstin + date must be deduplicated cleanly
+    const dupInv = await request('/api/invoices/upload', {
+      method: 'POST',
+      body: { filename: 'IDB26516456_59124.csv', csv_text: sampleBillCsv },
+    });
+    assert.equal(dupInv.status, 201);
+    assert.equal(dupInv.data.created_count, 0);
+    assert.equal(dupInv.data.duplicate_count, 1);
+
+    // 1-Click approve & export writes exact e-Bill CSV to Samarth import folder
+    const appInv = await request(`/api/invoices/${encodeURIComponent(inv.invoice_id)}/approve`, {
+      method: 'POST',
+      body: { by: 'TestSuite' },
+    });
+    assert.equal(appInv.status, 200);
+    assert.equal(appInv.data.written_to_samarth_dir, true);
+    assert.equal(appInv.data.invoice.status, 'Exported');
+    assert.ok(fs.existsSync(appInv.data.exported_csv_path), 'Exported CSV must exist in samarth_import_dir');
+    const exportedText = fs.readFileSync(appInv.data.exported_csv_path, 'utf8');
+    assert.ok(exportedText.startsWith('billno,billdate,srno,itemcode,itemdescription,'), 'Preserves exact Samarth e-Bill CSV header');
+    assert.ok(exportedText.includes('60003222,01-08-2028'), 'Preserves batch and expiry in exported CSV');
+
+    // Second approve without force is safe and idempotent
+    const appInvAgain = await request(`/api/invoices/${encodeURIComponent(inv.invoice_id)}/approve`, {
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(appInvAgain.status, 200);
+    assert.equal(appInvAgain.data.already_exported, true);
+
+    // WhatsApp owner command APPROVE INV <billno> works on pending invoice
+    const bill2Csv = sampleBillCsv.replace(/IDB26516456/g, 'IDB99999999');
+    const upInv2 = await request('/api/invoices/upload', {
+      method: 'POST',
+      body: { filename: 'bill2.csv', csv_text: bill2Csv },
+    });
+    assert.equal(upInv2.data.created_count, 1);
+    const waListCmd = await request('/api/wa/owner-command', {
+      method: 'POST',
+      headers: { 'x-samarth-secret': GATEWAY_SECRET },
+      body: { text: 'INV' },
+    });
+    assert.equal(waListCmd.status, 200);
+    assert.equal(waListCmd.data.handled, true);
+    assert.match(waListCmd.data.message, /IDB99999999/);
+
+    const waApproveCmd = await request('/api/wa/owner-command', {
+      method: 'POST',
+      headers: { 'x-samarth-secret': GATEWAY_SECRET },
+      body: { text: 'APPROVE INV IDB99999999' },
+    });
+    assert.equal(waApproveCmd.status, 200);
+    assert.equal(waApproveCmd.data.handled, true);
+    assert.equal(waApproveCmd.data.action, 'invoice_exported');
+    assert.equal(waApproveCmd.data.result.written_to_samarth_dir, true);
+
+    // Non-invoice signature check skips random rate sheets cleanly
+    const { hasInvoiceSignature } = require('./src/invoices');
+    assert.equal(hasInvoiceSignature({ headers: ['medicine_name', 'ptr_rate', 'distributor_name'] }), false);
+    assert.equal(hasInvoiceSignature({ headers: ['billno', 'itemdescription', 'batchno', 'qnty'] }), true);
+
+    await request(`/api/invoices/${encodeURIComponent(inv.invoice_id)}`, { method: 'DELETE' });
+    await request(`/api/invoices/${encodeURIComponent(upInv2.data.invoices[0].invoice_id)}`, { method: 'DELETE' });
+  } finally {
+    try { fs.rmSync(samarthImportTempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+
   console.log('✓ Production behaviours verified: empty start, validation, honest failures, auth');
   console.log('\nALL GATEWAY TESTS PASSED');
 }

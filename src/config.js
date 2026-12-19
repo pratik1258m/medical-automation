@@ -7,10 +7,11 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const DATA_DIR = path.resolve(process.env.SAMARTH_DATA_DIR || path.join(ROOT_DIR, 'data'));
 const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const PO_EXPORT_DIR = path.join(DATA_DIR, 'po_sheets');
+const INVOICE_EXPORT_DIR = path.join(DATA_DIR, 'purchase_invoices');
 const WA_SESSION_DIR = path.join(DATA_DIR, 'wa-sessions');
 const LATEST_EXPORT_PATH = path.join(DATA_DIR, 'latest_samarth_export.csv');
 
-for (const dir of [DATA_DIR, MEDIA_DIR, PO_EXPORT_DIR, WA_SESSION_DIR]) {
+for (const dir of [DATA_DIR, MEDIA_DIR, PO_EXPORT_DIR, INVOICE_EXPORT_DIR, WA_SESSION_DIR]) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
@@ -97,6 +98,7 @@ module.exports = {
   DATA_DIR,
   MEDIA_DIR,
   PO_EXPORT_DIR,
+  INVOICE_EXPORT_DIR,
   WA_SESSION_DIR,
   LATEST_EXPORT_PATH,
   PORT,

@@ -21,6 +21,15 @@ const {
 const { db, logActivity, getProfile } = require('./db');
 const pharmarack = require('./pharmarack');
 const {
+  formatInvoiceRowForApi,
+  ingestInvoiceSpreadsheet,
+  getInvoiceCsvText,
+  approveAndExportInvoice,
+  testGmailConnection,
+  syncGmailInvoices,
+  handleOwnerInvoiceCommand,
+} = require('./invoices');
+const {
   round2,
   clampPct,
   normalizeMedKey,
@@ -215,7 +224,7 @@ function createRequestHandler({ openwa }) {
 
     try {
       // 1. Admin Panel UI & SPA Client Routes
-      const spaRoutes = new Set(['/', '/index.html', '/overview', '/po-automation', '/whatsapp', '/distributors', '/settings', '/logs']);
+      const spaRoutes = new Set(['/', '/index.html', '/overview', '/po-automation', '/invoices', '/whatsapp', '/distributors', '/settings', '/logs']);
       if (req.method === 'GET' && spaRoutes.has(pathname)) {
         const htmlPath = path.join(ROOT_DIR, 'index.html');
         if (!fs.existsSync(htmlPath)) return sendJson(res, 404, { error: 'index.html not found' });
@@ -277,6 +286,8 @@ function createRequestHandler({ openwa }) {
           draft_pos: db.prepare("SELECT COUNT(*) AS c FROM po_drafts WHERE status IN ('Draft', 'Saved')").get().c,
           pending_approvals: db.prepare("SELECT COUNT(*) AS c FROM pending_approvals WHERE status = 'Pending'").get().c,
           sent_pos: db.prepare("SELECT COUNT(*) AS c FROM distributor_orders_log WHERE status = 'Sent'").get().c,
+          pending_invoices: db.prepare("SELECT COUNT(*) AS c FROM purchase_invoices WHERE status = 'Pending'").get().c,
+          exported_invoices: db.prepare("SELECT COUNT(*) AS c FROM purchase_invoices WHERE status = 'Exported'").get().c,
           total_savings_inr: round2(draftAgg?.total_savings_inr || 0),
           total_profit_inr: totalProfitInr,
         };
@@ -313,13 +324,17 @@ function createRequestHandler({ openwa }) {
         const nextGroq = body.groq_api_key && !String(body.groq_api_key).startsWith('••••') ? String(body.groq_api_key).trim() : current.groq_api_key;
         const nextGemini = body.gemini_api_key && !String(body.gemini_api_key).startsWith('••••') ? String(body.gemini_api_key).trim() : current.gemini_api_key;
         const nextOpenai = body.openai_api_key && !String(body.openai_api_key).startsWith('••••') ? String(body.openai_api_key).trim() : current.openai_api_key;
+        const nextGmailPass = body.gmail_app_password !== undefined && !String(body.gmail_app_password).startsWith('••••')
+          ? String(body.gmail_app_password).replace(/\s+/g, '').trim()
+          : current.gmail_app_password;
         const allowedProviders = new Set(['groq', 'gemini', 'openai']);
         const nextProvider = allowedProviders.has(body.ai_provider) ? body.ai_provider : current.ai_provider;
 
         db.prepare(`
           UPDATE business_profile SET
             store_name = ?, owner_name = ?, owner_whatsapp = ?, drug_license_no = ?, gstin = ?, address = ?,
-            samarth_version = ?, samarth_export_dir = ?,
+            samarth_version = ?, samarth_export_dir = ?, samarth_import_dir = ?,
+            gmail_email = ?, gmail_app_password = ?, gmail_imap_host = ?, gmail_imap_port = ?, gmail_sync_enabled = ?,
             ai_provider = ?, groq_api_key = ?, groq_model = ?, groq_vision_model = ?,
             gemini_api_key = ?, openai_api_key = ?, n8n_base_url = ?,
             workflow2_enabled = ?, auto_dispatch_po = ?, auto_unlock_schemes = ?,
@@ -337,6 +352,12 @@ function createRequestHandler({ openwa }) {
           String(body.address ?? current.address),
           String(body.samarth_version ?? current.samarth_version),
           String(body.samarth_export_dir ?? current.samarth_export_dir),
+          String(body.samarth_import_dir ?? current.samarth_import_dir ?? '').trim(),
+          String(body.gmail_email ?? current.gmail_email ?? '').trim(),
+          nextGmailPass,
+          String(body.gmail_imap_host ?? current.gmail_imap_host ?? 'imap.gmail.com').trim() || 'imap.gmail.com',
+          Math.max(1, Number(body.gmail_imap_port ?? current.gmail_imap_port ?? 993)),
+          body.gmail_sync_enabled !== undefined ? (body.gmail_sync_enabled ? 1 : 0) : (current.gmail_sync_enabled ? 1 : 0),
           nextProvider,
           nextGroq,
           String(body.groq_model || current.groq_model || 'openai/gpt-oss-120b'),
@@ -399,12 +420,94 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'POST' && pathname === '/api/wa/owner-command') {
         if (!requireGatewayAuth(req)) return sendJson(res, 401, { error: 'Unauthorized gateway request' });
         const body = await readJsonBody(req);
+        const invCmd = await handleOwnerInvoiceCommand(openwa, {
+          text: body.text || '',
+          replyTarget: body.reply_target || '',
+        });
+        if (invCmd && invCmd.handled) return sendJson(res, 200, { ok: true, ...invCmd });
         const result = await handleOwnerWhatsAppCommand(openwa, {
           text: body.text || '',
           senderPhone: body.sender_phone || '',
           replyTarget: body.reply_target || '',
         });
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      // 4b. Purchase Invoices & Gmail Auto-Import
+      if (req.method === 'GET' && pathname === '/api/invoices') {
+        const statusFilter = String(parsedUrl.searchParams.get('status') || '').trim();
+        const rows = statusFilter
+          ? db.prepare('SELECT * FROM purchase_invoices WHERE status = ? ORDER BY created_at DESC LIMIT 100').all(statusFilter)
+          : db.prepare('SELECT * FROM purchase_invoices ORDER BY created_at DESC LIMIT 100').all();
+        return sendJson(res, 200, { ok: true, invoices: rows.map(formatInvoiceRowForApi) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/invoices/upload') {
+        const b = await readJsonBody(req);
+        const result = await ingestInvoiceSpreadsheet({
+          csv_text: b.csv_text || '',
+          file_base64: b.file_base64 || '',
+          filename: b.filename || 'invoice.csv',
+          source: 'upload',
+          openwa,
+          notifyOwner: Boolean(b.notify_owner),
+        });
+        return sendJson(res, 201, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/invoices/gmail-test') {
+        const result = await testGmailConnection();
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/invoices/gmail-sync') {
+        const b = await readJsonBody(req);
+        const result = await syncGmailInvoices({
+          force: Boolean(b.force),
+          lookbackDays: Number(b.lookback_days || 7),
+          openwa,
+          notifyOwner: b.notify_owner !== false,
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/csv')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/csv'.length));
+        const { filename, csv } = getInvoiceCsvText(invoiceId);
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${filename}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(csv);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/approve')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/approve'.length));
+        const b = await readJsonBody(req);
+        const result = await approveAndExportInvoice(invoiceId, {
+          by: b.by || 'Admin Panel',
+          force: Boolean(b.force),
+          openwa,
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/skip')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/skip'.length));
+        const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+        if (!row) return sendJson(res, 404, { error: 'Invoice not found' });
+        db.prepare("UPDATE purchase_invoices SET status = 'Skipped', approved_at = ?, approved_by = 'Admin Panel' WHERE invoice_id = ?")
+          .run(nowIstIso(), invoiceId);
+        logActivity('PurchaseInvoices', 'info', `Skipped invoice ${row.bill_no} (${row.supplier_name})`);
+        return sendJson(res, 200, { ok: true, invoice: formatInvoiceRowForApi(db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId)) });
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/invoices/')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length));
+        const info = db.prepare('DELETE FROM purchase_invoices WHERE invoice_id = ?').run(invoiceId);
+        return sendJson(res, info.changes ? 200 : 404, { ok: Boolean(info.changes) });
       }
 
       // 5. Lowest-Cost Distributor PO Prep Proxy (called by n8n Workflow 2)
