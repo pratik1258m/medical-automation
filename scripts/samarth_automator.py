@@ -307,10 +307,12 @@ def inspect_all(target_pid):
 
 def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
     """Open Samarth's 'Supplier Master - Help' (F1), type distributor name, click Find -> Select."""
-    words = [w for w in str(name_hint or "").upper().replace("&", " ").replace("-", " ").split() if w]
+    words = [w for w in str(name_hint or "").upper().replace("&", " ").replace("-", " ").replace(".", " ").split() if w]
     if not words:
         return False
-    query = " ".join(words[:2]) if len(words[0]) <= 2 and len(words) >= 2 else words[0]
+    # Skip single-letter initials (e.g. "S PARIKH" -> "PARIKH") because Samarth punctuation varies ("S. PARIKH")
+    sig_words = [w for w in words if len(w) >= 3]
+    query = sig_words[0] if sig_words else words[0]
 
     popup = find_window_matching(target_pid, "Supplier Master - Help")
     if not popup:
