@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const { execFile } = require('node:child_process');
 const {
   SESSION_ID,
   WA_SESSION_DIR,
@@ -134,20 +134,21 @@ class OpenWAManager {
     }
   }
 
-  cleanStaleChromeLocks() {
+  async cleanStaleChromeLocks() {
     const dir = this.getSessionDir();
     // On Windows, a crashed/restarted node process can leave child chrome.exe processes
-    // holding locks on this exact session folder. Only target our own session directory.
-    if (process.platform === 'win32') {
-      try {
+    // holding locks on this exact session folder. Run asynchronously so the HTTP server
+    // never blocks, and only target our own session directory.
+    if (process.platform === 'win32' && this.hasPersistedSession()) {
+      await new Promise((resolve) => {
         const needle = `session-${SESSION_ID}`.replace(/'/g, '');
-        execFileSync('powershell.exe', [
+        execFile('powershell.exe', [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
           `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${needle}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
-        ], { stdio: 'ignore', timeout: 8000, windowsHide: true });
-      } catch { /* best effort cleanup */ }
+        ], { timeout: 8000, windowsHide: true }, () => resolve());
+      });
     }
     const lockPath = path.join(dir, 'SingletonLock');
     try {
@@ -414,9 +415,9 @@ class OpenWAManager {
     } catch { /* ignore */ }
     if (pid) {
       if (process.platform === 'win32') {
-        try {
-          execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000, windowsHide: true });
-        } catch { /* already exited */ }
+        await new Promise((resolve) => {
+          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 5000, windowsHide: true }, () => resolve());
+        });
       } else {
         try {
           process.kill(pid, 'SIGKILL');
@@ -519,7 +520,7 @@ class OpenWAManager {
       try {
         const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
         const self = this;
-        this.cleanStaleChromeLocks();
+        await this.cleanStaleChromeLocks();
 
         const defaultUa = process.platform === 'win32'
           ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
