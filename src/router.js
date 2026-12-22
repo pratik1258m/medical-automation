@@ -301,6 +301,7 @@ function createRequestHandler({ openwa }) {
           sent_pos: db.prepare("SELECT COUNT(*) AS c FROM distributor_orders_log WHERE status = 'Sent'").get().c,
           pending_invoices: db.prepare("SELECT COUNT(*) AS c FROM purchase_invoices WHERE status = 'Pending'").get().c,
           exported_invoices: db.prepare("SELECT COUNT(*) AS c FROM purchase_invoices WHERE status = 'Exported'").get().c,
+          imported_invoices: db.prepare("SELECT COUNT(*) AS c FROM purchase_invoices WHERE status = 'Imported'").get().c,
           total_savings_inr: round2(draftAgg?.total_savings_inr || 0),
           total_profit_inr: totalProfitInr,
         };
@@ -519,7 +520,12 @@ function createRequestHandler({ openwa }) {
           return sendJson(res, 400, { ok: false, error: 'Set commit: true to click Import Purchase in GST Retail Chemist.' });
         }
         const out = await runSamarthAutomatorForInvoice(invoiceId, { commit: true });
-        return sendJson(res, out.ok ? 200 : 500, { ok: Boolean(out.ok), samarth_ui: out });
+        const freshRow = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+        return sendJson(res, out.ok ? 200 : 500, {
+          ok: Boolean(out.ok),
+          samarth_ui: out,
+          invoice: freshRow ? formatInvoiceRowForApi(freshRow) : null,
+        });
       }
 
       if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/skip')) {

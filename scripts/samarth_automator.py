@@ -282,7 +282,39 @@ def bring_to_front(hwnd):
         pass
 
 
+def close_modal_form(target_pid, title_needle, timeout_sec=3.0):
+    form = find_window_matching(target_pid, title_needle)
+    if not form:
+        return True
+    kids = enum_children(form)
+    quit_btn = next(
+        (k for k in kids if k["cls"] == "ThunderRT6CommandButton" and any(w in k["text"].replace("&", "").lower() for w in ("quit", "exit", "close"))),
+        None,
+    )
+    if quit_btn:
+        post_click(quit_btn["hwnd"])
+    else:
+        win32api.PostMessage(form, win32con.WM_CLOSE, 0, 0)
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        time.sleep(0.25)
+        if get_popups(target_pid):
+            return False
+        if not find_window_matching(target_pid, title_needle):
+            return True
+    return not bool(find_window_matching(target_pid, title_needle))
+
+
 def open_screen(target_pid, screen):
+    popups = get_popups(target_pid)
+    if popups:
+        msg = " ".join(popups[0].get("texts") or []).strip() or popups[0].get("title") or "Modal popup open"
+        return {"ok": False, "error": f"Close the open Samarth dialog first: {msg}", "popups": popups}
+    # VB6 Error 401 happens if a non-modal MDI screen is opened while modal "Import purchase data" is still open.
+    if screen != "import" and find_window_matching(target_pid, "Import purchase data"):
+        if not close_modal_form(target_pid, "Import purchase data"):
+            popups = get_popups(target_pid)
+            return {"ok": False, "error": "Could not close modal Import purchase data dialog before opening screen.", "popups": popups}
     mdi = find_mdi(target_pid)
     if not mdi:
         raise RuntimeError("Samarth main window (ThunderRT6MDIForm) not found.")
@@ -482,11 +514,16 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
             any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "not found", "invalid", "fail", "cannot", "already"))
             for p in popups
         )
-        if not has_error_popup and mdi:
-            # Open Map Items/Edit and Update purchase data imported so the user can review/AUTO Map/Update Inward right away.
-            post_menu(mdi, MENU_IDS["map-items"])
-            time.sleep(1.5)
-            map_screen_opened = bool(find_window_matching(target_pid, "Map Items"))
+        if not popups and not has_error_popup and mdi:
+            # Close modal "Import purchase data" FIRST so VB6 never throws Error 401:
+            # "Can't show non-modal form when modal form is displayed".
+            if close_modal_form(target_pid, "Import purchase data") and not get_popups(target_pid):
+                bring_to_front(mdi)
+                post_menu(mdi, MENU_IDS["map-items"])
+                time.sleep(1.5)
+                map_screen_opened = bool(find_window_matching(target_pid, "Map Items"))
+            else:
+                popups = get_popups(target_pid)
 
     return {
         "ok": True,

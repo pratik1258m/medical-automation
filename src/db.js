@@ -238,6 +238,8 @@ function ensureProfileColumns() {
   if (!cols.has('gmail_sync_enabled')) db.exec('ALTER TABLE business_profile ADD COLUMN gmail_sync_enabled INTEGER NOT NULL DEFAULT 0');
   if (!cols.has('gmail_last_uid')) db.exec('ALTER TABLE business_profile ADD COLUMN gmail_last_uid INTEGER NOT NULL DEFAULT 0');
   if (!cols.has('gmail_last_sync_at')) db.exec("ALTER TABLE business_profile ADD COLUMN gmail_last_sync_at TEXT NOT NULL DEFAULT ''");
+  const invCols = new Set(db.prepare('PRAGMA table_info(purchase_invoices)').all().map((c) => c.name));
+  if (!invCols.has('imported_at')) db.exec("ALTER TABLE purchase_invoices ADD COLUMN imported_at TEXT NOT NULL DEFAULT ''");
 }
 
 function purgeDemoRecords() {

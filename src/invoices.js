@@ -339,6 +339,7 @@ function formatInvoiceRowForApi(row) {
     created_at: row.created_at,
     approved_at: row.approved_at,
     approved_by: row.approved_by,
+    imported_at: row.imported_at || '',
   };
 }
 
@@ -866,10 +867,24 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
           .run(String(samarthUi.supplier_code).trim(), resolvedDistId);
       } catch { /* non-fatal cache */ }
     }
+    const popupTexts = (Array.isArray(samarthUi.popups) ? samarthUi.popups : [])
+      .map((p) => (Array.isArray(p.texts) ? p.texts : []).join(' '))
+      .join(' ')
+      .toLowerCase();
+    const alreadyImportedPopup = /\balready\b.*\b(import|exist|present|loaded)\b|\bduplicate\b/i.test(popupTexts);
+    const hasErrorPopup = /\b(error|not found|invalid|fail|cannot|cant|modal)\b/i.test(popupTexts) && !alreadyImportedPopup;
+    if (commit && ((samarthUi.import_clicked && !hasErrorPopup) || alreadyImportedPopup)) {
+      const importedAt = nowIstIso();
+      db.prepare("UPDATE purchase_invoices SET status = 'Imported', imported_at = ? WHERE invoice_id = ?")
+        .run(importedAt, invoiceId);
+      samarthUi.marked_imported = true;
+      samarthUi.already_imported = Boolean(alreadyImportedPopup);
+      samarthUi.imported_at = importedAt;
+    }
     const actionLabel = commit
-      ? (samarthUi.import_clicked ? 'Clicked Import Purchase' : 'Checked file (Import Purchase not clicked)')
+      ? (alreadyImportedPopup ? 'Already imported in Samarth' : (samarthUi.import_clicked ? 'Clicked Import Purchase' : 'Checked file (Import Purchase not clicked)'))
       : 'Opened Import Purchase Data';
-    logActivity('SamarthUI', 'success', `${actionLabel} in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, supplier=${samarthUi.supplier_code || 'manual'}, ready=${samarthUi.import_enabled}, mapOpen=${Boolean(samarthUi.map_screen_opened)})`);
+    logActivity('SamarthUI', hasErrorPopup ? 'warn' : 'success', `${actionLabel} in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, supplier=${samarthUi.supplier_code || 'manual'}, ready=${samarthUi.import_enabled}, mapOpen=${Boolean(samarthUi.map_screen_opened)})`);
   } else {
     logActivity('SamarthUI', 'warn', `Could not run GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`);
   }

@@ -631,7 +631,7 @@
 
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap gap-2">
-          <template x-for="f in ['all', 'Pending', 'Exported', 'Skipped']" :key="f">
+          <template x-for="f in ['all', 'Pending', 'Exported', 'Imported', 'Skipped']" :key="f">
             <button type="button" class="btn !py-1.5 !text-sm"
               :class="invFilter === f ? 'b-main' : 'b-line'"
               @click="invFilter = f"
@@ -653,8 +653,8 @@
               <div class="flex flex-wrap items-center gap-2">
                 <h2 class="h text-xl font-bold" x-text="inv.supplier_name"></h2>
                 <span class="text-xs font-bold px-2.5 py-0.5 rounded-full"
-                  :class="inv.status === 'Exported' ? 'bg-mint/15 text-mint' : inv.status === 'Skipped' ? 'bg-fog text-ink/60' : 'bg-coral/20 text-ink'"
-                  x-text="inv.status === 'Exported' ? 'Ready / Exported' : inv.status"></span>
+                  :class="inv.status === 'Imported' ? 'bg-emerald-100 text-emerald-800' : inv.status === 'Exported' ? 'bg-mint/15 text-mint' : inv.status === 'Skipped' ? 'bg-fog text-ink/60' : 'bg-coral/20 text-ink'"
+                  x-text="inv.status === 'Imported' ? 'Imported ✓' : inv.status === 'Exported' ? 'Ready / Exported' : inv.status"></span>
                 <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-fog text-ink/70"
                   x-text="inv.source === 'gmail' ? 'Gmail' : 'Uploaded'"></span>
               </div>
@@ -723,31 +723,89 @@
           <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div class="text-xs text-ink/60 space-y-0.5" x-show="inv.exported_csv_path">
               <div x-text="'Exported to: ' + inv.exported_csv_path"></div>
-              <div class="text-amber-700 font-medium">Stock is not updated yet — click <strong>Import into Samarth</strong>, then finish <code>Find → AUTO Map → Update Inward</code> in GST Retail Chemist.</div>
+              <div x-show="inv.status === 'Exported'" class="text-amber-700 font-medium">CSV exported — click <strong>Import into Samarth</strong>, then finish <code>AUTO Map → Update Inward</code>.</div>
+              <div x-show="inv.status === 'Imported'" class="text-emerald-700 font-semibold">Imported into Samarth — open <strong>Map Items</strong> (<code>Find → AUTO Map → Update Inward</code>) to finalize stock.</div>
             </div>
             <div class="flex flex-wrap gap-2 ml-auto">
-              <button type="button" x-show="inv.status !== 'Exported'" class="btn b-coral"
-                :disabled="Boolean(busy.invAction)" @click="approveInvoice(inv.invoice_id, false)"
-                x-text="busy.invAction ? 'Working…' : '1-Click Export to Samarth'">
+              <button type="button" x-show="inv.status === 'Pending' || inv.status === 'Skipped'" class="btn b-coral"
+                :disabled="Boolean(busy.invActionId)" @click="approveInvoice(inv.invoice_id, false)"
+                x-text="busy.invActionId === inv.invoice_id ? 'Working…' : '1-Click Export to Samarth'">
               </button>
               <button type="button" x-show="inv.status === 'Exported' && inv.exported_csv_path" class="btn b-coral"
-                :disabled="Boolean(busy.invAction)" @click="importIntoSamarth(inv)"
-                x-text="busy.invAction ? 'Importing…' : 'Import into Samarth'">
+                :disabled="Boolean(busy.invActionId)" @click="importIntoSamarth(inv)"
+                x-text="busy.invActionId === inv.invoice_id ? 'Importing…' : 'Import into Samarth'">
               </button>
-              <button type="button" x-show="inv.status === 'Exported'" class="btn b-line"
-                :disabled="Boolean(busy.invAction)" @click="approveInvoice(inv.invoice_id, true)">
-                Re-export &amp; Check
+              <button type="button" x-show="inv.status === 'Imported'" class="btn b-main"
+                :disabled="Boolean(busy.invActionId)" @click="openSamarthMapItems(inv.invoice_id)"
+                x-text="busy.invActionId === inv.invoice_id ? 'Opening…' : 'Open Map Items'">
+              </button>
+              <button type="button" class="btn b-line"
+                :disabled="Boolean(busy.invActionId)" @click="toggleMasterPlan(inv)"
+                x-text="masterPlans[inv.invoice_id] ? 'Hide Masters' : 'Check Masters'">
+              </button>
+              <button type="button" x-show="inv.status === 'Exported' || inv.status === 'Imported'" class="btn b-line"
+                :disabled="Boolean(busy.invActionId)" @click="inv.status === 'Imported' ? importIntoSamarth(inv) : approveInvoice(inv.invoice_id, true)"
+                x-text="inv.status === 'Imported' ? 'Re-import' : 'Re-export & Check'">
               </button>
               <a :href="API_BASE + '/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/csv'"
                 class="btn b-line inline-block">Download CSV</a>
               <button type="button" x-show="inv.status === 'Pending'" class="btn b-line"
-                :disabled="Boolean(busy.invAction)" @click="skipInvoice(inv.invoice_id)">Skip</button>
+                :disabled="Boolean(busy.invActionId)" @click="skipInvoice(inv.invoice_id)">Skip</button>
               <button type="button" x-show="confirmId !== inv.invoice_id" class="btn b-line"
                 @click="confirmId = inv.invoice_id">Delete</button>
               <button type="button" x-show="confirmId === inv.invoice_id" class="btn b-coral"
                 @click="delInvoice(inv.invoice_id)">Yes, delete</button>
               <button type="button" x-show="confirmId === inv.invoice_id" class="btn b-line"
                 @click="confirmId = null">Keep</button>
+            </div>
+          </div>
+
+          <div x-show="masterPlans[inv.invoice_id]" class="rounded-2xl bg-fog p-3.5 space-y-3 text-xs">
+            <div class="font-bold text-sm text-ink">Samarth Master Check (create only items/companies not already in Samarth)</div>
+            <div class="space-y-2">
+              <div class="font-semibold text-ink/70">Companies (<span x-text="(masterPlans[inv.invoice_id]?.companies || []).length"></span>)</div>
+              <div class="flex flex-wrap gap-2">
+                <template x-for="c in (masterPlans[inv.invoice_id]?.companies || [])" :key="c.code">
+                  <div class="flex items-center gap-2 rounded-xl bg-white border border-ink/10 px-2.5 py-1.5">
+                    <span class="font-mono font-bold text-ink/70" x-text="c.code"></span>
+                    <span class="font-medium" x-text="c.name"></span>
+                    <button type="button" class="text-[11px] font-bold text-coral hover:underline"
+                      :disabled="Boolean(busy.invActionId)" @click="createSamarthCompany(inv.invoice_id, c)">+ Create</button>
+                  </div>
+                </template>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <div class="font-semibold text-ink/70 mb-1.5">Items (<span x-text="(masterPlans[inv.invoice_id]?.items || []).length"></span>)</div>
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-ink/10 text-ink/60">
+                    <th class="py-1 pr-2">Description</th>
+                    <th class="py-1 pr-2">Type</th>
+                    <th class="py-1 pr-2">Category</th>
+                    <th class="py-1 pr-2">Manf</th>
+                    <th class="py-1 pr-2">Company Code</th>
+                    <th class="py-1 pr-2">Pack / HSN</th>
+                    <th class="py-1 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-ink/10">
+                  <template x-for="it in (masterPlans[inv.invoice_id]?.items || [])" :key="it.sr_no + '-' + it.description">
+                    <tr>
+                      <td class="py-1.5 pr-2 font-semibold" x-text="it.description"></td>
+                      <td class="py-1.5 pr-2" x-text="it.item_type"></td>
+                      <td class="py-1.5 pr-2" x-text="it.category"></td>
+                      <td class="py-1.5 pr-2" x-text="it.manufacturer || '-'"></td>
+                      <td class="py-1.5 pr-2 font-mono" x-text="it.company_code"></td>
+                      <td class="py-1.5 pr-2 text-ink/70" x-text="(it.packing || '-') + ' / ' + (it.hsn_code || '-')"></td>
+                      <td class="py-1.5 text-right">
+                        <button type="button" class="text-[11px] font-bold text-coral hover:underline"
+                          :disabled="Boolean(busy.invActionId)" @click="createSamarthItem(inv.invoice_id, it)">+ Create Item</button>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -1015,10 +1073,11 @@
       return {
         route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false, logFilter: 'all', modalOpener: null,
         fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '', nowMs: Date.now(),
-        busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invAction: false },
+        busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invActionId: '' },
         extReady: false,
         prStatus: {},
         invFilter: 'all',
+        masterPlans: {},
         profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [], mappings: [], invoices: [], logs: [],
         newOffer: { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' },
         newDist: { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 },
@@ -1488,7 +1547,7 @@
           } finally { this.busy.gmailTest = false; }
         },
         async approveInvoice(id, force = false) {
-          if (this.busy.invAction) return; this.busy.invAction = true;
+          if (this.busy.invActionId) return; this.busy.invActionId = id;
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: JSON.stringify({ force }) });
             const ui = r.samarth_ui || {};
@@ -1500,47 +1559,84 @@
             } else if (popupText) {
               this.say(`CSV saved, Samarth popup: ${popupText}`, 'warn');
             } else if (ui.ok && ui.import_enabled) {
-              this.say('CSV exported & validated in Samarth! Click "Import into Samarth" to load it into Map Items (stock updates after Update Inward).', 'success');
+              this.say('CSV exported & validated in Samarth! Click "Import into Samarth" to load it into Map Items.', 'success');
             } else if (r.written_to_samarth_dir) {
-              this.say('CSV saved into Samarth Import folder. Stock is not updated until Import Purchase + Update Inward.', 'info');
+              this.say('CSV saved into Samarth Import folder. Click "Import into Samarth" next.', 'info');
             } else {
               this.say('CSV exported & ready to download.', 'success');
             }
             if (r.folder_note) this.say(r.folder_note, 'warn');
             await this.loadInvoices(); await this.loadHealth();
-          } finally { this.busy.invAction = false; }
+          } finally { this.busy.invActionId = ''; }
         },
         async importIntoSamarth(inv) {
-          if (this.busy.invAction) return;
-          if (!window.confirm(`Click "Import Purchase" in GST Retail Chemist for Bill ${inv.bill_no} (${inv.supplier_name}) and open Map Items?`)) return;
-          this.busy.invAction = true;
+          if (this.busy.invActionId) return;
+          if (!window.confirm(`Click "Import Purchase" in GST Retail Chemist for Bill ${inv.bill_no} (${inv.supplier_name})?`)) return;
+          this.busy.invActionId = inv.invoice_id;
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-import', { method: 'POST', body: JSON.stringify({ commit: true }) });
             const ui = r.samarth_ui || {};
             const popupText = Array.isArray(ui.popups) && ui.popups.length
               ? (ui.popups[0].texts || []).filter(Boolean).join(' ') || 'Samarth showed a popup'
               : '';
-            if (popupText) {
+            if (ui.already_imported) {
+              this.say(`Bill ${inv.bill_no} was already imported in Samarth — marked Imported.`, 'info');
+            } else if (popupText) {
               this.say(`Samarth popup: ${popupText}`, 'warn');
-            } else if (ui.import_clicked) {
+            } else if (ui.marked_imported || ui.import_clicked) {
               this.say(ui.map_screen_opened
-                ? 'Imported into Samarth! In Map Items click Find → AUTO Map → Update Inward to finish stock update.'
-                : 'Clicked Import Purchase in Samarth. Open Map Items to finish AUTO Map → Update Inward.', 'success');
+                ? 'Imported into Samarth & opened Map Items! Click Find → AUTO Map → Update Inward.'
+                : 'Imported into Samarth! Close any dialog in Samarth, then click Open Map Items.', 'success');
             } else {
               this.say('Import Purchase button was not ready. Check supplier code and CSV in GST Retail Chemist.', 'warn');
             }
             await this.loadInvoices(); await this.loadHealth();
-          } finally { this.busy.invAction = false; }
+          } finally { this.busy.invActionId = ''; }
+        },
+        async openSamarthMapItems(id) {
+          if (this.busy.invActionId) return; this.busy.invActionId = id;
+          try {
+            const r = await this.api('/api/samarth/ui/open', { method: 'POST', body: JSON.stringify({ screen: 'map-items' }) });
+            this.say(r.ok ? 'Opened Map Items in GST Retail Chemist (click Find → AUTO Map → Update Inward).' : (r.error || 'Could not open Map Items'), r.ok ? 'success' : 'error');
+          } finally { this.busy.invActionId = ''; }
+        },
+        async toggleMasterPlan(inv) {
+          if (this.masterPlans[inv.invoice_id]) {
+            const next = { ...this.masterPlans }; delete next[inv.invoice_id]; this.masterPlans = next; return;
+          }
+          this.busy.invActionId = inv.invoice_id;
+          try {
+            const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-plan');
+            this.masterPlans = { ...this.masterPlans, [inv.invoice_id]: r };
+          } finally { this.busy.invActionId = ''; }
+        },
+        async createSamarthCompany(invId, c) {
+          if (this.busy.invActionId) return;
+          if (!window.confirm(`Create Company Master in Samarth?\nCode: ${c.code}\nName: ${c.name}`)) return;
+          this.busy.invActionId = invId;
+          try {
+            const r = await this.api('/api/samarth/ui/create-company', { method: 'POST', body: JSON.stringify({ code: c.code, name: c.name, commit: true }) });
+            this.say(r.saved ? `Created Company Master ${c.code} (${c.name})` : (r.error || 'Check Company Master in Samarth'), r.saved ? 'success' : 'warn');
+          } finally { this.busy.invActionId = ''; }
+        },
+        async createSamarthItem(invId, it) {
+          if (this.busy.invActionId) return;
+          if (!window.confirm(`Create Item Master in Samarth?\n${it.description}\nType: ${it.item_type} | Category: ${it.category} | Manf: ${it.manufacturer || '-'} | Co: ${it.company_code}`)) return;
+          this.busy.invActionId = invId;
+          try {
+            const r = await this.api('/api/samarth/ui/create-item', { method: 'POST', body: JSON.stringify({ description: it.description, item_type: it.item_type, category: it.category, manufacturer: it.manufacturer, company_code: it.company_code, packing: it.packing, commit: true }) });
+            this.say(r.saved ? `Created Item Master: ${it.description}` : (r.error || 'Check Item Master in Samarth'), r.saved ? 'success' : 'warn');
+          } finally { this.busy.invActionId = ''; }
         },
         async skipInvoice(id) {
-          if (this.busy.invAction) return; this.busy.invAction = true;
+          if (this.busy.invActionId) return; this.busy.invActionId = id;
           try { await this.api('/api/invoices/' + encodeURIComponent(id) + '/skip', { method: 'POST', body: '{}' }); this.say('Invoice skipped', 'info'); await this.loadInvoices(); await this.loadHealth(); }
-          finally { this.busy.invAction = false; }
+          finally { this.busy.invActionId = ''; }
         },
         async delInvoice(id) {
-          if (this.busy.invAction) return; this.busy.invAction = true;
+          if (this.busy.invActionId) return; this.busy.invActionId = id;
           try { this.confirmId = null; await this.api('/api/invoices/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Invoice removed'); await this.loadInvoices(); await this.loadHealth(); }
-          finally { this.busy.invAction = false; }
+          finally { this.busy.invActionId = ''; }
         },
         async delMapping(id) { if (this.busy.mutate) return; this.busy.mutate = true; try { this.confirmId = null; await this.api('/api/mappings/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Mapping removed'); await this.loadMappings(); } finally { this.busy.mutate = false; } },
       };
