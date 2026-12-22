@@ -326,8 +326,10 @@ def close_modal_form(target_pid, title_needle, timeout_sec=3.0):
     if quit_btn:
         post_click(quit_btn["hwnd"])
     else:
-        win32api.PostMessage(form, win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0)
-        win32api.PostMessage(form, win32con.WM_KEYUP, win32con.VK_ESCAPE, 0)
+        bring_to_front(form)
+        time.sleep(0.1)
+        win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         time.sleep(0.25)
@@ -335,6 +337,11 @@ def close_modal_form(target_pid, title_needle, timeout_sec=3.0):
             return False
         if not find_window_matching(target_pid, title_needle):
             return True
+    # Fallback: SC_CLOSE on system menu if Esc didn't close the dialog
+    still = find_window_matching(target_pid, title_needle)
+    if still and win32gui.GetClassName(still) != "ThunderRT6MDIForm":
+        win32api.PostMessage(still, win32con.WM_SYSCOMMAND, win32con.SC_CLOSE, 0)
+        time.sleep(0.4)
     return not bool(find_window_matching(target_pid, title_needle))
 
 
@@ -865,11 +872,10 @@ def find_company_in_samarth(target_pid, company_name):
 
 
 def find_item_in_samarth(target_pid, item_desc, packing=""):
-    import re
     parsed = _parse_med_strict(item_desc, packing)
-    # Search using brand word + first strength (so "ABC 200" searches "ABC 200" and never stops on "ABC 100")
-    brand_tokens = [w.upper() for w in re.findall(r"[A-Za-z]+|\d+(?:\.\d+)?", str(item_desc or "")) if w.lower() not in DOSAGE_WORDS][:3]
-    query = " ".join(brand_tokens).strip() or str(item_desc or "").strip()[:20]
+    # Search using brand words only (not pack numbers) so Samarth's prefix filter returns candidates,
+    # then item_matches_strictly() enforces exact strength/volume/unit/combo matching.
+    query = " ".join(w.upper() for w in parsed["words"][:2]).strip() or str(item_desc or "").strip()[:20]
 
     if not ensure_no_modal_open(target_pid):
         return {"exists": False, "matched_desc": "", "code": ""}
@@ -974,6 +980,8 @@ def handle_ensure_masters(target_pid, plan, commit=False):
     warnings = []
 
     # 1. Check Item Master FIRST — never touch Company Master for items that already exist in Samarth!
+    if not ensure_no_modal_open(target_pid):
+        return {"ok": False, "error": "Close open Samarth modal dialog before checking masters.", "popups": get_popups(target_pid)}
     missing_items = []
     for it in (plan.get("items") or []):
         desc = str(it.get("description") or "").strip()
@@ -984,6 +992,8 @@ def handle_ensure_masters(target_pid, plan, commit=False):
         else:
             missing_items.append(it)
     close_modal_form(target_pid, "Item Master")
+    if not ensure_no_modal_open(target_pid):
+        return {"ok": False, "error": "Could not close Item Master Help dialog cleanly.", "popups": get_popups(target_pid)}
 
     # 2. Only for missing items, resolve or create their Company Master (respecting proper names & column lengths).
     for it in missing_items:
