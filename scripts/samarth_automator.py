@@ -426,18 +426,20 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         select_supplier_via_f1(target_pid, ui["fields"]["supplier_code"]["hwnd"], inferred)
         time.sleep(0.35)
 
-    # 2. Re-read dialog & select format radio button cleanly (click + BM_SETCHECK)
+    # 2. Re-read dialog & select format radio button with a real click so VB6 fires Option_Click()
     ui = get_import_fields(dlg)
     label = FORMAT_LABELS[fmt]
     radio = next((r for r in ui["radios"] if r["text"] == label), None)
     if not radio:
         raise RuntimeError(f"Format radio not found: {label}")
-    post_click(radio["hwnd"])
-    time.sleep(0.2)
-    user32.SendMessageW(radio["hwnd"], win32con.BM_SETCHECK, 1, 0)
-    time.sleep(0.15)
-
-    # 3. Fill CSV file path and click &Check file
+    rl, rt, rr, rb = win32gui.GetWindowRect(radio["hwnd"])
+    bring_to_front(dlg)
+    win32api.SetCursorPos((rl + 12, (rt + rb) // 2))
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.25)
+    # 3. Clear any popup triggered by prior state before filling path & clicking Check file
+    dismiss_error_popups(target_pid)
     safe_set_text(ui["fields"]["file_name"]["hwnd"], csv_path)
     time.sleep(0.2)
 
