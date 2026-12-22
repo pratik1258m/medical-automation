@@ -404,6 +404,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
 
     popups = get_popups(target_pid)
     after = get_import_fields(dlg)
+    af = after.get("fields", {})
     import_btn = next((b for b in after["buttons"] if "import purchase" in (b["text"] or "").lower()), None)
 
     if commit and not popups and import_btn and import_btn["enabled"]:
@@ -411,18 +412,19 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         time.sleep(2.5)
         popups = get_popups(target_pid)
         after = get_import_fields(dlg)
+        af = after.get("fields", {})
 
     return {
         "ok": True,
         "action": "import-file" if commit else "check-file",
         "format": label,
         "csv_path": csv_path,
-        "supplier_code": after["fields"]["supplier_code"]["text"],
-        "supplier_name": after["fields"]["supplier_name"]["text"],
-        "file_name": after["fields"]["file_name"]["text"],
-        "bill_number": after["fields"]["bill_number"]["text"],
-        "bill_date": after["fields"]["bill_date"]["text"],
-        "recd_date": after["fields"]["recd_date"]["text"],
+        "supplier_code": af.get("supplier_code", {}).get("text", ""),
+        "supplier_name": af.get("supplier_name", {}).get("text", ""),
+        "file_name": af.get("file_name", {}).get("text", ""),
+        "bill_number": af.get("bill_number", {}).get("text", ""),
+        "bill_date": af.get("bill_date", {}).get("text", ""),
+        "recd_date": af.get("recd_date", {}).get("text", ""),
         "import_enabled": bool(import_btn and import_btn["enabled"]),
         "popups": popups,
     }
