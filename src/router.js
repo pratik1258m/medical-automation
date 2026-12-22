@@ -913,12 +913,24 @@ function createRequestHandler({ openwa }) {
         if (process.platform !== 'win32') {
           return sendJson(res, 400, { ok: false, error: 'Samarth desktop UI bridge is only available on Windows.' });
         }
-        const bridgePath = path.join(ROOT_DIR, 'scripts', 'samarth-win32-bridge.ps1');
-        if (!fs.existsSync(bridgePath)) {
-          return sendJson(res, 404, { ok: false, error: 'scripts/samarth-win32-bridge.ps1 not found.' });
+        const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
+        const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
+        const usePython = fs.existsSync(pyPath) && Boolean(pyBin);
+        const psBridgePath = path.join(ROOT_DIR, 'scripts', 'samarth-win32-bridge.ps1');
+        if (!usePython && !fs.existsSync(psBridgePath)) {
+          return sendJson(res, 404, { ok: false, error: 'No Samarth Win32 bridge script found.' });
         }
-        const callBridge = async (extraArgs) => {
-          const r = await execCmd('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', bridgePath, ...extraArgs], 45000);
+
+        const callPy = async (pyArgs) => {
+          const r = await execCmd(pyBin, [pyPath, ...pyArgs], 30000);
+          try {
+            return JSON.parse(r.stdout);
+          } catch {
+            return { ok: false, error: r.stderr || r.stdout || 'Empty response from samarth_automator.py' };
+          }
+        };
+        const callPs = async (extraArgs) => {
+          const r = await execCmd('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psBridgePath, ...extraArgs], 45000);
           try {
             return JSON.parse(r.stdout);
           } catch {
@@ -927,24 +939,28 @@ function createRequestHandler({ openwa }) {
         };
 
         if (req.method === 'GET' && pathname === '/api/samarth/ui/inspect') {
-          const out = await callBridge(['-Action', 'inspect']);
+          const out = usePython ? await callPy(['inspect']) : await callPs(['-Action', 'inspect']);
           return sendJson(res, out.ok ? 200 : 500, out);
         }
         if (req.method === 'POST' && pathname === '/api/samarth/ui/open') {
           const b = await readJsonBody(req);
+          const screen = String(b.screen || '').toLowerCase();
           const actionMap = {
             import: 'open-import',
             'map-items': 'open-map-items',
             'company-master': 'open-company-master',
             'item-master': 'open-item-master',
           };
-          const action = actionMap[String(b.screen || '').toLowerCase()];
-          if (!action) return sendJson(res, 400, { ok: false, error: 'Invalid screen (use import, map-items, company-master, item-master).' });
-          const out = await callBridge(['-Action', action]);
+          if (!actionMap[screen]) return sendJson(res, 400, { ok: false, error: 'Invalid screen (use import, map-items, company-master, item-master).' });
+          const out = usePython ? await callPy(['open', '--screen', screen]) : await callPs(['-Action', actionMap[screen]]);
           return sendJson(res, out.ok ? 200 : 500, out);
         }
-        if (req.method === 'POST' && pathname === '/api/samarth/ui/check-file') {
+        if (req.method === 'POST' && (pathname === '/api/samarth/ui/check-file' || pathname === '/api/samarth/ui/import-file')) {
           const b = await readJsonBody(req);
+          const isImport = pathname.endsWith('/import-file');
+          if (isImport && b.commit !== true) {
+            return sendJson(res, 400, { ok: false, error: 'Set commit: true to click Import Purchase in Samarth.' });
+          }
           let csvPath = String(b.csv_path || '').trim();
           let format = String(b.format || 'Samarth').trim();
           if (b.invoice_id) {
@@ -957,31 +973,59 @@ function createRequestHandler({ openwa }) {
           if (!csvPath) return sendJson(res, 400, { ok: false, error: 'csv_path or invoice_id is required.' });
           const allowedFormats = new Set(['Samarth', 'CGMktg', 'Medica', 'Allied', 'Marg', 'Orion', 'Prompt', 'CareSoft']);
           if (!allowedFormats.has(format)) format = 'Samarth';
-          const args = ['-Action', 'check-file', '-CsvPath', csvPath, '-Format', format];
-          if (b.supplier_code) args.push('-SupplierCode', String(b.supplier_code));
-          const out = await callBridge(args);
+          let out;
+          if (usePython) {
+            const pyArgs = [isImport ? 'import-file' : 'check-file', '--csv', csvPath, '--format', format];
+            if (b.supplier_code) pyArgs.push('--supplier-code', String(b.supplier_code));
+            if (isImport) pyArgs.push('--commit');
+            out = await callPy(pyArgs);
+          } else {
+            const psArgs = ['-Action', isImport ? 'import-file' : 'check-file', '-CsvPath', csvPath, '-Format', format];
+            if (b.supplier_code) psArgs.push('-SupplierCode', String(b.supplier_code));
+            out = await callPs(psArgs);
+          }
           return sendJson(res, out.ok ? 200 : 500, out);
         }
         if (req.method === 'POST' && pathname === '/api/samarth/ui/create-company') {
           const b = await readJsonBody(req);
           if (!String(b.name || '').trim()) return sendJson(res, 400, { ok: false, error: 'Company name is required.' });
-          const args = ['-Action', 'create-company', '-CompanyName', String(b.name).trim()];
-          if (b.code) args.push('-CompanyCode', String(b.code).trim());
-          if (b.commit === true) args.push('-Commit');
-          const out = await callBridge(args);
+          let out;
+          if (usePython) {
+            const pyArgs = ['create-company', '--company-name', String(b.name).trim()];
+            if (b.code) pyArgs.push('--company-code', String(b.code).trim());
+            if (b.commit === true) pyArgs.push('--commit');
+            out = await callPy(pyArgs);
+          } else {
+            const psArgs = ['-Action', 'create-company', '-CompanyName', String(b.name).trim()];
+            if (b.code) psArgs.push('-CompanyCode', String(b.code).trim());
+            if (b.commit === true) psArgs.push('-Commit');
+            out = await callPs(psArgs);
+          }
           return sendJson(res, out.ok ? 200 : 500, out);
         }
         if (req.method === 'POST' && pathname === '/api/samarth/ui/create-item') {
           const b = await readJsonBody(req);
           if (!String(b.description || '').trim()) return sendJson(res, 400, { ok: false, error: 'Item description is required.' });
-          const args = ['-Action', 'create-item', '-ItemDesc', String(b.description).trim()];
-          if (b.item_type) args.push('-ItemType', String(b.item_type));
-          if (b.category) args.push('-Category', String(b.category));
-          if (b.manufacturer) args.push('-Manufacturer', String(b.manufacturer));
-          if (b.company_code) args.push('-CompanyCode', String(b.company_code));
-          if (b.packing) args.push('-Packing', String(b.packing));
-          if (b.commit === true) args.push('-Commit');
-          const out = await callBridge(args);
+          let out;
+          if (usePython) {
+            const pyArgs = ['create-item', '--item-desc', String(b.description).trim()];
+            if (b.item_type) pyArgs.push('--item-type', String(b.item_type));
+            if (b.category) pyArgs.push('--category', String(b.category));
+            if (b.manufacturer) pyArgs.push('--manufacturer', String(b.manufacturer));
+            if (b.company_code) pyArgs.push('--company-code', String(b.company_code));
+            if (b.packing) pyArgs.push('--packing', String(b.packing));
+            if (b.commit === true) pyArgs.push('--commit');
+            out = await callPy(pyArgs);
+          } else {
+            const psArgs = ['-Action', 'create-item', '-ItemDesc', String(b.description).trim()];
+            if (b.item_type) psArgs.push('-ItemType', String(b.item_type));
+            if (b.category) psArgs.push('-Category', String(b.category));
+            if (b.manufacturer) psArgs.push('-Manufacturer', String(b.manufacturer));
+            if (b.company_code) psArgs.push('-CompanyCode', String(b.company_code));
+            if (b.packing) psArgs.push('-Packing', String(b.packing));
+            if (b.commit === true) psArgs.push('-Commit');
+            out = await callPs(psArgs);
+          }
           return sendJson(res, out.ok ? 200 : 500, out);
         }
       }
