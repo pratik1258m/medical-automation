@@ -886,11 +886,9 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   if (!pyBin || !fs.existsSync(pyPath)) {
     return { triggered: false, ok: false, error: 'Python samarth_automator.py not found on this PC.' };
   }
-  // When importing into Samarth, automatically check & create any missing Company/Item Masters first.
-  let mastersResult = null;
-  if (commit) {
-    mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true }).catch((e) => ({ ok: false, error: e.message }));
-  }
+  // Import into Samarth directly opens Import Purchase Data -> Import Purchase -> Map Items.
+  // Master creation is intentionally on-demand via Check Masters so existing Samarth masters are never duplicated.
+  const mastersResult = null;
   // Exported files written by approveAndExportInvoice() are always normalized to Samarth 37-column CSV format.
   const samarthFormat = 'Samarth';
   const matchedDist = resolveDistributorForInvoice(row);

@@ -734,6 +734,11 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
             time.sleep(0.8)
             if not get_popups(target_pid):
                 saved = True
+            else:
+                cancel_btn = next((k for k in enum_children(form) if k["cls"] == "ThunderRT6CommandButton" and "cancel" in k["text"].replace("&", "").lower()), None)
+                if cancel_btn and cancel_btn["enabled"]:
+                    post_click(cancel_btn["hwnd"])
+                    time.sleep(0.3)
 
     return {
         "ok": True,

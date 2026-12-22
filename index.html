@@ -1649,7 +1649,7 @@
         },
         async importIntoSamarth(inv) {
           if (this.busy.invActionId) { this.say('Another Samarth action is already running — please wait.', 'info'); return; }
-          if (!window.confirm(`Auto-create any missing Company/Item Masters and click "Import Purchase" in GST Retail Chemist for Bill ${inv.bill_no} (${inv.supplier_name})?`)) return;
+          if (!window.confirm(`Click "Import Purchase" in GST Retail Chemist for Bill ${inv.bill_no} (${inv.supplier_name}) and open Map Items?`)) return;
           this.busy.invActionId = inv.invoice_id;
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-import', { method: 'POST', body: JSON.stringify({ commit: true }) });
