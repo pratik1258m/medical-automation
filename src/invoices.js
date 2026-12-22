@@ -1076,12 +1076,117 @@ async function handleOwnerInvoiceCommand(openwa, { text = '', replyTarget = '' }
   return { handled: true, action: 'invoice_exported', invoice_id: targetRow.invoice_id, result: res, message: msg };
 }
 
+function inferSamarthItemType(description = '', packing = '') {
+  const txt = `${description} ${packing}`.toUpperCase();
+  if (/\b(RESP|RESPULE|RESPULES)\b/.test(txt)) return 'RESP';
+  if (/\b(INH|INHALER|ROTA|SYNC)\b/.test(txt)) return 'INH';
+  if (/\b(EYE\s*DROP|EAR\s*DROP|NASAL\s*DROP|DROPS?)\b/.test(txt)) return 'DROP';
+  if (/\b(INJ|INJECTION|VIAL|AMP)\b/.test(txt)) return 'INJ';
+  if (/\b(SYP|SYRUP|SUSP|LIQUID|LIQ|ELIXIR)\b/.test(txt)) return 'SYP';
+  if (/\b(CREAM|CRM)\b/.test(txt)) return 'CREAM';
+  if (/\b(OINT|OINTMENT)\b/.test(txt)) return 'OINT';
+  if (/\b(GEL)\b/.test(txt)) return 'GEL';
+  if (/\b(LOTION)\b/.test(txt)) return 'LOTION';
+  if (/\b(SOAP|BAR)\b/.test(txt)) return 'SOAP';
+  if (/\b(TOOTHPASTE|PASTE)\b/.test(txt)) return 'PASTE';
+  if (/\b(SHAMPOO)\b/.test(txt)) return 'SHAMPOO';
+  if (/\b(SPRAY)\b/.test(txt)) return 'SPRAY';
+  if (/\b(PWD|POWDER|SACHET)\b/.test(txt)) return 'PWD';
+  if (/\b(SOL|SOLUTION)\b/.test(txt)) return 'SOL';
+  if (/\b(CAP|CAPS|CAPSULE|CAPSULES|\d+C)\b/.test(txt)) return 'CAP';
+  if (/\b(TAB|TABS|TABLET|TABLETS|\d+T)\b/.test(txt)) return 'TAB';
+  return 'OTHER';
+}
+
+function generateUniqueCompanyCode(name = '', usedCodes = new Set()) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const letters = String(name || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const prefix = (letters.slice(0, 2) || 'CO').padEnd(2, 'X');
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const bytes = crypto.randomBytes(3);
+    let suffix = '';
+    for (let i = 0; i < 3; i++) suffix += alphabet[bytes[i] % alphabet.length];
+    const code = `${prefix}${suffix}`;
+    if (!usedCodes.has(code)) {
+      usedCodes.add(code);
+      return code;
+    }
+  }
+  const fallback = `C${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  usedCodes.add(fallback);
+  return fallback;
+}
+
+/** Build a Samarth-ready Company Master + Item Master plan for an ingested purchase invoice. */
+function buildSamarthMasterPlan(invoiceId) {
+  const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+  if (!row) throw new GatewayError('Invoice not found', 404, 'INVOICE_NOT_FOUND');
+
+  const rawHeaders = String(row.raw_headers_json || '').toLowerCase();
+  const samarthFormat = (rawHeaders.includes('invoice number') && rawHeaders.includes('product name'))
+    ? 'CGMktg'
+    : 'Samarth';
+  const items = JSON.parse(row.items_json || '[]');
+  const usedCodes = new Set();
+  const companyMap = new Map();
+
+  const itemPlans = items.map((it) => {
+    const companyName = String(it.company_name || it.manf || row.supplier_name || 'GENERAL').trim();
+    const companyKey = companyName.toUpperCase().replace(/\s+/g, ' ');
+    if (!companyMap.has(companyKey)) {
+      companyMap.set(companyKey, {
+        code: generateUniqueCompanyCode(companyName, usedCodes),
+        name: companyName,
+        manufacturer: String(it.manf || '').trim(),
+      });
+    }
+    const comp = companyMap.get(companyKey);
+    const itemType = inferSamarthItemType(it.item_description, it.packing);
+    const igst = Number(it.sgst_per || 0) + Number(it.cgst_per || 0) > 0 && Number(it.igst_amt || 0) === 0
+      ? round2(Number(it.sgst_per || 0) + Number(it.cgst_per || 0))
+      : round2(Number(it.igst_per || 0) || (Number(it.sgst_per || 0) + Number(it.cgst_per || 0)));
+
+    return {
+      sr_no: it.sr_no,
+      description: String(it.item_description || '').trim(),
+      packing: String(it.packing || '').trim(),
+      item_type: itemType,
+      category: itemType === 'SOAP' || itemType === 'PASTE' || itemType === 'SHAMPOO' ? 'GENERAL' : 'ETHICAL',
+      manufacturer: String(it.manf || comp.manufacturer || comp.name.slice(0, 6)).trim(),
+      company_code: comp.code,
+      company_name: comp.name,
+      hsn_code: String(it.hsn_code || '').trim(),
+      mrp: round2(it.mrp),
+      bill_rate: round2(it.rate || it.ptr),
+      sgst_per: round2(it.sgst_per),
+      cgst_per: round2(it.cgst_per),
+      igst_per: igst,
+      samarth_item_code: it.samarth_item_code || '',
+      needs_master_hint: !it.samarth_item_code,
+    };
+  });
+
+  return {
+    ok: true,
+    invoice_id: row.invoice_id,
+    bill_no: row.bill_no,
+    supplier_name: row.supplier_name,
+    samarth_format: samarthFormat,
+    exported_csv_path: row.exported_csv_path || row.raw_csv_path,
+    companies: Array.from(companyMap.values()),
+    items: itemPlans,
+  };
+}
+
 module.exports = {
   EBILL_CANONICAL_COLUMNS,
   INVOICE_HEADER_ALIASES,
   parseInvoiceDate,
   checkExpiryStatus,
   hasInvoiceSignature,
+  inferSamarthItemType,
+  generateUniqueCompanyCode,
+  buildSamarthMasterPlan,
   formatInvoiceRowForApi,
   formatOwnerInvoiceWhatsAppAlert,
   ingestInvoiceSpreadsheet,

@@ -25,6 +25,7 @@ const {
   ingestInvoiceSpreadsheet,
   getInvoiceCsvText,
   approveAndExportInvoice,
+  buildSamarthMasterPlan,
   testGmailConnection,
   syncGmailInvoices,
   handleOwnerInvoiceCommand,
@@ -479,6 +480,11 @@ function createRequestHandler({ openwa }) {
           notifyOwner: b.notify_owner !== false,
         });
         return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/samarth-plan')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/samarth-plan'.length));
+        return sendJson(res, 200, buildSamarthMasterPlan(invoiceId));
       }
 
       if (req.method === 'GET' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/csv')) {
@@ -953,6 +959,28 @@ function createRequestHandler({ openwa }) {
           if (!allowedFormats.has(format)) format = 'Samarth';
           const args = ['-Action', 'check-file', '-CsvPath', csvPath, '-Format', format];
           if (b.supplier_code) args.push('-SupplierCode', String(b.supplier_code));
+          const out = await callBridge(args);
+          return sendJson(res, out.ok ? 200 : 500, out);
+        }
+        if (req.method === 'POST' && pathname === '/api/samarth/ui/create-company') {
+          const b = await readJsonBody(req);
+          if (!String(b.name || '').trim()) return sendJson(res, 400, { ok: false, error: 'Company name is required.' });
+          const args = ['-Action', 'create-company', '-CompanyName', String(b.name).trim()];
+          if (b.code) args.push('-CompanyCode', String(b.code).trim());
+          if (b.commit === true) args.push('-Commit');
+          const out = await callBridge(args);
+          return sendJson(res, out.ok ? 200 : 500, out);
+        }
+        if (req.method === 'POST' && pathname === '/api/samarth/ui/create-item') {
+          const b = await readJsonBody(req);
+          if (!String(b.description || '').trim()) return sendJson(res, 400, { ok: false, error: 'Item description is required.' });
+          const args = ['-Action', 'create-item', '-ItemDesc', String(b.description).trim()];
+          if (b.item_type) args.push('-ItemType', String(b.item_type));
+          if (b.category) args.push('-Category', String(b.category));
+          if (b.manufacturer) args.push('-Manufacturer', String(b.manufacturer));
+          if (b.company_code) args.push('-CompanyCode', String(b.company_code));
+          if (b.packing) args.push('-Packing', String(b.packing));
+          if (b.commit === true) args.push('-Commit');
           const out = await callBridge(args);
           return sendJson(res, out.ok ? 200 : 500, out);
         }

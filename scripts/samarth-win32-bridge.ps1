@@ -1,10 +1,18 @@
-param(
-  [ValidateSet('inspect','open-import','open-map-items','open-company-master','open-item-master','check-file','import-file','click-button')]
+﻿param(
+  [ValidateSet('inspect','open-import','open-map-items','open-company-master','open-item-master','check-file','import-file','create-company','create-item','click-button')]
   [string]$Action = 'inspect',
   [string]$CsvPath = '',
   [ValidateSet('Samarth','CGMktg','Medica','Allied','Marg','Orion','Prompt','CareSoft')]
   [string]$Format = 'Samarth',
   [string]$SupplierCode = '',
+  [string]$CompanyCode = '',
+  [string]$CompanyName = '',
+  [string]$ItemDesc = '',
+  [string]$ItemType = 'TAB',
+  [string]$Category = 'ETHICAL',
+  [string]$Manufacturer = '',
+  [string]$Packing = '',
+  [switch]$Commit,
   [string]$ButtonText = '',
   [string]$OutFile = ''
 )
@@ -296,6 +304,92 @@ try {
       recd_date     = $after.fields.recd_date.text
       import_enabled = [bool]($importBtn -and $importBtn.enabled)
       popups        = $popups
+    })
+    exit 0
+  }
+
+  if ($Action -eq 'create-company') {
+    if (-not $CompanyName) { throw '-CompanyName is required.' }
+    if (-not $CompanyCode) {
+      $clean = ($CompanyName.ToUpper() -replace '[^A-Z]', '')
+      $prefix = if ($clean.Length -ge 2) { $clean.Substring(0, 2) } else { 'CO' }
+      $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+      $rand = -join (1..3 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
+      $CompanyCode = "$prefix$rand"
+    }
+    if ($mdi -eq [IntPtr]::Zero) { throw 'Samarth main window not found.' }
+    [void][SamarthW32]::PostMessage($mdi, [SamarthW32]::WM_COMMAND, [IntPtr]5, [IntPtr]::Zero)
+    Start-Sleep -Seconds 1
+    $form = $null
+    foreach ($w in (Get-TopWindows $tpid)) {
+      if ([SamarthW32]::Text($w) -match 'Company Master') { $form = $w; break }
+    }
+    if (-not $form) {
+      $kidsMdi = Get-ChildInfo $mdi
+      $form = ($kidsMdi | Where-Object { $_.cls -eq 'ThunderRT6FormDC' -and $_.text -match 'Company Master' } | Select-Object -First 1)
+      if ($form) { $form = [IntPtr]$form.hwnd }
+    }
+    if (-not $form) { throw 'Could not locate Company Master form.' }
+    $kids = Get-ChildInfo $form
+    $boxes = @($kids | Where-Object { $_.cls -eq 'ThunderRT6TextBox' } | Sort-Object top, left)
+    if ($boxes.Count -lt 2) { throw "Unexpected Company Master layout: found $($boxes.Count) textboxes." }
+    # Verified from SS_GST2.0 Company Master screenshot: boxes[0]=Code, boxes[1]=Name
+    $resA = [IntPtr]::Zero
+    if ($Commit) {
+      $newBtn = $kids | Where-Object { $_.cls -eq 'ThunderRT6CommandButton' -and ($_.text -replace '&','').Trim() -eq 'New' } | Select-Object -First 1
+      if ($newBtn) {
+        [void][SamarthW32]::PostMessage([IntPtr]$newBtn.hwnd, [SamarthW32]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 500
+      }
+      [void][SamarthW32]::SendMessageTimeout([IntPtr]$boxes[0].hwnd, [SamarthW32]::WM_SETTEXT, [IntPtr]::Zero, $CompanyCode, [SamarthW32]::SMTO_ABORTIFHUNG, 500, [ref]$resA)
+      [void][SamarthW32]::SendMessageTimeout([IntPtr]$boxes[1].hwnd, [SamarthW32]::WM_SETTEXT, [IntPtr]::Zero, $CompanyName, [SamarthW32]::SMTO_ABORTIFHUNG, 500, [ref]$resA)
+      Start-Sleep -Milliseconds 300
+      $kidsAfter = Get-ChildInfo $form
+      $saveBtn = $kidsAfter | Where-Object { $_.cls -eq 'ThunderRT6CommandButton' -and ($_.text -replace '&','').Trim() -match '^(Save|OK)$' } | Select-Object -First 1
+      $saved = $false
+      if ($saveBtn -and $saveBtn.enabled) {
+        [void][SamarthW32]::PostMessage([IntPtr]$saveBtn.hwnd, [SamarthW32]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 800
+        $saved = $true
+      }
+      Emit ([pscustomobject]@{ ok = $true; action = 'create-company'; dry_run = $false; saved = $saved; code = $CompanyCode; name = $CompanyName; popups = (Get-Popups $tpid) })
+    } else {
+      Emit ([pscustomobject]@{ ok = $true; action = 'create-company'; dry_run = $true; code = $CompanyCode; name = $CompanyName; code_hwnd = $boxes[0].hwnd; name_hwnd = $boxes[1].hwnd })
+    }
+    exit 0
+  }
+
+  if ($Action -eq 'create-item') {
+    if (-not $ItemDesc) { throw '-ItemDesc is required.' }
+    if ($mdi -eq [IntPtr]::Zero) { throw 'Samarth main window not found.' }
+    [void][SamarthW32]::PostMessage($mdi, [SamarthW32]::WM_COMMAND, [IntPtr]10, [IntPtr]::Zero)
+    Start-Sleep -Seconds 1
+    $form = $null
+    foreach ($w in (Get-TopWindows $tpid)) {
+      if ([SamarthW32]::Text($w) -match 'Item Master') { $form = $w; break }
+    }
+    if (-not $form) {
+      $kidsMdi = Get-ChildInfo $mdi
+      $hit = ($kidsMdi | Where-Object { $_.cls -eq 'ThunderRT6FormDC' -and $_.text -match 'Item Master' } | Select-Object -First 1)
+      if ($hit) { $form = [IntPtr]$hit.hwnd }
+    }
+    if (-not $form) { throw 'Could not locate Item Master form.' }
+    $kids = Get-ChildInfo $form
+    $boxes = @($kids | Where-Object { $_.cls -eq 'ThunderRT6TextBox' } | Sort-Object top, left)
+    $combos = @($kids | Where-Object { $_.cls -eq 'ThunderRT6ComboBox' } | Sort-Object top, left)
+    Emit ([pscustomobject]@{
+      ok           = $true
+      action       = 'create-item'
+      dry_run      = (-not $Commit)
+      description  = $ItemDesc
+      item_type    = $ItemType
+      category     = $Category
+      manufacturer = $Manufacturer
+      company_code = $CompanyCode
+      packing      = $Packing
+      textbox_count = $boxes.Count
+      combo_count   = $combos.Count
+      note         = if (-not $Commit) { 'Dry-run only — verify Item Master control coordinates before committing.' } else { 'Commit held until Item Master field HWNDs are confirmed from live inspect.' }
     })
     exit 0
   }
