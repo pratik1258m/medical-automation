@@ -1100,7 +1100,7 @@
     function app() {
       return {
         route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false, logFilter: 'all', modalOpener: null,
-        fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '', nowMs: Date.now(),
+        fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '', nowMs: Date.now(), uiVersion: '',
         busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invActionId: '' },
         extReady: false,
         prStatus: {},
@@ -1208,7 +1208,17 @@
           }
         },
         async loadConfig() { const { profile } = await this.api('/api/config'); if (profile) this.profile = profile; },
-        async loadHealth() { this.health = await this.api('/api/health'); },
+        async loadHealth() {
+          const h = await this.api('/api/health');
+          if (h?.ui_version) {
+            if (!this.uiVersion) this.uiVersion = h.ui_version;
+            else if (this.uiVersion !== h.ui_version && !this.busy.invActionId && !this.busy.upload && !this.busy.dispatch) {
+              window.location.reload();
+              return;
+            }
+          }
+          this.health = h;
+        },
         async loadApprovals() { const d = await this.api('/api/approvals'); this.approvals = d.approvals || []; this.poLogs = d.po_logs || []; },
         async loadDists() { this.distributors = (await this.api('/api/distributors')).distributors || []; },
         async loadOffers() { this.offers = (await this.api('/api/offers')).offers || []; },

@@ -255,7 +255,12 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'GET' && spaRoutes.has(pathname)) {
         const htmlPath = path.join(ROOT_DIR, 'index.html');
         if (!fs.existsSync(htmlPath)) return sendJson(res, 404, { error: 'index.html not found' });
-        return pipeFile(res, htmlPath, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return pipeFile(res, htmlPath, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+          Pragma: 'no-cache',
+          Expires: '0',
+        });
       }
 
       // 2. Media & PO CSV File Serving
@@ -307,8 +312,14 @@ function createRequestHandler({ openwa }) {
           total_profit_inr: totalProfitInr,
         };
 
+        let uiVersion = '';
+        try {
+          uiVersion = String(Math.round(fs.statSync(path.join(ROOT_DIR, 'index.html')).mtimeMs));
+        } catch { /* ignore */ }
+
         return sendJson(res, 200, {
           ok: true,
+          ui_version: uiVersion,
           ist_now: nowIstIso(),
           ist_today: istDateOffset(0),
           has_inventory_export: fs.existsSync(LATEST_EXPORT_PATH),
