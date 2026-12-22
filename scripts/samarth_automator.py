@@ -305,32 +305,73 @@ def inspect_all(target_pid):
     return {"ok": True, "pid": target_pid, "windows": wins}
 
 
-def find_supplier_code_via_f1(target_pid, sup_code_hwnd, name_hint):
-    """Press F1 in Samarth's Supplier Code box, search the Help grid/list by name_hint, return matched code."""
-    token = " ".join(str(name_hint or "").upper().split()[:2]).strip()
-    first_word = (token.split()[0] if token else "").strip()
-    if not first_word:
-        return ""
-    before_wins = set(enum_top_windows(target_pid))
-    mdi = find_mdi(target_pid)
-    before_kids = set(k["hwnd"] for k in enum_children(mdi) if k["cls"] == "ThunderRT6FormDC") if mdi else set()
+def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
+    """Open Samarth's 'Supplier Master - Help' (F1), type distributor name, click Find -> Select."""
+    words = [w for w in str(name_hint or "").upper().replace("&", " ").replace("-", " ").split() if w]
+    if not words:
+        return False
+    query = " ".join(words[:2]) if len(words[0]) <= 2 and len(words) >= 2 else words[0]
 
-    # Open F1 help popup
-    win32api.PostMessage(sup_code_hwnd, win32con.WM_SETFOCUS, 0, 0)
-    win32api.PostMessage(sup_code_hwnd, win32con.WM_KEYDOWN, win32con.VK_F1, 0)
-    win32api.PostMessage(sup_code_hwnd, win32con.WM_KEYUP, win32con.VK_F1, 0)
-    time.sleep(0.9)
-
-    new_wins = [w for w in enum_top_windows(target_pid) if w not in before_wins and win32gui.GetClassName(w) != "ThunderRT6MDIForm"]
-    popup = new_wins[0] if new_wins else 0
-    if not popup and mdi:
-        new_kids = [k["hwnd"] for k in enum_children(mdi) if k["cls"] == "ThunderRT6FormDC" and k["hwnd"] not in before_kids]
-        popup = new_kids[0] if new_kids else 0
+    popup = find_window_matching(target_pid, "Supplier Master - Help")
     if not popup:
-        return ""
+        l, t, r, b = win32gui.GetWindowRect(sup_code_hwnd)
+        try:
+            win32gui.SetForegroundWindow(win32gui.GetParent(sup_code_hwnd) or sup_code_hwnd)
+        except Exception:
+            pass
+        time.sleep(0.15)
+        win32api.SetCursorPos(((l + r) // 2, (t + b) // 2))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.2)
+        win32api.keybd_event(win32con.VK_F1, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_F1, 0, win32con.KEYEVENTF_KEYUP, 0)
+        for _ in range(8):
+            time.sleep(0.25)
+            popup = find_window_matching(target_pid, "Supplier Master - Help")
+            if popup:
+                break
+    if not popup:
+        return False
 
-    # Inspect popup controls (search box + list/grid) and return debug info on stdout only when lookup action runs
-    return ""
+    kids = enum_children(popup)
+    search_box = next((k for k in kids if k["cls"] == "ThunderRT6TextBox"), None)
+    find_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+    quit_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
+    if not search_box or not find_btn:
+        if quit_btn:
+            post_click(quit_btn["hwnd"])
+        return False
+
+    safe_set_text(search_box["hwnd"], query)
+    time.sleep(0.2)
+    post_click(find_btn["hwnd"])
+    time.sleep(0.8)
+
+    kids_after = enum_children(popup)
+    select_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+    if select_btn and select_btn["enabled"]:
+        post_click(select_btn["hwnd"])
+        time.sleep(0.6)
+        return True
+
+    # If Select needs a row highlighted first, click the first row in the popup grid
+    pl, pt, pr, pb = win32gui.GetWindowRect(popup)
+    win32api.SetCursorPos((pl + 180, pt + 220))
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.3)
+    kids_after2 = enum_children(popup)
+    select_btn2 = next((k for k in kids_after2 if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+    if select_btn2 and select_btn2["enabled"]:
+        post_click(select_btn2["hwnd"])
+        time.sleep(0.6)
+        return True
+
+    if quit_btn:
+        post_click(quit_btn["hwnd"])
+        time.sleep(0.3)
+    return False
 
 
 def dismiss_error_popups(target_pid):
@@ -370,29 +411,33 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     if len(ui["boxes"]) < 6:
         raise RuntimeError(f"Unexpected Import purchase data layout: {len(ui['boxes'])} textboxes.")
 
-    label = FORMAT_LABELS[fmt]
-    radio = next((r for r in ui["radios"] if r["text"] == label), None)
-    if not radio:
-        raise RuntimeError(f"Format radio not found: {label}")
-    # Ensure radio is clicked AND checked cleanly (BM_CLICK + BM_SETCHECK fallback for VB6 ThunderRT6OptionButton)
-    post_click(radio["hwnd"])
-    time.sleep(0.25)
-    user32.SendMessageW(radio["hwnd"], win32con.BM_SETCHECK, 1, 0)
-    time.sleep(0.15)
-
-    # Check if supplier already filled; if not, accept code OR type name hint via F1 Help popup
+    # 1. Select Supplier FIRST (so VB6 doesn't reset the radio button after F1)
     if supplier_code:
         safe_set_text(ui["fields"]["supplier_code"]["hwnd"], supplier_code)
         win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
         win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
         time.sleep(0.35)
-    elif supplier_name_hint:
-        resolved_code = find_supplier_code_via_f1(target_pid, ui["fields"]["supplier_code"]["hwnd"], supplier_name_hint)
-        if resolved_code:
-            safe_set_text(ui["fields"]["supplier_code"]["hwnd"], resolved_code)
-            win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-            win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-            time.sleep(0.35)
+    elif supplier_name_hint or "Samarth_Purchase_" in csv_path:
+        inferred = supplier_name_hint
+        if not inferred:
+            import os, re
+            base = os.path.splitext(os.path.basename(csv_path))[0]
+            inferred = re.sub(r"^Samarth_Purchase_[^_]+_", "", base).replace("_", " ").strip()
+        select_supplier_via_f1(target_pid, ui["fields"]["supplier_code"]["hwnd"], inferred)
+        time.sleep(0.35)
+
+    # 2. Re-read dialog & select format radio button cleanly (click + BM_SETCHECK)
+    ui = get_import_fields(dlg)
+    label = FORMAT_LABELS[fmt]
+    radio = next((r for r in ui["radios"] if r["text"] == label), None)
+    if not radio:
+        raise RuntimeError(f"Format radio not found: {label}")
+    post_click(radio["hwnd"])
+    time.sleep(0.2)
+    user32.SendMessageW(radio["hwnd"], win32con.BM_SETCHECK, 1, 0)
+    time.sleep(0.15)
+
+    # 3. Fill CSV file path and click &Check file
     safe_set_text(ui["fields"]["file_name"]["hwnd"], csv_path)
     time.sleep(0.2)
 
