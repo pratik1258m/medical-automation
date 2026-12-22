@@ -1664,7 +1664,9 @@
             } else if (popupText) {
               this.say(`Samarth popup: ${popupText}${mNote}`, 'warn');
             } else if (ui.marked_imported || ui.import_clicked) {
-              this.say((ui.map_screen_opened
+              this.say((ui.auto_mapped
+                ? 'Imported & auto-mapped items in Samarth! Review and click Update Inward to confirm.'
+                : ui.map_screen_opened
                 ? 'Imported into Samarth & opened Map Items! Click Find → AUTO Map → Update Inward.'
                 : 'Imported into Samarth! Close any dialog in Samarth, then click Open Map Items.') + mNote, 'success');
             } else {

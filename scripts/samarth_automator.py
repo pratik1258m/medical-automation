@@ -561,6 +561,8 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
 
     import_clicked = False
     map_screen_opened = False
+    map_find_clicked = False
+    auto_mapped = False
     if commit and not popups and import_btn and import_btn["enabled"]:
         post_click(import_btn["hwnd"])
         import_clicked = True
@@ -572,6 +574,11 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
             any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "not found", "invalid", "fail", "cannot", "already"))
             for p in popups
         )
+        # Auto-click harmless confirmation/info OK popups (e.g. "Imported successfully")
+        if popups and not has_error_popup:
+            dismiss_error_popups(target_pid)
+            time.sleep(0.3)
+            popups = get_popups(target_pid)
         if not popups and not has_error_popup and mdi:
             # Close modal "Import purchase data" FIRST so VB6 never throws Error 401:
             # "Can't show non-modal form when modal form is displayed".
@@ -579,7 +586,31 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                 bring_to_front(mdi)
                 post_menu(mdi, MENU_IDS["map-items"])
                 time.sleep(1.5)
-                map_screen_opened = bool(find_window_matching(target_pid, "Map Items"))
+                map_win = find_window_matching(target_pid, "Map Items")
+                map_screen_opened = bool(map_win)
+                if map_win:
+                    mk = enum_children(map_win)
+                    find_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+                    if find_btn and find_btn["enabled"]:
+                        post_click(find_btn["hwnd"])
+                        map_find_clicked = True
+                        time.sleep(1.0)
+                        # Dismiss any harmless info popup after Find
+                        p_find = get_popups(target_pid)
+                        if p_find and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_find):
+                            dismiss_error_popups(target_pid)
+                            time.sleep(0.3)
+                    mk2 = enum_children(map_win)
+                    auto_btn = next((k for k in mk2 if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
+                    if auto_btn and auto_btn["enabled"]:
+                        post_click(auto_btn["hwnd"])
+                        auto_mapped = True
+                        time.sleep(1.2)
+                        p_auto = get_popups(target_pid)
+                        if p_auto and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_auto):
+                            dismiss_error_popups(target_pid)
+                            time.sleep(0.3)
+                    popups = get_popups(target_pid)
             else:
                 popups = get_popups(target_pid)
 
@@ -597,6 +628,8 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         "import_enabled": bool(import_btn and import_btn["enabled"]),
         "import_clicked": import_clicked,
         "map_screen_opened": map_screen_opened,
+        "map_find_clicked": map_find_clicked,
+        "auto_mapped": auto_mapped,
         "popups": popups,
     }
 
