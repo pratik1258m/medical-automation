@@ -265,7 +265,7 @@ function buildSamarthPurchaseCsvFromRows(rawHeaders = [], rawRows = [], normaliz
       itemdescription: it.item_description,
       packing: it.packing,
       manf: it.manf,
-      companyname: it.company_name,
+      companyname: it.company_name || it.manf || '',
       batchno: it.batch_no,
       expdt: it.exp_dt,
       rate: it.rate,
@@ -273,15 +273,15 @@ function buildSamarthPurchaseCsvFromRows(rawHeaders = [], rawRows = [], normaliz
       itemvalue: it.item_value,
       qnty: it.qnty,
       free: it.free,
-      scheme: it.scheme,
+      scheme: it.scheme || '0',
       cd: it.cd,
       disc: it.disc,
-      cnno: it.cn_no,
+      cnno: it.cn_no || '0',
       cnamount: it.cn_amount,
       add: it.add_amt,
       netamt: it.reported_row_net_amt,
       upc: it.upc,
-      duedate: it.due_date,
+      duedate: it.due_date || it.bill_date || '',
       ptr: it.ptr,
       sgstper: it.sgst_per,
       sgstamt: it.sgst_amt,
@@ -784,19 +784,24 @@ async function ingestInvoiceSpreadsheet({
 function getInvoiceCsvText(invoiceId) {
   const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
   if (!row) throw new GatewayError('Invoice not found', 404, 'INVOICE_NOT_FOUND');
-  if (row.raw_csv_path && fs.existsSync(row.raw_csv_path)) {
-    return {
-      row,
-      filename: `Samarth_Purchase_${sanitizeFilenamePart(row.bill_no)}_${sanitizeFilenamePart(row.supplier_name)}.csv`,
-      csv: fs.readFileSync(row.raw_csv_path, 'utf8'),
-    };
-  }
+  const filename = `Samarth_Purchase_${sanitizeFilenamePart(row.bill_no)}_${sanitizeFilenamePart(row.supplier_name)}.csv`;
   const rawHeaders = JSON.parse(row.raw_headers_json || '[]');
   const rawRows = JSON.parse(row.raw_rows_json || '[]');
   const items = JSON.parse(row.items_json || '[]');
+  // Reuse the raw distributor file only when it already has Samarth's exact native format;
+  // converted Medica/other CSVs must always be regenerated so VB6-required defaults (duedate, cnno) are never blank.
+  const hdrsLower = new Set(rawHeaders.map((h) => String(h || '').trim().toLowerCase()));
+  const isNativeSamarth = hdrsLower.has('billno') && hdrsLower.has('itemdescription') && hdrsLower.has('duedate');
+  if (isNativeSamarth && row.raw_csv_path && fs.existsSync(row.raw_csv_path)) {
+    return {
+      row,
+      filename,
+      csv: fs.readFileSync(row.raw_csv_path, 'utf8'),
+    };
+  }
   return {
     row,
-    filename: `Samarth_Purchase_${sanitizeFilenamePart(row.bill_no)}_${sanitizeFilenamePart(row.supplier_name)}.csv`,
+    filename,
     csv: buildSamarthPurchaseCsvFromRows(rawHeaders, rawRows, items),
   };
 }
