@@ -275,6 +275,12 @@ def bring_to_front(hwnd):
     try:
         if user32.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        elif args.action == "ensure-masters":
+            if not args.plan_file:
+                raise RuntimeError("--plan-file is required.")
+            with open(args.plan_file, "r", encoding="utf-8") as fh:
+                plan_data = json.load(fh)
+            result = handle_ensure_masters(pid, plan_data, commit=args.commit)
         else:
             win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
         win32gui.SetForegroundWindow(hwnd)
@@ -675,6 +681,267 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
     }
 
 
+LVM_GETITEMCOUNT = 0x1004
+NON_STRENGTH_MODIFIERS = {"cv", "pm", "ds", "sr", "xr", "er", "cr", "mr", "dt", "md", "od", "bd", "forte", "plus", "extra", "max", "ls", "am", "mf", "dp", "h", "a", "m", "d", "o"}
+DOSAGE_WORDS = {"tab", "tabs", "tablet", "tablets", "cap", "caps", "capsule", "capsules", "syp", "syrup", "susp", "suspension", "gel", "cream", "oint", "ointment", "drop", "drops", "inj", "injection", "spray", "lotion", "powder", "sachet", "soln", "solution", "respule", "respules", "inhaler", "rotacap", "rotacaps", "mg", "mcg", "ug", "gm", "g", "ml", "iu", "l", "ip", "bp", "usp"}
+
+
+def _parse_med_strict(desc, packing=""):
+    import re
+    raw = f"{desc or ''} {packing or ''}".lower()
+    raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
+    vols = sorted(set(f"{float(m.group(1)):g}{m.group(2).lower()}" for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(ml|gm|l)\b", raw)))
+    units = sorted(set(("mcg" if m.group(2).lower() in ("ug", "microgram") else m.group(2).lower()) for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(mcg|ug|microgram|mg|gm|g|ml|iu|l)\b", raw)))
+    cleaned = re.sub(r"\b\d+\s*[*x×]\s*\d+\b", " ", raw)
+    cleaned = re.sub(r"\b\d+\s*'?\s*s\b", " ", cleaned)
+    cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*(?:ml|gm|l)\b", " ", cleaned)
+    cleaned = re.sub(r"[^a-z0-9.]+", " ", cleaned).strip()
+    strengths, words, mods = [], [], []
+    for tok in cleaned.split():
+        if tok in DOSAGE_WORDS:
+            continue
+        if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+            strengths.append(float(tok))
+        else:
+            for p in re.findall(r"[a-z]+|\d+(?:\.\d+)?", tok):
+                if p in DOSAGE_WORDS:
+                    continue
+                if re.fullmatch(r"\d+(?:\.\d+)?", p):
+                    strengths.append(float(p))
+                elif p in NON_STRENGTH_MODIFIERS:
+                    mods.append(p)
+                else:
+                    words.append(p)
+    return {
+        "strengths": sorted(set(strengths)),
+        "vols": vols,
+        "units": units,
+        "words": sorted(set(words)),
+        "mods": sorted(set(mods)),
+    }
+
+
+def item_matches_strictly(csv_desc, csv_packing, samarth_desc, samarth_packing=""):
+    if not str(samarth_desc or "").strip():
+        return False
+    a = _parse_med_strict(csv_desc, csv_packing)
+    b = _parse_med_strict(samarth_desc, samarth_packing)
+    if a["strengths"] != b["strengths"]:
+        return False
+    if a["mods"] != b["mods"]:
+        return False
+    if a["vols"] and b["vols"] and a["vols"] != b["vols"]:
+        return False
+    if a["units"] and b["units"] and a["units"] != b["units"]:
+        return False
+    if not a["words"] or not b["words"]:
+        return False
+    return a["words"] == b["words"]
+
+
+def find_company_in_samarth(target_pid, company_name):
+    import re
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", str(company_name or "").upper()) if len(w) >= 3 and w not in ("PVT", "LTD", "PRIVATE", "LIMITED", "INDIA", "PHARMA", "PHARMACEUTICALS", "LIFESCIENCES", "HEALTHCARE")]
+    query = words[0] if words else str(company_name or "").strip()[:12]
+    if not query:
+        return {"exists": False, "code": "", "name": ""}
+
+    close_modal_form(target_pid, "Item Master")
+    form = find_window_matching(target_pid, "Company Master")
+    if not form:
+        mdi = find_mdi(target_pid)
+        if not mdi:
+            return {"exists": False, "code": "", "name": ""}
+        post_menu(mdi, MENU_IDS["company-master"])
+        time.sleep(1.2)
+        form = find_window_matching(target_pid, "Company Master")
+    if not form:
+        return {"exists": False, "code": "", "name": ""}
+
+    kids = enum_children(form)
+    find_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+    if not find_btn:
+        return {"exists": False, "code": "", "name": ""}
+    post_click(find_btn["hwnd"])
+    time.sleep(0.8)
+    popup = find_window_matching(target_pid, "Company Master - Help")
+    if not popup:
+        return {"exists": False, "code": "", "name": ""}
+
+    pk = enum_children(popup)
+    sbox = next((k for k in pk if k["cls"] == "ThunderRT6TextBox"), None)
+    fbtn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+    qbtn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
+    if not sbox or not fbtn:
+        if qbtn:
+            post_click(qbtn["hwnd"])
+        return {"exists": False, "code": "", "name": ""}
+
+    safe_set_text(sbox["hwnd"], query)
+    time.sleep(0.2)
+    post_click(fbtn["hwnd"])
+    time.sleep(0.7)
+
+    pk2 = enum_children(popup)
+    sel_btn = next((k for k in pk2 if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+    if sel_btn and sel_btn["enabled"]:
+        post_click(sel_btn["hwnd"])
+        time.sleep(0.5)
+        boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
+        ex_code = boxes[0]["text"].strip() if len(boxes) >= 1 else ""
+        ex_name = boxes[1]["text"].strip() if len(boxes) >= 2 else ""
+        if ex_code:
+            return {"exists": True, "code": ex_code, "name": ex_name}
+
+    if qbtn:
+        post_click(qbtn["hwnd"])
+        time.sleep(0.3)
+    return {"exists": False, "code": "", "name": ""}
+
+
+def find_item_in_samarth(target_pid, item_desc, packing=""):
+    import re
+    parsed = _parse_med_strict(item_desc, packing)
+    # Search using brand word + first strength (so "ABC 200" searches "ABC 200" and never stops on "ABC 100")
+    brand_tokens = [w.upper() for w in re.findall(r"[A-Za-z]+|\d+(?:\.\d+)?", str(item_desc or "")) if w.lower() not in DOSAGE_WORDS][:3]
+    query = " ".join(brand_tokens).strip() or str(item_desc or "").strip()[:20]
+
+    close_modal_form(target_pid, "Company Master")
+    form = find_window_matching(target_pid, "Item Master")
+    if not form:
+        mdi = find_mdi(target_pid)
+        if not mdi:
+            return {"exists": False, "matched_desc": "", "code": ""}
+        post_menu(mdi, MENU_IDS["item-master"])
+        time.sleep(1.3)
+        form = find_window_matching(target_pid, "Item Master")
+    if not form:
+        return {"exists": False, "matched_desc": "", "code": ""}
+
+    kids = enum_children(form)
+    find_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+    if not find_btn:
+        return {"exists": False, "matched_desc": "", "code": ""}
+    post_click(find_btn["hwnd"])
+    time.sleep(0.9)
+
+    sel = find_window_matching(target_pid, "Item Master - Help Selection")
+    if not sel:
+        return {"exists": False, "matched_desc": "", "code": ""}
+    sk = enum_children(sel)
+    boxes = [k for k in sk if k["cls"] == "ThunderRT6TextBox"]
+    lv = next((k for k in sk if k["cls"] == "ListView20WndClass"), None)
+    if len(boxes) < 2 or not lv:
+        win32api.PostMessage(sel, win32con.WM_CLOSE, 0, 0)
+        return {"exists": False, "matched_desc": "", "code": ""}
+
+    name_box = boxes[1]["hwnd"]
+    safe_set_text(name_box, query)
+    win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+    win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+    time.sleep(0.6)
+    cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+    if cnt <= 0 and parsed["words"]:
+        # Fallback: search first word only, then inspect loaded item strictly
+        safe_set_text(name_box, parsed["words"][0].upper())
+        win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+        win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+        time.sleep(0.6)
+        cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+
+    if cnt <= 0:
+        win32api.PostMessage(sel, win32con.WM_CLOSE, 0, 0)
+        time.sleep(0.3)
+        return {"exists": False, "matched_desc": "", "code": ""}
+
+    # Select first row in ListView via focus + Enter so Item Master loads the exact record, then verify strictly!
+    ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
+    bring_to_front(sel)
+    win32api.SetCursorPos((ll + 80, lt + 32))
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.15)
+    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+    time.sleep(0.6)
+    if find_window_matching(target_pid, "Item Master - Help Selection"):
+        win32api.PostMessage(sel, win32con.WM_CLOSE, 0, 0)
+        time.sleep(0.3)
+
+    form_boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
+    loaded_code = form_boxes[0]["text"].strip() if len(form_boxes) >= 1 else ""
+    loaded_desc = form_boxes[1]["text"].strip() if len(form_boxes) >= 2 else ""
+    loaded_pack = form_boxes[2]["text"].strip() if len(form_boxes) >= 3 else ""
+    if item_matches_strictly(item_desc, packing, loaded_desc, loaded_pack):
+        return {"exists": True, "matched_desc": loaded_desc, "code": loaded_code}
+    return {"exists": False, "matched_desc": "", "code": ""}
+
+
+def handle_ensure_masters(target_pid, plan, commit=False):
+    dismiss_error_popups(target_pid)
+    company_code_map = {}
+    companies_checked = []
+    companies_created = 0
+    for c in (plan.get("companies") or []):
+        cname = str(c.get("name") or "").strip()
+        ccode = str(c.get("code") or "").strip() or gen_company_code(cname)
+        found = find_company_in_samarth(target_pid, cname)
+        if found["exists"]:
+            company_code_map[cname.upper()] = found["code"]
+            companies_checked.append({"name": cname, "code": found["code"], "status": "exists"})
+        elif commit:
+            res = handle_create_company(target_pid, cname, ccode, commit=True)
+            dismiss_error_popups(target_pid)
+            if res.get("saved"):
+                companies_created += 1
+            company_code_map[cname.upper()] = ccode
+            companies_checked.append({"name": cname, "code": ccode, "status": "created" if res.get("saved") else "attempted"})
+        else:
+            company_code_map[cname.upper()] = ccode
+            companies_checked.append({"name": cname, "code": ccode, "status": "missing"})
+    close_modal_form(target_pid, "Company Master")
+
+    items_checked = []
+    items_created = 0
+    for it in (plan.get("items") or []):
+        desc = str(it.get("description") or "").strip()
+        packing = str(it.get("packing") or "").strip()
+        cname = str(it.get("company_name") or "").strip()
+        resolved_ccode = company_code_map.get(cname.upper(), str(it.get("company_code") or "").strip())
+        found = find_item_in_samarth(target_pid, desc, packing)
+        if found["exists"]:
+            items_checked.append({"description": desc, "status": "exists", "samarth_code": found["code"], "samarth_desc": found["matched_desc"]})
+        elif commit:
+            res = handle_create_item(
+                target_pid,
+                desc,
+                str(it.get("item_type") or "M - Medical"),
+                str(it.get("category") or "ETHICAL"),
+                str(it.get("manufacturer") or ""),
+                resolved_ccode,
+                packing,
+                commit=True,
+            )
+            dismiss_error_popups(target_pid)
+            if res.get("saved"):
+                items_created += 1
+            items_checked.append({"description": desc, "status": "created" if res.get("saved") else "attempted", "company_code": resolved_ccode})
+        else:
+            items_checked.append({"description": desc, "status": "missing", "company_code": resolved_ccode})
+    close_modal_form(target_pid, "Item Master")
+
+    return {
+        "ok": True,
+        "action": "ensure-masters",
+        "dry_run": not commit,
+        "companies_created": companies_created,
+        "items_created": items_created,
+        "companies": companies_checked,
+        "items": items_checked,
+        "popups": get_popups(target_pid),
+    }
+
+
 def handle_lookup_supplier(target_pid, name_hint=""):
     """Open Import Purchase Data, select supplier via F1 Help (Find -> Select), return exact Samarth code & name."""
     if not str(name_hint or "").strip():
@@ -718,9 +985,53 @@ def handle_lookup_supplier(target_pid, name_hint=""):
     }
 
 
+def inspect_find_dialog(target_pid, form_title, menu_key):
+    """Read-only probe: open a master form, click Find, dump popup controls, then Quit popup (no saves)."""
+    close_modal_form(target_pid, "Company Master")
+    close_modal_form(target_pid, "Item Master")
+    form = find_window_matching(target_pid, form_title)
+    if not form:
+        mdi = find_mdi(target_pid)
+        if not mdi:
+            raise RuntimeError("Samarth main window not found.")
+        bring_to_front(mdi)
+        post_menu(mdi, MENU_IDS[menu_key])
+        time.sleep(1.5)
+        form = find_window_matching(target_pid, form_title)
+    if not form:
+        raise RuntimeError(f"Could not locate {form_title} form.")
+    form_kids = enum_children(form)
+    form_buttons = [k["text"] for k in form_kids if k["cls"] == "ThunderRT6CommandButton"]
+    find_btn = next((k for k in form_kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+    popup_info = None
+    before_wins = set(enum_top_windows(target_pid))
+    if find_btn:
+        post_click(find_btn["hwnd"])
+        time.sleep(1.0)
+        new_wins = [w for w in enum_top_windows(target_pid) if w not in before_wins]
+        cand = new_wins[0] if new_wins else next(
+            (w for w in enum_top_windows(target_pid)
+             if win32gui.GetClassName(w) not in ("ThunderRT6MDIForm", "ThunderRT6Main") and w != form),
+            0,
+        )
+        if cand:
+            pk = enum_children(cand)
+            popup_info = {
+                "hwnd": int(cand),
+                "cls": win32gui.GetClassName(cand),
+                "title": safe_get_text(cand),
+                "controls": [{"cls": c["cls"], "text": c["text"], "enabled": c["enabled"], "w": c["width"], "h": c["height"]} for c in pk[:40]],
+            }
+            qbtn = next((c for c in pk if c["cls"] == "ThunderRT6CommandButton" and "quit" in c["text"].lower()), None)
+            if qbtn:
+                post_click(qbtn["hwnd"])
+                time.sleep(0.3)
+    return {"ok": True, "form": form_title, "form_buttons": form_buttons, "find_popup": popup_info, "popups": get_popups(target_pid)}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item", "lookup-supplier"])
+    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item", "lookup-supplier", "inspect-find", "ensure-masters"])
     parser.add_argument("--screen", choices=list(MENU_IDS.keys()), default="import")
     parser.add_argument("--csv", default="")
     parser.add_argument("--format", choices=list(FORMAT_LABELS.keys()), default="Samarth")
@@ -733,6 +1044,7 @@ def main():
     parser.add_argument("--category", default="ETHICAL")
     parser.add_argument("--manufacturer", default="")
     parser.add_argument("--packing", default="")
+    parser.add_argument("--plan-file", default="")
     parser.add_argument("--commit", action="store_true")
     args = parser.parse_args()
 
@@ -746,10 +1058,20 @@ def main():
             result = handle_check_or_import(pid, args.csv, args.format, args.supplier_code, args.supplier_name, commit=(args.action == "import-file" and args.commit))
         elif args.action == "lookup-supplier":
             result = handle_lookup_supplier(pid, args.supplier_name)
+        elif args.action == "inspect-find":
+            key = args.screen if args.screen in ("item-master", "company-master", "supplier-master") else "item-master"
+            title_map = {"item-master": "Item Master", "company-master": "Company Master", "supplier-master": "Supplier Master"}
+            result = inspect_find_dialog(pid, title_map[key], key)
         elif args.action == "create-company":
             result = handle_create_company(pid, args.company_name, args.company_code, commit=args.commit)
         elif args.action == "create-item":
             result = handle_create_item(pid, args.item_desc, args.item_type, args.category, args.manufacturer, args.company_code, args.packing, commit=args.commit)
+        elif args.action == "ensure-masters":
+            if not args.plan_file:
+                raise RuntimeError("--plan-file is required.")
+            with open(args.plan_file, "r", encoding="utf-8") as fh:
+                plan_data = json.load(fh)
+            result = handle_ensure_masters(pid, plan_data, commit=args.commit)
         else:
             raise RuntimeError(f"Unsupported action: {args.action}")
         print(json.dumps(result), flush=True)

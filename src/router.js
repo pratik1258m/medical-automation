@@ -26,6 +26,7 @@ const {
   getInvoiceCsvText,
   approveAndExportInvoice,
   resolveDistributorForInvoice,
+  ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
   testGmailConnection,
@@ -533,6 +534,13 @@ function createRequestHandler({ openwa }) {
         return sendJson(res, 200, result);
       }
 
+      if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/ensure-masters')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/ensure-masters'.length));
+        const b = await readJsonBody(req);
+        const out = await ensureSamarthMastersForInvoice(invoiceId, { commit: Boolean(b.commit) });
+        return sendJson(res, out.ok ? 200 : 500, out);
+      }
+
       if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/samarth-import')) {
         const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/samarth-import'.length));
         const b = await readJsonBody(req);
@@ -989,6 +997,12 @@ function createRequestHandler({ openwa }) {
 
         if (req.method === 'GET' && pathname === '/api/samarth/ui/inspect') {
           const out = usePython ? await callPy(['inspect']) : await callPs(['-Action', 'inspect']);
+          return sendJson(res, out.ok ? 200 : 500, out);
+        }
+        if (req.method === 'GET' && pathname === '/api/samarth/ui/inspect-find') {
+          if (!usePython) return sendJson(res, 400, { ok: false, error: 'Python samarth_automator.py is required.' });
+          const screen = String(parsedUrl.searchParams.get('screen') || 'item-master');
+          const out = await callPy(['inspect-find', '--screen', screen]);
           return sendJson(res, out.ok ? 200 : 500, out);
         }
         if (req.method === 'POST' && pathname === '/api/samarth/ui/open') {

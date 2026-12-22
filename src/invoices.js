@@ -830,6 +830,39 @@ function resolveDistributorForInvoice(row) {
   return null;
 }
 
+async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {}) {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'Samarth desktop UI automation is only available on Windows.' };
+  }
+  const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
+  const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
+  if (!pyBin || !fs.existsSync(pyPath)) {
+    return { ok: false, error: 'Python samarth_automator.py not found on this PC.' };
+  }
+  const plan = buildSamarthMasterPlan(invoiceId);
+  const tmpPlan = path.join(INVOICE_EXPORT_DIR, `.samarth-plan-${process.pid}-${Date.now()}.json`);
+  fs.writeFileSync(tmpPlan, JSON.stringify(plan), 'utf8');
+  try {
+    const pyArgs = [pyPath, 'ensure-masters', '--plan-file', tmpPlan];
+    if (commit) pyArgs.push('--commit');
+    const out = await new Promise((resolve) => {
+      execFile(pyBin, pyArgs, { timeout: 120000, windowsHide: true }, (err, stdout, stderr) => {
+        try {
+          resolve(JSON.parse(String(stdout || '').trim()));
+        } catch {
+          resolve({ ok: false, error: err?.killed ? 'Timed out checking/creating Samarth masters.' : (String(stderr || '').trim() || err?.message || 'No output') });
+        }
+      });
+    });
+    if (out.ok) {
+      logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)`);
+    }
+    return out;
+  } finally {
+    try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ }
+  }
+}
+
 async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPathOverride = '' } = {}) {
   const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
   if (!row) throw new GatewayError('Invoice not found', 404, 'NOT_FOUND');
@@ -844,6 +877,11 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
   if (!pyBin || !fs.existsSync(pyPath)) {
     return { triggered: false, ok: false, error: 'Python samarth_automator.py not found on this PC.' };
+  }
+  // When importing into Samarth, automatically check & create any missing Company/Item Masters first.
+  let mastersResult = null;
+  if (commit) {
+    mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true }).catch((e) => ({ ok: false, error: e.message }));
   }
   // Exported files written by approveAndExportInvoice() are always normalized to Samarth 37-column CSV format.
   const samarthFormat = 'Samarth';
@@ -907,6 +945,7 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   } else {
     logActivity('SamarthUI', 'warn', `Could not run GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`);
   }
+  if (mastersResult) samarthUi.masters = mastersResult;
   return samarthUi;
 }
 
@@ -1332,6 +1371,7 @@ module.exports = {
   getInvoiceCsvText,
   approveAndExportInvoice,
   resolveDistributorForInvoice,
+  ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   testGmailConnection,
   syncGmailInvoices,
