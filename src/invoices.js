@@ -3,10 +3,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
 const { ImapFlow } = require('imapflow');
 const { simpleParser } = require('mailparser');
 const {
   PORT,
+  ROOT_DIR,
   INVOICE_EXPORT_DIR,
   LATEST_EXPORT_PATH,
   GatewayError,
@@ -848,6 +850,37 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
     }
   }
 
+  // Automatically bring GST Retail Chemist to front, open Import Purchase Data, select CSV format, fill path, and run Check file.
+  let samarthUi = { triggered: false };
+  if (process.platform === 'win32' && writtenToSamarthDir) {
+    const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
+    const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
+    if (pyBin && fs.existsSync(pyPath)) {
+      const rawHdrs = String(row.raw_headers_json || '').toLowerCase();
+      const samarthFormat = (rawHdrs.includes('invoice number') && rawHdrs.includes('product name')) ? 'CGMktg' : 'Samarth';
+      samarthUi = await new Promise((resolve) => {
+        execFile(
+          pyBin,
+          [pyPath, 'check-file', '--csv', finalExportPath, '--format', samarthFormat],
+          { timeout: 25000, windowsHide: true },
+          (err, stdout, stderr) => {
+            try {
+              const parsed = JSON.parse(String(stdout || '').trim());
+              resolve({ triggered: true, format: samarthFormat, ...parsed });
+            } catch {
+              resolve({ triggered: true, ok: false, format: samarthFormat, error: err ? err.message : String(stderr || stdout || 'No output') });
+            }
+          }
+        );
+      });
+      if (samarthUi.ok) {
+        logActivity('SamarthUI', 'success', `Opened Import Purchase Data in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, ready=${samarthUi.import_enabled})`);
+      } else {
+        logActivity('SamarthUI', 'warn', `Could not auto-open GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`);
+      }
+    }
+  }
+
   return {
     ok: true,
     already_exported: false,
@@ -855,6 +888,7 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
     exported_csv_path: finalExportPath,
     written_to_samarth_dir: writtenToSamarthDir,
     folder_note: folderNote,
+    samarth_ui: samarthUi,
   };
 }
 

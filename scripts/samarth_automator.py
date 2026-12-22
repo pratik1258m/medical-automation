@@ -270,10 +270,22 @@ def get_import_fields(dlg):
     }
 
 
+def bring_to_front(hwnd):
+    try:
+        if user32.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        else:
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
 def open_screen(target_pid, screen):
     mdi = find_mdi(target_pid)
     if not mdi:
         raise RuntimeError("Samarth main window (ThunderRT6MDIForm) not found.")
+    bring_to_front(mdi)
     menu_id = MENU_IDS[screen]
     post_menu(mdi, menu_id)
     time.sleep(1.5)
@@ -296,9 +308,11 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, commit=Fals
     import os
     if not csv_path or not os.path.isfile(csv_path):
         raise RuntimeError(f"CSV file not found: {csv_path}")
+    mdi = find_mdi(target_pid)
+    if mdi:
+        bring_to_front(mdi)
     dlg = find_window_matching(target_pid, "Import purchase data")
     if not dlg:
-        mdi = find_mdi(target_pid)
         if not mdi:
             raise RuntimeError("Samarth main window not found.")
         post_menu(mdi, MENU_IDS["import"])
@@ -309,6 +323,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, commit=Fals
                 break
     if not dlg:
         raise RuntimeError("Could not open Import purchase data dialog.")
+    bring_to_front(dlg)
 
     ui = get_import_fields(dlg)
     if len(ui["boxes"]) < 6:
