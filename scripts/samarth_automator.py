@@ -338,16 +338,27 @@ def close_modal_form(target_pid, title_needle, timeout_sec=3.0):
     return not bool(find_window_matching(target_pid, title_needle))
 
 
+def ensure_no_modal_open(target_pid):
+    """Close any Samarth Help/modal dialogs before opening a non-modal MDI child (prevents VB6 Error 401)."""
+    for needle in ("Company Master - Help", "Supplier Master - Help", "Item Master - Help Selection", "Import purchase data"):
+        if find_window_matching(target_pid, needle):
+            close_modal_form(target_pid, needle)
+    if get_popups(target_pid):
+        return False
+    for needle in ("Company Master - Help", "Supplier Master - Help", "Item Master - Help Selection", "Import purchase data"):
+        if find_window_matching(target_pid, needle):
+            return False
+    return True
+
+
 def open_screen(target_pid, screen):
     popups = get_popups(target_pid)
     if popups:
         msg = " ".join(popups[0].get("texts") or []).strip() or popups[0].get("title") or "Modal popup open"
         return {"ok": False, "error": f"Close the open Samarth dialog first: {msg}", "popups": popups}
-    # VB6 Error 401 happens if a non-modal MDI screen is opened while modal "Import purchase data" is still open.
-    if screen != "import" and find_window_matching(target_pid, "Import purchase data"):
-        if not close_modal_form(target_pid, "Import purchase data"):
-            popups = get_popups(target_pid)
-            return {"ok": False, "error": "Could not close modal Import purchase data dialog before opening screen.", "popups": popups}
+    # VB6 Error 401 happens if a non-modal MDI screen is opened while any modal/help dialog is still open.
+    if screen != "import" and not ensure_no_modal_open(target_pid):
+        return {"ok": False, "error": "Could not close open modal dialog before opening screen.", "popups": get_popups(target_pid)}
     mdi = find_mdi(target_pid)
     if not mdi:
         raise RuntimeError("Samarth main window (ThunderRT6MDIForm) not found.")
@@ -743,7 +754,8 @@ def _parse_med_strict(desc, packing=""):
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
     vols = sorted(set(f"{float(m.group(1)):g}{m.group(2).lower()}" for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(ml|gm|l)\b", raw)))
     units = sorted(set(("mcg" if m.group(2).lower() in ("ug", "microgram") else m.group(2).lower()) for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(mcg|ug|microgram|mg|gm|g|ml|iu|l)\b", raw)))
-    cleaned = re.sub(r"\b\d+\s*[*x×]\s*\d+\b", " ", raw)
+    cleaned = re.sub(r"\(\s*\d+\s*\)", " ", raw)
+    cleaned = re.sub(r"\b\d+\s*[*x×]\s*\d+\b", " ", cleaned)
     cleaned = re.sub(r"\b\d+\s*'?\s*s\b", " ", cleaned)
     cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*(?:ml|gm|l)\b", " ", cleaned)
     cleaned = re.sub(r"[^a-z0-9.]+", " ", cleaned).strip()
@@ -797,6 +809,8 @@ def find_company_in_samarth(target_pid, company_name):
     if not query:
         return {"exists": False, "code": "", "name": ""}
 
+    if not ensure_no_modal_open(target_pid):
+        return {"exists": False, "code": "", "name": ""}
     close_modal_form(target_pid, "Item Master")
     form = find_window_matching(target_pid, "Company Master")
     if not form:
@@ -857,6 +871,8 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
     brand_tokens = [w.upper() for w in re.findall(r"[A-Za-z]+|\d+(?:\.\d+)?", str(item_desc or "")) if w.lower() not in DOSAGE_WORDS][:3]
     query = " ".join(brand_tokens).strip() or str(item_desc or "").strip()[:20]
 
+    if not ensure_no_modal_open(target_pid):
+        return {"exists": False, "matched_desc": "", "code": ""}
     close_modal_form(target_pid, "Company Master")
     form = find_window_matching(target_pid, "Item Master")
     if not form:
@@ -904,25 +920,46 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
         close_modal_form(target_pid, "Item Master - Help Selection")
         return {"exists": False, "matched_desc": "", "code": ""}
 
-    # Select first row in ListView via focus + Enter so Item Master loads the exact record, then verify strictly!
+    # Check up to 5 candidate rows in ListView so a variant (e.g. CETCIP D) doesn't hide an exact match (CETCIP TAB).
     ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
-    bring_to_front(sel)
-    win32api.SetCursorPos((ll + 80, lt + 32))
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-    time.sleep(0.15)
-    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
-    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
-    time.sleep(0.6)
-    if find_window_matching(target_pid, "Item Master - Help Selection"):
-        close_modal_form(target_pid, "Item Master - Help Selection")
-
-    form_boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
-    loaded_code = form_boxes[0]["text"].strip() if len(form_boxes) >= 1 else ""
-    loaded_desc = form_boxes[1]["text"].strip() if len(form_boxes) >= 2 else ""
-    loaded_pack = form_boxes[2]["text"].strip() if len(form_boxes) >= 3 else ""
-    if item_matches_strictly(item_desc, packing, loaded_desc, loaded_pack):
-        return {"exists": True, "matched_desc": loaded_desc, "code": loaded_code}
+    max_rows = min(cnt, 5)
+    for row_idx in range(max_rows):
+        if row_idx > 0:
+            # Re-open Help Selection for the next row
+            if get_popups(target_pid):
+                break
+            post_click(find_btn["hwnd"])
+            time.sleep(0.7)
+            sel = find_window_matching(target_pid, "Item Master - Help Selection")
+            if not sel:
+                break
+            sk2 = enum_children(sel)
+            boxes2 = [k for k in sk2 if k["cls"] == "ThunderRT6TextBox"]
+            lv2 = next((k for k in sk2 if k["cls"] == "ListView20WndClass"), None)
+            if len(boxes2) < 2 or not lv2:
+                close_modal_form(target_pid, "Item Master - Help Selection")
+                break
+            safe_set_text(boxes2[1]["hwnd"], query)
+            win32api.PostMessage(boxes2[1]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32api.PostMessage(boxes2[1]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+            time.sleep(0.45)
+            ll, lt, lr, lb = win32gui.GetWindowRect(lv2["hwnd"])
+        bring_to_front(sel)
+        win32api.SetCursorPos((ll + 80, lt + 26 + row_idx * 18))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.15)
+        win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.55)
+        if find_window_matching(target_pid, "Item Master - Help Selection"):
+            close_modal_form(target_pid, "Item Master - Help Selection")
+        form_boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
+        loaded_code = form_boxes[0]["text"].strip() if len(form_boxes) >= 1 else ""
+        loaded_desc = form_boxes[1]["text"].strip() if len(form_boxes) >= 2 else ""
+        loaded_pack = form_boxes[2]["text"].strip() if len(form_boxes) >= 3 else ""
+        if item_matches_strictly(item_desc, packing, loaded_desc, loaded_pack):
+            return {"exists": True, "matched_desc": loaded_desc, "code": loaded_code}
     return {"exists": False, "matched_desc": "", "code": ""}
 
 
