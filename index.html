@@ -176,8 +176,9 @@
     </nav>
     <button type="button" @click="go('whatsapp')"
       class="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-sm text-left">
-      <span class="w-2.5 h-2.5 rounded-full shrink-0" :class="waOk() ? 'bg-emerald-400' : 'bg-amber-400'"></span>
-      <span x-text="waOk() ? 'WhatsApp connected' : 'WhatsApp not connected'"></span>
+      <span class="w-2.5 h-2.5 rounded-full shrink-0"
+        :class="waOk() ? 'bg-emerald-400' : waState() === 'AUTHENTICATING' ? 'bg-sky-400 animate-pulse' : waState() === 'STARTING' ? 'bg-amber-400 animate-pulse' : 'bg-amber-400'"></span>
+      <span x-text="waSidebarLabel()"></span>
     </button>
   </aside>
 
@@ -748,61 +749,130 @@
     </section>
 
     <!-- ===== WHATSAPP ===== -->
-    <section x-show="route === 'whatsapp'" class="space-y-6 max-w-2xl">
-      <h1 class="h text-3xl font-extrabold">WhatsApp</h1>
+    <section x-show="route === 'whatsapp'" class="space-y-5 max-w-2xl">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h1 class="h text-3xl font-extrabold">WhatsApp</h1>
+        <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold"
+          :class="waOk() ? 'bg-emerald-100 text-emerald-800' : waState() === 'AUTHENTICATING' ? 'bg-sky-100 text-sky-800' : waState() === 'QR_READY' ? 'bg-amber-100 text-amber-800' : waState() === 'STARTING' ? 'bg-amber-100 text-amber-800' : waState() === 'ERROR' || waState() === 'DISCONNECTED' ? 'bg-rose-100 text-rose-800' : 'bg-fog text-ink/70'">
+          <span class="w-2 h-2 rounded-full"
+            :class="waOk() ? 'bg-emerald-500' : waState() === 'AUTHENTICATING' ? 'bg-sky-500 animate-pulse' : waState() === 'STARTING' ? 'bg-amber-500 animate-pulse' : waState() === 'QR_READY' ? 'bg-amber-500' : waState() === 'ERROR' || waState() === 'DISCONNECTED' ? 'bg-rose-500' : 'bg-ink/40'"></span>
+          <span x-text="waBadgeLabel()"></span>
+        </span>
+      </div>
+
+      <!-- Clear 4-step flow indicator -->
+      <ol class="grid grid-cols-4 gap-2 text-xs font-semibold" aria-label="WhatsApp connection steps">
+        <template x-for="st in waSteps()" :key="st.n">
+          <li class="rounded-xl px-2.5 py-2 border text-center transition-colors"
+            :class="st.state === 'done' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : st.state === 'active' ? 'bg-ink text-white border-ink' : 'bg-white border-ink/10 text-ink/45'">
+            <span x-text="(st.state === 'done' ? '✓ ' : st.n + '. ') + st.label"></span>
+          </li>
+        </template>
+      </ol>
+
       <div class="pane flex flex-col sm:flex-row items-center gap-6">
         <div class="w-56 h-56 rounded-2xl bg-fog grid place-items-center p-3 shrink-0 text-center text-sm text-ink/70">
+          <!-- Connected -->
           <template x-if="waOk()">
-            <div>
+            <div class="space-y-1">
               <div class="h text-5xl text-mint">✓</div>
-              <div class="font-bold text-lg mt-1">Connected</div>
-              <div class="font-mono text-xs" x-text="health.openwa?.hostNumber ? '+' + health.openwa.hostNumber : ''">
-              </div>
+              <div class="font-bold text-lg text-ink">Connected</div>
+              <div class="font-mono text-xs text-ink/60" x-text="health.openwa?.hostNumber ? '+' + health.openwa.hostNumber : ''"></div>
             </div>
           </template>
-          <template x-if="!waOk() && health.openwa?.qrDataUrl"><img :src="health.openwa.qrDataUrl"
-              alt="WhatsApp QR code" class="w-48 h-48 object-contain" /></template>
-          <template x-if="!waOk() && !health.openwa?.qrDataUrl && safeSvg(health.openwa?.qrSvg)">
-            <div class="w-48 h-48 [&_svg]:w-full [&_svg]:h-full" x-html="safeSvg(health.openwa?.qrSvg)"></div>
+          <!-- QR Ready -->
+          <template x-if="waHasQr() && !waOk() && health.openwa?.qrDataUrl">
+            <img :src="health.openwa.qrDataUrl" alt="WhatsApp QR code" class="w-48 h-48 object-contain rounded-lg" />
           </template>
-          <template x-if="!waOk() && !health.openwa?.qrDataUrl && !safeSvg(health.openwa?.qrSvg)">
-            <div class="space-y-1">
-              <div class="font-semibold"
-                x-text="health.openwa?.status === 'STARTING' ? 'Starting WhatsApp…' : health.openwa?.status === 'AUTHENTICATING' ? ('Linking… ' + (health.openwa?.loadingPercent || 0) + '%') : health.openwa?.status === 'ERROR' ? 'Startup failed' : health.openwa?.status === 'DISCONNECTED' ? 'Logged out' : 'Press Connect to show the QR code.'">
+          <template x-if="waHasQr() && !waOk() && !health.openwa?.qrDataUrl && safeSvg(health.openwa?.qrSvg)">
+            <div class="w-48 h-48 [&_svg]:w-full [&_svg]:h-full rounded-lg overflow-hidden" x-html="safeSvg(health.openwa?.qrSvg)"></div>
+          </template>
+          <!-- Starting (generating QR or restoring saved login) -->
+          <template x-if="!waOk() && !waHasQr() && waState() === 'STARTING'">
+            <div class="space-y-2.5 px-2 w-full">
+              <div class="w-9 h-9 mx-auto rounded-full border-[3px] border-ink/15 border-t-ink animate-spin"></div>
+              <div class="font-bold text-ink" x-text="waIsRestore() ? 'Restoring saved login…' : 'Generating QR code…'"></div>
+              <div class="font-mono text-base font-extrabold text-ink tabular-nums" x-text="fmtSec(waStartElapsed())"></div>
+              <div class="w-full h-1.5 rounded-full bg-ink/10 overflow-hidden">
+                <div class="h-full bg-coral rounded-full transition-all duration-1000"
+                  :style="'width:' + Math.min(95, Math.max(8, Math.round((waStartElapsed() / 55) * 100))) + '%'"></div>
               </div>
-              <div class="text-xs text-ink/50"
-                x-show="health.openwa?.status === 'STARTING'"
-                x-text="health.openwa?.startingAt ? ('Elapsed ' + Math.max(0, Math.round((Date.now() - Date.parse(health.openwa.startingAt))/1000)) + 's (may take ~45s on 4 GB PC)') : 'Loading WhatsApp Web…'">
+              <div class="text-[11px] text-ink/55" x-text="waStartHint()"></div>
+            </div>
+          </template>
+          <!-- Authenticating / Connecting device after scan -->
+          <template x-if="!waOk() && !waHasQr() && waState() === 'AUTHENTICATING'">
+            <div class="space-y-2.5 px-2 w-full">
+              <div class="w-9 h-9 mx-auto rounded-full border-[3px] border-sky-200 border-t-sky-600 animate-spin"></div>
+              <div class="font-bold text-sky-900">Connecting device…</div>
+              <div class="font-mono text-base font-extrabold text-sky-900 tabular-nums"
+                x-text="(health.openwa?.loadingPercent ? health.openwa.loadingPercent + '% · ' : '') + fmtSec(waAuthElapsed())"></div>
+              <div class="w-full h-1.5 rounded-full bg-sky-100 overflow-hidden">
+                <div class="h-full bg-sky-600 rounded-full transition-all duration-500"
+                  :style="'width:' + Math.max(15, Math.min(100, health.openwa?.loadingPercent || 20)) + '%'"></div>
               </div>
-              <div class="text-xs text-ink/50"
-                x-show="health.openwa?.status === 'AUTHENTICATING'"
-                x-text="health.openwa?.loadingMessage || 'Syncing chats…'">
-              </div>
+              <div class="text-[11px] text-ink/60">Scan received! Finishing sync — don’t click Reset.</div>
+            </div>
+          </template>
+          <!-- Idle / Error / Disconnected -->
+          <template x-if="!waOk() && !waHasQr() && waState() !== 'STARTING' && waState() !== 'AUTHENTICATING'">
+            <div class="space-y-1.5 px-2">
+              <div class="text-2xl" x-text="waState() === 'ERROR' ? '⚠️' : waState() === 'DISCONNECTED' ? '🔌' : '📱'"></div>
+              <div class="font-bold text-ink"
+                x-text="waState() === 'ERROR' ? 'Connection failed' : waState() === 'DISCONNECTED' ? 'Device logged out' : 'Not connected'"></div>
+              <div class="text-xs text-ink/55"
+                x-text="health.openwa?.hasSavedSession ? 'Saved login found — click Reconnect.' : 'Click Generate QR Code to start.'"></div>
             </div>
           </template>
         </div>
-        <div class="space-y-4 flex-1">
-          <p class="text-ink/70">Sends Pharmarack Cart-Ready summaries to your pharmacy’s WhatsApp and receives distributor rate sheets.</p>
-          <ol class="space-y-1.5 font-medium" x-show="!waOk()">
-            <li>1. Open WhatsApp on the pharmacy phone</li>
-            <li>2. Tap Linked devices, then Link a device</li>
-            <li>3. Scan the code</li>
-          </ol>
+
+        <div class="space-y-4 flex-1 w-full">
+          <p class="text-ink/70 text-sm">Sends Pharmarack Cart-Ready summaries to your pharmacy’s WhatsApp and receives distributor rate sheets.</p>
+
+          <!-- Dynamic status message matching the current stage -->
+          <div x-show="waState() === 'STARTING'" class="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-sm text-amber-900">
+            <strong x-text="waIsRestore() ? 'Restoring saved WhatsApp session' : 'Preparing a fresh QR code'"></strong>
+            <span class="block text-xs text-amber-800/80 mt-0.5 tabular-nums"
+              x-text="'Running for ' + waStartElapsed() + 's · Usually takes 30–60s on this PC.'"></span>
+          </div>
+
+          <div x-show="waState() === 'QR_READY'" class="space-y-2.5">
+            <ol class="space-y-1 text-sm font-medium">
+              <li>1. Open WhatsApp on the <strong>other</strong> pharmacy phone</li>
+              <li>2. Tap <strong>Linked devices → Link a device</strong></li>
+              <li>3. Scan the QR code on the left</li>
+            </ol>
+            <div class="rounded-xl border px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 tabular-nums"
+              :class="waQrLeft() <= 30 ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-fog border-ink/10 text-ink/70'">
+              <span x-text="waQrLeft() > 0 ? ('QR valid for ' + waQrLeft() + 's') : 'Refreshing QR automatically…'"></span>
+              <span class="text-[11px] font-normal opacity-80" x-text="'Shown ' + waQrElapsed() + 's ago'"></span>
+            </div>
+          </div>
+
+          <div x-show="waState() === 'AUTHENTICATING'" class="rounded-xl bg-sky-50 border border-sky-200 px-3.5 py-2.5 text-sm text-sky-900">
+            <strong>Your phone is linking now — please wait.</strong>
+            <span class="block text-xs text-sky-800/80 mt-0.5 tabular-nums"
+              x-text="'Elapsed ' + waAuthElapsed() + 's' + (health.openwa?.loadingMessage ? ' · ' + health.openwa.loadingMessage : '') + ' · First sync can take up to 2 minutes.'"></span>
+          </div>
+
           <p x-show="waOk()" class="font-semibold text-mint">All set. You can send orders now.</p>
+
+          <p x-show="health.openwa?.lastError && !waOk() && waState() !== 'STARTING' && waState() !== 'AUTHENTICATING'"
+            class="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-sm font-medium text-rose-800"
+            x-text="health.openwa?.lastError"></p>
+
           <div class="flex flex-wrap gap-2">
-            <button type="button" class="btn b-coral" x-show="!waOk() && health.openwa?.status !== 'STARTING' && health.openwa?.status !== 'AUTHENTICATING'"
-              :disabled="Boolean(busy.wa)" @click="waCtl('start')">Connect</button>
+            <button type="button" class="btn b-coral"
+              x-show="!waOk() && waState() !== 'STARTING' && waState() !== 'AUTHENTICATING' && waState() !== 'QR_READY'"
+              :disabled="Boolean(busy.wa)" @click="waCtl('start')"
+              x-text="busy.wa ? 'Starting…' : health.openwa?.hasSavedSession ? 'Reconnect saved login' : 'Generate QR Code'"></button>
             <button type="button" class="btn b-line" x-show="!waOk()"
-              :disabled="Boolean(busy.wa) || health.openwa?.status === 'STARTING' || health.openwa?.status === 'AUTHENTICATING'"
+              :disabled="Boolean(busy.wa) || waState() === 'STARTING' || waState() === 'AUTHENTICATING'"
               @click="waCtl('reset-qr')"
-              x-text="busy.wa ? 'Resetting…' : (health.openwa?.status === 'STARTING' || health.openwa?.status === 'AUTHENTICATING') ? 'Loading…' : 'New QR / Reset'"></button>
+              x-text="busy.wa ? 'Resetting…' : waState() === 'STARTING' ? (waIsRestore() ? 'Restoring…' : 'Generating QR…') : waState() === 'AUTHENTICATING' ? 'Connecting…' : waState() === 'QR_READY' ? 'Refresh QR' : 'New QR / Reset'"></button>
             <button type="button" class="btn b-line" x-show="waOk()"
               :disabled="Boolean(busy.wa)" @click="waCtl('stop')">Disconnect</button>
           </div>
-          <p x-show="health.openwa?.status === 'QR_READY' && health.openwa?.qrAgeSec > 90" class="text-xs font-semibold text-amber-700"
-            x-text="'QR is ' + health.openwa.qrAgeSec + 's old — auto-refreshing shortly, or click New QR / Reset.'"></p>
-          <p x-show="health.openwa?.lastError" class="text-sm font-semibold text-coral"
-            x-text="health.openwa?.lastError"></p>
         </div>
       </div>
     </section>
@@ -938,7 +1008,7 @@
     function app() {
       return {
         route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false, logFilter: 'all', modalOpener: null,
-        fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '',
+        fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '', nowMs: Date.now(),
         busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invAction: false },
         extReady: false,
         prStatus: {},
@@ -966,9 +1036,12 @@
           window.addEventListener('unhandledrejection', (e) => { this.say(e.reason && e.reason.message ? e.reason.message : 'Something went wrong. Please try again.', 'error'); e.preventDefault(); });
           await this.refresh();
           setInterval(() => this.poll(), 5000);
+          setInterval(() => {
+            if (this.route === 'whatsapp' || ['STARTING', 'QR_READY', 'AUTHENTICATING'].includes(this.health.openwa?.status)) this.nowMs = Date.now();
+          }, 1000);
           setInterval(async () => {
             const s = this.health.openwa?.status;
-            if (s === 'STARTING' || s === 'QR_READY') { try { this.health = { ...this.health, openwa: await this.api('/api/wa/status') }; } catch { } }
+            if (s === 'STARTING' || s === 'QR_READY' || s === 'AUTHENTICATING') { try { this.health = { ...this.health, openwa: await this.api('/api/wa/status') }; } catch { } }
           }, 2000);
         },
         fromHash() { const h = location.hash.replace(/^#\/?/, ''); this.route = this.tabs.some(t => t.id === h) ? h : 'home'; },
@@ -1054,6 +1127,74 @@
         },
 
         waOk() { return this.health.openwa?.status === 'CONNECTED'; },
+        waState() { return this.health.openwa?.status || 'STOPPED'; },
+        waHasQr() { return this.waState() === 'QR_READY' && Boolean(this.health.openwa?.qrDataUrl || this.safeSvg(this.health.openwa?.qrSvg)); },
+        waIsRestore() { return this.health.openwa?.startingMode === 'restore' || (!this.health.openwa?.startingMode && Boolean(this.health.openwa?.hasSavedSession)); },
+        waElapsed(iso) { const t = Date.parse(iso || ''); return Number.isFinite(t) ? Math.max(0, Math.floor((this.nowMs - t) / 1000)) : 0; },
+        waStartElapsed() { return this.waElapsed(this.health.openwa?.startingAt); },
+        waAuthElapsed() { return this.waElapsed(this.health.openwa?.authStartedAt || this.health.openwa?.startingAt); },
+        waQrElapsed() { return this.health.openwa?.qrUpdatedAt ? this.waElapsed(this.health.openwa.qrUpdatedAt) : (this.health.openwa?.qrAgeSec || 0); },
+        waQrLeft() { return Math.max(0, 150 - this.waQrElapsed()); },
+        fmtSec(s) { const n = Math.max(0, Math.floor(Number(s) || 0)); return String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0'); },
+        waStartHint() {
+          const e = this.waStartElapsed();
+          if (e < 12) return 'Launching headless Chrome…';
+          if (e < 35) return 'Loading WhatsApp Web…';
+          if (e < 70) return 'Almost ready (normal on 4 GB PC)…';
+          return 'Taking longer than usual — please wait.';
+        },
+        waSidebarLabel() {
+          const s = this.waState();
+          if (s === 'CONNECTED') return 'WhatsApp connected';
+          if (s === 'AUTHENTICATING') return 'Connecting WhatsApp…';
+          if (s === 'STARTING') return this.waIsRestore() ? 'Restoring WhatsApp…' : 'Generating WA QR…';
+          if (s === 'QR_READY') return 'Scan WhatsApp QR';
+          return 'WhatsApp not connected';
+        },
+        waBadgeLabel() {
+          const s = this.waState();
+          if (s === 'CONNECTED') return 'Connected';
+          if (s === 'AUTHENTICATING') return 'Connecting device · ' + this.fmtSec(this.waAuthElapsed());
+          if (s === 'STARTING') return (this.waIsRestore() ? 'Restoring login · ' : 'Generating QR · ') + this.fmtSec(this.waStartElapsed());
+          if (s === 'QR_READY') return this.waQrLeft() > 0 ? ('Scan QR · ' + this.waQrLeft() + 's left') : 'Refreshing QR…';
+          if (s === 'ERROR') return 'Connection failed';
+          if (s === 'DISCONNECTED') return 'Logged out';
+          return 'Not connected';
+        },
+        waSteps() {
+          const s = this.waState();
+          const restore = this.waIsRestore();
+          if (s === 'CONNECTED') return [
+            { n: 1, label: restore ? 'Restore login' : 'Generate QR', state: 'done' },
+            { n: 2, label: restore ? 'Profile found' : 'Scan QR', state: 'done' },
+            { n: 3, label: 'Connect device', state: 'done' },
+            { n: 4, label: 'Connected', state: 'done' },
+          ];
+          if (s === 'AUTHENTICATING') return [
+            { n: 1, label: restore ? 'Restore login' : 'Generate QR', state: 'done' },
+            { n: 2, label: restore ? 'Profile found' : 'Scan QR', state: 'done' },
+            { n: 3, label: 'Connecting', state: 'active' },
+            { n: 4, label: 'Connected', state: 'todo' },
+          ];
+          if (s === 'QR_READY') return [
+            { n: 1, label: 'Generate QR', state: 'done' },
+            { n: 2, label: 'Scan QR', state: 'active' },
+            { n: 3, label: 'Connect device', state: 'todo' },
+            { n: 4, label: 'Connected', state: 'todo' },
+          ];
+          if (s === 'STARTING') return [
+            { n: 1, label: restore ? 'Restoring' : 'Generating QR', state: 'active' },
+            { n: 2, label: restore ? 'Verify login' : 'Scan QR', state: 'todo' },
+            { n: 3, label: 'Connect device', state: 'todo' },
+            { n: 4, label: 'Connected', state: 'todo' },
+          ];
+          return [
+            { n: 1, label: 'Start / QR', state: 'todo' },
+            { n: 2, label: 'Scan QR', state: 'todo' },
+            { n: 3, label: 'Connect device', state: 'todo' },
+            { n: 4, label: 'Connected', state: 'todo' },
+          ];
+        },
         prStatusLabel() {
           if (this.prStatus.connected) return 'Connected';
           if (this.prStatus.auth_status === 'EXPIRED') return 'Login expired';

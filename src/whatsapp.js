@@ -96,6 +96,8 @@ class OpenWAManager {
       qrDataUrl: null,
       qrUpdatedAt: null,
       startingAt: null,
+      startingMode: null,
+      authStartedAt: null,
       loadingPercent: 0,
       loadingMessage: '',
       hostNumber: null,
@@ -201,6 +203,8 @@ class OpenWAManager {
     this.startGeneration += 1;
     this.state.status = 'STARTING';
     this.state.startingAt = nowIstIso();
+    this.state.startingMode = 'qr';
+    this.state.authStartedAt = null;
     this.state.qrRaw = null;
     this.state.qrSvg = null;
     this.state.qrDataUrl = null;
@@ -242,9 +246,11 @@ class OpenWAManager {
     const qrAgeSec = this.state.qrUpdatedAt
       ? Math.max(0, Math.round((Date.now() - Date.parse(this.state.qrUpdatedAt)) / 1000))
       : null;
+    const qrRefreshInSec = qrAgeSec === null ? null : Math.max(0, 150 - qrAgeSec);
     return {
       ...this.state,
       qrAgeSec,
+      qrRefreshInSec,
       hasSavedSession: this.hasPersistedSession(),
     };
   }
@@ -483,6 +489,8 @@ class OpenWAManager {
     this.clearStartupWatch();
     this.state.status = 'STARTING';
     this.state.startingAt = nowIstIso();
+    this.state.startingMode = hadSavedSession ? 'restore' : 'qr';
+    this.state.authStartedAt = null;
     this.state.loadingPercent = 0;
     this.state.loadingMessage = '';
     this.state.lastError = null;
@@ -588,6 +596,7 @@ class OpenWAManager {
             if (self.startGeneration !== myGen || !self.desiredActive) return;
             self.clearStartupWatch();
             self.state.status = 'AUTHENTICATING';
+            if (!self.state.authStartedAt) self.state.authStartedAt = nowIstIso();
             self.state.loadingPercent = Math.max(0, Math.min(100, Number(percent || 0)));
             self.state.loadingMessage = String(message || 'Syncing chats…').slice(0, 80);
             self.state.qrRaw = null;
@@ -608,6 +617,7 @@ class OpenWAManager {
             if (self.startGeneration !== myGen) return;
             self.clearStartupWatch();
             self.state.status = 'AUTHENTICATING';
+            if (!self.state.authStartedAt) self.state.authStartedAt = nowIstIso();
             self.state.qrRaw = null;
             self.state.qrSvg = null;
             self.state.qrDataUrl = null;
@@ -747,6 +757,12 @@ class OpenWAManager {
         this.state.qrRaw = null;
         this.state.qrSvg = null;
         this.state.qrDataUrl = null;
+        this.state.qrUpdatedAt = null;
+        this.state.startingAt = null;
+        this.state.startingMode = null;
+        this.state.authStartedAt = null;
+        this.state.loadingPercent = 0;
+        this.state.loadingMessage = '';
         this.state.hostNumber = wwebClient.info?.wid?.user || null;
         logActivity('OpenWA', 'success', 'WhatsApp Web session connected (persistent LocalAuth active)', { hostNumber: this.state.hostNumber });
 
@@ -862,6 +878,11 @@ class OpenWAManager {
     this.state.qrSvg = null;
     this.state.qrDataUrl = null;
     this.state.qrUpdatedAt = null;
+    this.state.startingAt = null;
+    this.state.startingMode = null;
+    this.state.authStartedAt = null;
+    this.state.loadingPercent = 0;
+    this.state.loadingMessage = '';
     logActivity('OpenWA', 'info', 'WhatsApp session stopped (saved profile preserved on disk)');
     return this.state;
   }
