@@ -675,6 +675,50 @@ def set_vb6_lookup_box(form, hwnd, value):
     time.sleep(0.25)
 
 
+def select_category_via_f1(target_pid, form, cat_hwnd):
+    """Open F1 Help on Item Master Category Code and pick the first valid Category from Samarth."""
+    bring_to_front(form)
+    l, t, r, b = win32gui.GetWindowRect(cat_hwnd)
+    win32api.SetCursorPos(((l + r) // 2, (t + b) // 2))
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.08)
+    safe_set_text(cat_hwnd, "")
+    before = set(enum_top_windows(target_pid))
+    win32api.keybd_event(win32con.VK_F1, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_F1, 0, win32con.KEYEVENTF_KEYUP, 0)
+    popup = 0
+    for _ in range(10):
+        time.sleep(0.2)
+        new_wins = [w for w in enum_top_windows(target_pid) if w not in before]
+        if new_wins:
+            popup = new_wins[0]
+            break
+    if not popup:
+        return False
+    pk = enum_children(popup)
+    sel_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+    if sel_btn and not sel_btn["enabled"]:
+        find_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+        if find_btn:
+            post_click(find_btn["hwnd"])
+            time.sleep(0.5)
+            pk = enum_children(popup)
+            sel_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+    if sel_btn and sel_btn["enabled"]:
+        post_click(sel_btn["hwnd"])
+        time.sleep(0.35)
+        win32api.keybd_event(win32con.VK_TAB, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.2)
+        return True
+    qbtn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
+    if qbtn:
+        post_click(qbtn["hwnd"])
+        time.sleep(0.2)
+    return False
+
+
 def handle_create_item(target_pid, desc, item_type, category, manufacturer, company_code, packing, commit=False):
     form = find_window_matching(target_pid, "Item Master")
     if not form:
@@ -716,6 +760,7 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
     item_type_options = get_combo_items(item_type_combo["hwnd"]) if item_type_combo else []
     selected_item_type = ""
     saved = False
+    failure_popups = []
 
     if commit:
         dismiss_error_popups(target_pid)
@@ -736,21 +781,30 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
             selected_item_type = select_combo_item(item_type_combo["hwnd"], item_type)
         if category and fields["category_code"]:
             set_vb6_lookup_box(form, fields["category_code"]["hwnd"], category[:get_max_len(fields["category_code"]["hwnd"], 15)])
-            dismiss_error_popups(target_pid)
+            cat_popups = get_popups(target_pid)
+            if cat_popups:
+                dismiss_error_popups(target_pid)
+                if not select_category_via_f1(target_pid, form, fields["category_code"]["hwnd"]):
+                    safe_set_text(fields["category_code"]["hwnd"], "")
+                    dismiss_error_popups(target_pid)
         if manufacturer and fields["manufacturer"]:
             safe_set_text(fields["manufacturer"]["hwnd"], manufacturer[:get_max_len(fields["manufacturer"]["hwnd"], 15)])
         if company_code and fields["company_code"]:
             set_vb6_lookup_box(form, fields["company_code"]["hwnd"], company_code[:get_max_len(fields["company_code"]["hwnd"], 6)])
         time.sleep(0.3)
         popups_now = get_popups(target_pid)
+        if popups_now:
+            failure_popups.extend(popups_now)
         kids_after = enum_children(form)
         save_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() in ("save", "ok")), None)
         if not popups_now and save_btn and save_btn["enabled"]:
             post_click(save_btn["hwnd"])
             time.sleep(0.8)
-            popups_now = get_popups(target_pid)
-            if not popups_now:
+            popups_after = get_popups(target_pid)
+            if not popups_after:
                 saved = True
+            else:
+                failure_popups.extend(popups_after)
         if not saved:
             dismiss_error_popups(target_pid)
             cancel_btn = next((k for k in enum_children(form) if k["cls"] == "ThunderRT6CommandButton" and "cancel" in k["text"].replace("&", "").lower()), None)
@@ -772,7 +826,7 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
         "packing": packing,
         "mapped_fields": {k: ({"hwnd": v["hwnd"], "rx": v["rx"], "ry": v["ry"], "w": v["width"]} if v else None) for k, v in fields.items()},
         "item_type_combo_hwnd": item_type_combo["hwnd"] if item_type_combo else None,
-        "popups": get_popups(target_pid),
+        "popups": failure_popups or get_popups(target_pid),
     }
 
 
