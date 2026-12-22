@@ -1040,31 +1040,39 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
   const client = buildImapClient(profile);
   try {
     await client.connect();
-    const lock = await client.getMailboxLock('INBOX');
     const createdAll = [];
     const duplicatesAll = [];
     let messagesScanned = 0;
     let attachmentsChecked = 0;
     let highestUid = Number(profile.gmail_last_uid || 0);
+    const mailboxes = await client.list().catch(() => []);
+    const spamBox = mailboxes.find((b) => b.specialUse === '\\Junk' || b.path === '[Gmail]/Spam');
+    const scanFolders = [{ path: 'INBOX', useCursor: true }];
+    if (spamBox) scanFolders.push({ path: spamBox.path, useCursor: false, days: Math.max(1, Number(lookbackDays || 7)) });
 
-    try {
-      const searchCriteria = (!force && highestUid > 0)
-        ? { uid: `${highestUid + 1}:*` }
-        : { since: new Date(Date.now() - Math.max(1, Number(lookbackDays || 7)) * 86400 * 1000) };
+    for (const folder of scanFolders) {
+      const lock = await client.getMailboxLock(folder.path);
+      try {
+        const searchCriteria = folder.useCursor
+          ? ((!force && highestUid > 0)
+            ? { uid: `${highestUid + 1}:*` }
+            : { since: new Date(Date.now() - Math.max(1, Number(lookbackDays || 7)) * 86400 * 1000) })
+          : { since: new Date(Date.now() - folder.days * 86400 * 1000) };
 
-      const uids = await client.search(searchCriteria, { uid: true });
-      const filteredUids = (!force && highestUid > 0)
-        ? uids.filter((u) => Number(u) > highestUid)
-        : uids;
+        const uids = await client.search(searchCriteria, { uid: true });
+        const filteredUids = (folder.useCursor && !force && highestUid > 0)
+          ? uids.filter((u) => Number(u) > highestUid)
+          : uids;
 
-      // Cap a manual force rescan to the most recent 60 messages so old mailboxes don't stall.
-      const targetUids = filteredUids.slice(-60);
-      if (targetUids.length > 0) {
+        // Cap rescans to the most recent 60 messages per folder so old mailboxes don't stall.
+        const targetUids = filteredUids.slice(-60);
+        if (targetUids.length === 0) continue;
+
         for await (const msg of client.fetch(targetUids, { uid: true, source: true }, { uid: true })) {
           messagesScanned += 1;
           const uid = Number(msg.uid || 0);
           if (!msg.source) {
-            if (uid > highestUid) highestUid = uid;
+            if (folder.useCursor && uid > highestUid) highestUid = uid;
             continue;
           }
 
@@ -1072,7 +1080,7 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
           const attachments = Array.isArray(mail.attachments) ? mail.attachments : [];
           const invoiceFiles = attachments.filter((att) => /\.(csv|xlsx|xlsm|tsv|txt)$/i.test(String(att.filename || '')));
           if (invoiceFiles.length === 0) {
-            if (uid > highestUid) highestUid = uid;
+            if (folder.useCursor && uid > highestUid) highestUid = uid;
             continue;
           }
 
@@ -1100,12 +1108,12 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
               logActivity('GmailSync', 'warn', `Skipped attachment ${att.filename} (UID ${uid}): ${attErr.message}`);
             }
           }
-          // Advance UID cursor only when the email's attachments processed cleanly so transient errors retry automatically.
-          if (!uidHadError && uid > highestUid) highestUid = uid;
+          // Advance INBOX UID cursor only when the email's attachments processed cleanly so transient errors retry automatically.
+          if (folder.useCursor && !uidHadError && uid > highestUid) highestUid = uid;
         }
+      } finally {
+        lock.release();
       }
-    } finally {
-      lock.release();
     }
 
     await client.logout();
