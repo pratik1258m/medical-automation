@@ -299,12 +299,6 @@ def bring_to_front(hwnd):
     try:
         if user32.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        elif args.action == "ensure-masters":
-            if not args.plan_file:
-                raise RuntimeError("--plan-file is required.")
-            with open(args.plan_file, "r", encoding="utf-8") as fh:
-                plan_data = json.load(fh)
-            result = handle_ensure_masters(pid, plan_data, commit=args.commit)
         else:
             win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
         win32gui.SetForegroundWindow(hwnd)
