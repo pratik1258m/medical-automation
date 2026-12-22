@@ -1078,24 +1078,10 @@ async function handleOwnerInvoiceCommand(openwa, { text = '', replyTarget = '' }
 
 function inferSamarthItemType(description = '', packing = '') {
   const txt = `${description} ${packing}`.toUpperCase();
-  if (/\b(RESP|RESPULE|RESPULES)\b/.test(txt)) return 'RESP';
-  if (/\b(INH|INHALER|ROTA|SYNC)\b/.test(txt)) return 'INH';
-  if (/\b(EYE\s*DROP|EAR\s*DROP|NASAL\s*DROP|DROPS?)\b/.test(txt)) return 'DROP';
-  if (/\b(INJ|INJECTION|VIAL|AMP)\b/.test(txt)) return 'INJ';
-  if (/\b(SYP|SYRUP|SUSP|LIQUID|LIQ|ELIXIR)\b/.test(txt)) return 'SYP';
-  if (/\b(CREAM|CRM)\b/.test(txt)) return 'CREAM';
-  if (/\b(OINT|OINTMENT)\b/.test(txt)) return 'OINT';
-  if (/\b(GEL)\b/.test(txt)) return 'GEL';
-  if (/\b(LOTION)\b/.test(txt)) return 'LOTION';
-  if (/\b(SOAP|BAR)\b/.test(txt)) return 'SOAP';
-  if (/\b(TOOTHPASTE|PASTE)\b/.test(txt)) return 'PASTE';
-  if (/\b(SHAMPOO)\b/.test(txt)) return 'SHAMPOO';
-  if (/\b(SPRAY)\b/.test(txt)) return 'SPRAY';
-  if (/\b(PWD|POWDER|SACHET)\b/.test(txt)) return 'PWD';
-  if (/\b(SOL|SOLUTION)\b/.test(txt)) return 'SOL';
-  if (/\b(CAP|CAPS|CAPSULE|CAPSULES|\d+C)\b/.test(txt)) return 'CAP';
-  if (/\b(TAB|TABS|TABLET|TABLETS|\d+T)\b/.test(txt)) return 'TAB';
-  return 'OTHER';
+  if (/\b(SOAP|TOOTHPASTE|PASTE|SHAMPOO|LOTION|FACE\s*WASH|HAIR\s*OIL|CONDITIONER|PERFUME|DEO|BRUSH|SANITARY|DIAPER|WIPES|BABY|COSMETIC|SUNSCREEN|CREAM\s*SPF)\b/.test(txt)) {
+    return 'G - General';
+  }
+  return 'M - Medical';
 }
 
 function generateUniqueCompanyCode(name = '', usedCodes = new Set()) {
@@ -1151,7 +1137,7 @@ function buildSamarthMasterPlan(invoiceId) {
       description: String(it.item_description || '').trim(),
       packing: String(it.packing || '').trim(),
       item_type: itemType,
-      category: itemType === 'SOAP' || itemType === 'PASTE' || itemType === 'SHAMPOO' ? 'GENERAL' : 'ETHICAL',
+      category: itemType === 'G - General' ? 'GENERAL' : 'ETHICAL',
       manufacturer: String(it.manf || comp.manufacturer || comp.name.slice(0, 6)).trim(),
       company_code: comp.code,
       company_name: comp.name,

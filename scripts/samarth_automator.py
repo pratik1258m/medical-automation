@@ -155,9 +155,51 @@ def find_mdi(target_pid):
     return 0
 
 
+CB_GETCOUNT = 0x0146
+CB_GETLBTEXT = 0x0148
+CB_GETLBTEXTLEN = 0x0149
+CB_SELECTSTRING = 0x014D
+
+
+def get_combo_items(hwnd):
+    items = []
+    try:
+        count = win32api.SendMessage(hwnd, CB_GETCOUNT, 0, 0)
+        for i in range(min(count, 200)):
+            length = win32api.SendMessage(hwnd, CB_GETLBTEXTLEN, i, 0)
+            if length < 0:
+                continue
+            buf = ctypes.create_unicode_buffer(length + 2)
+            user32.SendMessageW(hwnd, CB_GETLBTEXT, i, buf)
+            items.append(buf.value)
+    except Exception:
+        pass
+    return items
+
+
+def select_combo_item(hwnd, target_text):
+    t = str(target_text or "").strip().upper()
+    if not t:
+        return ""
+    items = get_combo_items(hwnd)
+    match = next((x for x in items if x.strip().upper() == t), None)
+    if not match:
+        match = next((x for x in items if t in x.strip().upper() or x.strip().upper().startswith(t)), None)
+    if match:
+        res = wintypes.DWORD(0)
+        buf = ctypes.create_unicode_buffer(match)
+        user32.SendMessageTimeoutW(hwnd, CB_SELECTSTRING, -1, buf, SMTO_ABORTIFHUNG, 500, ctypes.byref(res))
+        return match
+    return ""
+
+
 def find_window_matching(target_pid, needle):
     needle_l = needle.lower()
+    # Always prefer exact non-MDI dialogs / MDI child ThunderRT6FormDC forms
     for w in enum_top_windows(target_pid):
+        cls = win32gui.GetClassName(w)
+        if cls == "ThunderRT6MDIForm":
+            continue
         if needle_l in safe_get_text(w).lower():
             return w
     mdi = find_mdi(target_pid)
@@ -166,6 +208,16 @@ def find_window_matching(target_pid, needle):
             if c["cls"] == "ThunderRT6FormDC" and needle_l in (c["text"] or "").lower():
                 return c["hwnd"]
     return 0
+
+
+def relative_controls(form_hwnd):
+    fl, ft, fr, fb = win32gui.GetWindowRect(form_hwnd)
+    kids = enum_children(form_hwnd)
+    for k in kids:
+        k["rx"] = k["left"] - fl
+        k["ry"] = k["top"] - ft
+    kids.sort(key=lambda c: (c["ry"], c["rx"]))
+    return {"w": fr - fl, "h": fb - ft, "kids": kids}
 
 
 def get_popups(target_pid):
@@ -365,24 +417,77 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
         form = find_window_matching(target_pid, "Item Master")
     if not form:
         raise RuntimeError("Could not locate Item Master form.")
-    kids = enum_children(form)
+    rel = relative_controls(form)
+    kids = rel["kids"]
     boxes = [k for k in kids if k["cls"] == "ThunderRT6TextBox"]
     combos = [k for k in kids if k["cls"] == "ThunderRT6ComboBox"]
+    # Anchor dynamically to row-1 Code textbox so coordinates work on any DPI/window position
+    r1 = sorted([b for b in boxes if boxes and abs(b["ry"] - boxes[0]["ry"]) <= 10], key=lambda b: b["rx"])
+    if len(r1) < 3:
+        raise RuntimeError(f"Unexpected Item Master row-1 layout: found {len(r1)} boxes.")
+    ax, ay = r1[0]["rx"], r1[0]["ry"]
+
+    def near(dx, dy, tol_x=20, tol_y=12):
+        return next((b for b in boxes if abs((b["rx"] - ax) - dx) <= tol_x and abs((b["ry"] - ay) - dy) <= tol_y), None)
+
+    fields = {
+        "code": r1[0],
+        "description": r1[1],
+        "packing": r1[2],
+        "category_code": near(0, 49),      # Category Code (left, row 3)
+        "manufacturer": near(508, 49),     # Manufacturer (right, row 3)
+        "company_code": near(0, 116),      # Company Code (left, row 6)
+        "hsn_code": near(703, 64),         # HSN Code (right GST panel)
+        "igst_paid": near(704, 113),       # IGST % Paid
+        "igst_collect": near(761, 113),    # IGST % Collect
+        "sgst_paid": near(704, 136),       # SGST % Paid
+        "sgst_collect": near(761, 136),    # SGST % Collect
+    }
+    item_type_combo = combos[0] if combos else None
+    item_type_options = get_combo_items(item_type_combo["hwnd"]) if item_type_combo else []
+    selected_item_type = ""
+    saved = False
+
+    if commit:
+        new_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "new"), None)
+        if new_btn:
+            post_click(new_btn["hwnd"])
+            time.sleep(0.45)
+        if fields["description"]:
+            safe_set_text(fields["description"]["hwnd"], desc)
+        if packing and fields["packing"]:
+            safe_set_text(fields["packing"]["hwnd"], packing)
+        if item_type_combo and item_type:
+            selected_item_type = select_combo_item(item_type_combo["hwnd"], item_type)
+        if category and fields["category_code"]:
+            safe_set_text(fields["category_code"]["hwnd"], category)
+        if manufacturer and fields["manufacturer"]:
+            safe_set_text(fields["manufacturer"]["hwnd"], manufacturer)
+        if company_code and fields["company_code"]:
+            safe_set_text(fields["company_code"]["hwnd"], company_code)
+        time.sleep(0.3)
+        kids_after = enum_children(form)
+        save_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() in ("save", "ok")), None)
+        if save_btn and save_btn["enabled"]:
+            post_click(save_btn["hwnd"])
+            time.sleep(0.8)
+            saved = True
+
     return {
         "ok": True,
         "action": "create-item",
         "dry_run": not commit,
+        "saved": saved,
         "description": desc,
-        "item_type": item_type,
+        "item_type": selected_item_type or item_type,
+        "item_type_options": item_type_options,
         "category": category,
         "manufacturer": manufacturer,
         "company_code": company_code,
         "packing": packing,
-        "textbox_count": len(boxes),
-        "combo_count": len(combos),
-        "boxes_preview": boxes[:25],
-        "combos_preview": combos,
-        "note": "Verify Item Master control coordinates from boxes_preview/combos_preview before committing.",
+        "mapped_fields": {k: ({"hwnd": v["hwnd"], "rx": v["rx"], "ry": v["ry"], "w": v["width"]} if v else None) for k, v in fields.items()},
+        "item_type_combo_hwnd": item_type_combo["hwnd"] if item_type_combo else None,
+        "popups": get_popups(target_pid),
     }
 
 
