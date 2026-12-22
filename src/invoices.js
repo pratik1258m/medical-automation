@@ -503,8 +503,11 @@ async function ingestInvoiceSpreadsheet({
 
     for (let i = 0; i < grp.rows.length; i++) {
       const r = grp.rows[i];
+      const rawR = grp.rawRows[i] || {};
       const itemDesc = String(r.itemdescription || '').trim();
       const packing = String(r.packing || '').trim();
+      const manfVal = String(r.manf || '').trim();
+      const companyVal = String(r.companyname || rawR.manufacturer || '').trim();
       const batchNo = String(r.batchno || '').trim();
       const expDt = String(r.expdt || '').trim();
       const qnty = round2(toNum(r.qnty, 0));
@@ -601,8 +604,8 @@ async function ingestInvoiceSpreadsheet({
         item_code: String(r.itemcode || '').trim(),
         item_description: itemDesc,
         packing,
-        manf: String(r.manf || '').trim(),
-        company_name: String(r.companyname || '').trim(),
+        manf: manfVal,
+        company_name: companyVal,
         batch_no: batchNo,
         exp_dt: expDt,
         exp_iso: expCheck.isoDate,
@@ -1278,16 +1281,17 @@ function generateUniqueCompanyCode(name = '', usedCodes = new Set()) {
   const letters = String(name || '').toUpperCase().replace(/[^A-Z]/g, '');
   const prefix = (letters.slice(0, 2) || 'CO').padEnd(2, 'X');
   for (let attempt = 0; attempt < 50; attempt++) {
-    const bytes = crypto.randomBytes(3);
+    const bytes = crypto.randomBytes(2);
     let suffix = '';
-    for (let i = 0; i < 3; i++) suffix += alphabet[bytes[i] % alphabet.length];
+    for (let i = 0; i < 2; i++) suffix += alphabet[bytes[i] % alphabet.length];
+    // 4-char code fits Samarth's Company Master Code column limit without triggering ADO 80040e21.
     const code = `${prefix}${suffix}`;
     if (!usedCodes.has(code)) {
       usedCodes.add(code);
       return code;
     }
   }
-  const fallback = `C${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const fallback = `${prefix}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
   usedCodes.add(fallback);
   return fallback;
 }

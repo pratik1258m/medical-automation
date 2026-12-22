@@ -243,11 +243,35 @@ def post_click(hwnd):
     win32api.PostMessage(hwnd, win32con.BM_CLICK, 0, 0)
 
 
-def gen_company_code(name):
+EM_GETLIMITTEXT = 0x00D5
+
+
+def get_max_len(hwnd, default_len=40):
+    try:
+        lim = int(win32api.SendMessage(hwnd, EM_GETLIMITTEXT, 0, 0) or 0)
+        if 1 <= lim <= 255:
+            return lim
+    except Exception:
+        pass
+    return default_len
+
+
+def gen_company_code(name, max_len=4):
     chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     letters = "".join(ch for ch in str(name).upper() if "A" <= ch <= "Z")
     prefix = (letters[:2] or "CO").ljust(2, "X")
-    return prefix + "".join(random.choice(chars) for _ in range(3))
+    tail_len = max(1, min(max_len, 4) - len(prefix))
+    return (prefix + "".join(random.choice(chars) for _ in range(tail_len)))[:max_len]
+
+
+def is_proper_company_name(name):
+    s = str(name or "").strip()
+    if len(s) < 4:
+        return False
+    # Reject cryptic abbreviations with dots and no spaces like "CLTD.L"
+    if "." in s and " " not in s and len(s) <= 8:
+        return False
+    return True
 
 
 def get_import_fields(dlg):
@@ -576,6 +600,10 @@ def handle_create_company(target_pid, name, code="", commit=False):
     if len(boxes) < 2:
         raise RuntimeError(f"Unexpected Company Master layout: {len(boxes)} textboxes.")
     saved = False
+    max_code_len = min(get_max_len(boxes[0]["hwnd"], 4), 4)
+    max_name_len = get_max_len(boxes[1]["hwnd"], 40)
+    code = str(code or "").strip().upper()[:max_code_len]
+    name = str(name or "").strip()[:max_name_len]
     if commit:
         new_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "new"), None)
         if new_btn:
@@ -589,7 +617,13 @@ def handle_create_company(target_pid, name, code="", commit=False):
         if save_btn and save_btn["enabled"]:
             post_click(save_btn["hwnd"])
             time.sleep(0.8)
-            saved = True
+            if not get_popups(target_pid):
+                saved = True
+            else:
+                cancel_btn = next((k for k in enum_children(form) if k["cls"] == "ThunderRT6CommandButton" and "cancel" in k["text"].replace("&", "").lower()), None)
+                if cancel_btn and cancel_btn["enabled"]:
+                    post_click(cancel_btn["hwnd"])
+                    time.sleep(0.3)
     return {
         "ok": True,
         "action": "create-company",
@@ -651,24 +685,25 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
             post_click(new_btn["hwnd"])
             time.sleep(0.45)
         if fields["description"]:
-            safe_set_text(fields["description"]["hwnd"], desc)
+            safe_set_text(fields["description"]["hwnd"], desc[:get_max_len(fields["description"]["hwnd"], 40)])
         if packing and fields["packing"]:
-            safe_set_text(fields["packing"]["hwnd"], packing)
+            safe_set_text(fields["packing"]["hwnd"], packing[:get_max_len(fields["packing"]["hwnd"], 12)])
         if item_type_combo and item_type:
             selected_item_type = select_combo_item(item_type_combo["hwnd"], item_type)
         if category and fields["category_code"]:
-            safe_set_text(fields["category_code"]["hwnd"], category)
+            safe_set_text(fields["category_code"]["hwnd"], category[:get_max_len(fields["category_code"]["hwnd"], 15)])
         if manufacturer and fields["manufacturer"]:
-            safe_set_text(fields["manufacturer"]["hwnd"], manufacturer)
+            safe_set_text(fields["manufacturer"]["hwnd"], manufacturer[:get_max_len(fields["manufacturer"]["hwnd"], 15)])
         if company_code and fields["company_code"]:
-            safe_set_text(fields["company_code"]["hwnd"], company_code)
+            safe_set_text(fields["company_code"]["hwnd"], company_code[:get_max_len(fields["company_code"]["hwnd"], 6)])
         time.sleep(0.3)
         kids_after = enum_children(form)
         save_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() in ("save", "ok")), None)
         if save_btn and save_btn["enabled"]:
             post_click(save_btn["hwnd"])
             time.sleep(0.8)
-            saved = True
+            if not get_popups(target_pid):
+                saved = True
 
     return {
         "ok": True,
@@ -884,39 +919,63 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
 
 def handle_ensure_masters(target_pid, plan, commit=False):
     dismiss_error_popups(target_pid)
+    company_by_key = {str(c.get("name") or "").strip().upper(): c for c in (plan.get("companies") or [])}
     company_code_map = {}
     companies_checked = []
     companies_created = 0
-    for c in (plan.get("companies") or []):
-        cname = str(c.get("name") or "").strip()
-        ccode = str(c.get("code") or "").strip() or gen_company_code(cname)
-        found = find_company_in_samarth(target_pid, cname)
-        if found["exists"]:
-            company_code_map[cname.upper()] = found["code"]
-            companies_checked.append({"name": cname, "code": found["code"], "status": "exists"})
-        elif commit:
-            res = handle_create_company(target_pid, cname, ccode, commit=True)
-            dismiss_error_popups(target_pid)
-            if res.get("saved"):
-                companies_created += 1
-            company_code_map[cname.upper()] = ccode
-            companies_checked.append({"name": cname, "code": ccode, "status": "created" if res.get("saved") else "attempted"})
-        else:
-            company_code_map[cname.upper()] = ccode
-            companies_checked.append({"name": cname, "code": ccode, "status": "missing"})
-    close_modal_form(target_pid, "Company Master")
-
     items_checked = []
     items_created = 0
+    warnings = []
+
+    # 1. Check Item Master FIRST — never touch Company Master for items that already exist in Samarth!
+    missing_items = []
     for it in (plan.get("items") or []):
         desc = str(it.get("description") or "").strip()
         packing = str(it.get("packing") or "").strip()
-        cname = str(it.get("company_name") or "").strip()
-        resolved_ccode = company_code_map.get(cname.upper(), str(it.get("company_code") or "").strip())
         found = find_item_in_samarth(target_pid, desc, packing)
         if found["exists"]:
             items_checked.append({"description": desc, "status": "exists", "samarth_code": found["code"], "samarth_desc": found["matched_desc"]})
+        else:
+            missing_items.append(it)
+    close_modal_form(target_pid, "Item Master")
+
+    # 2. Only for missing items, resolve or create their Company Master (respecting proper names & column lengths).
+    for it in missing_items:
+        cname = str(it.get("company_name") or "").strip()
+        ckey = cname.upper()
+        if not cname or ckey in company_code_map:
+            continue
+        found_co = find_company_in_samarth(target_pid, cname)
+        if found_co["exists"]:
+            company_code_map[ckey] = found_co["code"]
+            companies_checked.append({"name": cname, "code": found_co["code"], "status": "exists"})
+        elif not is_proper_company_name(cname):
+            company_code_map[ckey] = ""
+            companies_checked.append({"name": cname, "code": "", "status": "skipped_abbreviation"})
+            warnings.append(f"Skipped creating Company Master for abbreviation '{cname}' — add proper company name in Samarth if needed.")
         elif commit:
+            ccode = str((company_by_key.get(ckey) or {}).get("code") or "").strip() or gen_company_code(cname)
+            res = handle_create_company(target_pid, cname, ccode, commit=True)
+            if res.get("saved"):
+                companies_created += 1
+                company_code_map[ckey] = res["code"]
+                companies_checked.append({"name": cname, "code": res["code"], "status": "created"})
+            else:
+                company_code_map[ckey] = ""
+                companies_checked.append({"name": cname, "code": res["code"], "status": "failed", "popups": res.get("popups")})
+        else:
+            ccode = str((company_by_key.get(ckey) or {}).get("code") or "").strip() or gen_company_code(cname)
+            company_code_map[ckey] = ccode
+            companies_checked.append({"name": cname, "code": ccode, "status": "missing"})
+    close_modal_form(target_pid, "Company Master")
+
+    # 3. Create missing items in Item Master
+    for it in missing_items:
+        desc = str(it.get("description") or "").strip()
+        packing = str(it.get("packing") or "").strip()
+        cname = str(it.get("company_name") or "").strip()
+        resolved_ccode = company_code_map.get(cname.upper(), "")
+        if commit:
             res = handle_create_item(
                 target_pid,
                 desc,
@@ -927,10 +986,9 @@ def handle_ensure_masters(target_pid, plan, commit=False):
                 packing,
                 commit=True,
             )
-            dismiss_error_popups(target_pid)
             if res.get("saved"):
                 items_created += 1
-            items_checked.append({"description": desc, "status": "created" if res.get("saved") else "attempted", "company_code": resolved_ccode})
+            items_checked.append({"description": desc, "status": "created" if res.get("saved") else "failed", "company_code": resolved_ccode, "popups": res.get("popups")})
         else:
             items_checked.append({"description": desc, "status": "missing", "company_code": resolved_ccode})
     close_modal_form(target_pid, "Item Master")
@@ -943,6 +1001,7 @@ def handle_ensure_masters(target_pid, plan, commit=False):
         "items_created": items_created,
         "companies": companies_checked,
         "items": items_checked,
+        "warnings": warnings,
         "popups": get_popups(target_pid),
     }
 
