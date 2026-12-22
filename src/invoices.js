@@ -1339,13 +1339,13 @@ function buildSamarthMasterPlan(invoiceId) {
   const companyMap = new Map();
 
   const itemPlans = items.map((it) => {
-    const companyName = String(it.company_name || it.manf || row.supplier_name || 'GENERAL').trim();
-    const companyKey = companyName.toUpperCase().replace(/\s+/g, ' ');
+    const companyName = String(it.company_name || it.manf || row.supplier_name || 'GENERAL').trim().toUpperCase();
+    const companyKey = companyName.replace(/\s+/g, ' ');
     if (!companyMap.has(companyKey)) {
       companyMap.set(companyKey, {
         code: generateUniqueCompanyCode(companyName, usedCodes),
         name: companyName,
-        manufacturer: String(it.manf || '').trim(),
+        manufacturer: String(it.manf || '').trim().toUpperCase(),
       });
     }
     const comp = companyMap.get(companyKey);
@@ -1356,11 +1356,11 @@ function buildSamarthMasterPlan(invoiceId) {
 
     return {
       sr_no: it.sr_no,
-      description: String(it.item_description || '').trim(),
-      packing: String(it.packing || '').trim(),
+      description: String(it.item_description || '').trim().toUpperCase(),
+      packing: String(it.packing || '').trim().toUpperCase(),
       item_type: itemType,
       category: itemType === 'G - General' ? 'GENERAL' : 'ETHICAL',
-      manufacturer: String(it.manf || comp.manufacturer || comp.name.slice(0, 6)).trim(),
+      manufacturer: String(it.manf || comp.manufacturer || comp.name.slice(0, 6)).trim().toUpperCase(),
       company_code: comp.code,
       company_name: comp.name,
       hsn_code: String(it.hsn_code || '').trim(),

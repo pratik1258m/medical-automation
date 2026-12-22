@@ -603,7 +603,7 @@ def handle_create_company(target_pid, name, code="", commit=False):
     max_code_len = min(get_max_len(boxes[0]["hwnd"], 4), 4)
     max_name_len = get_max_len(boxes[1]["hwnd"], 40)
     code = str(code or "").strip().upper()[:max_code_len]
-    name = str(name or "").strip()[:max_name_len]
+    name = str(name or "").strip().upper()[:max_name_len]
     if commit:
         new_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "new"), None)
         if new_btn:
@@ -684,6 +684,11 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
         if new_btn:
             post_click(new_btn["hwnd"])
             time.sleep(0.45)
+        desc = str(desc or "").strip().upper()
+        packing = str(packing or "").strip().upper()
+        category = str(category or "").strip().upper()
+        manufacturer = str(manufacturer or "").strip().upper()
+        company_code = str(company_code or "").strip().upper()
         if fields["description"]:
             safe_set_text(fields["description"]["hwnd"], desc[:get_max_len(fields["description"]["hwnd"], 40)])
         if packing and fields["packing"]:
@@ -692,10 +697,14 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
             selected_item_type = select_combo_item(item_type_combo["hwnd"], item_type)
         if category and fields["category_code"]:
             safe_set_text(fields["category_code"]["hwnd"], category[:get_max_len(fields["category_code"]["hwnd"], 15)])
+            win32api.PostMessage(fields["category_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
         if manufacturer and fields["manufacturer"]:
             safe_set_text(fields["manufacturer"]["hwnd"], manufacturer[:get_max_len(fields["manufacturer"]["hwnd"], 15)])
         if company_code and fields["company_code"]:
             safe_set_text(fields["company_code"]["hwnd"], company_code[:get_max_len(fields["company_code"]["hwnd"], 6)])
+            win32api.PostMessage(fields["company_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32api.PostMessage(fields["company_code"]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+            time.sleep(0.2)
         time.sleep(0.3)
         kids_after = enum_children(form)
         save_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() in ("save", "ok")), None)
