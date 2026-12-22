@@ -187,9 +187,9 @@ function requireGatewayAuth(req) {
   });
 }
 
-function execCmd(bin, args) {
+function execCmd(bin, args, timeoutMs = 15000) {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: 15000 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout: timeoutMs }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() });
     });
   });
@@ -901,6 +901,61 @@ function createRequestHandler({ openwa }) {
         const b = await readJsonBody(req);
         const result = await scanSamarthExportFolder({ force: Boolean(b.force), openwa });
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (pathname.startsWith('/api/samarth/ui/')) {
+        if (process.platform !== 'win32') {
+          return sendJson(res, 400, { ok: false, error: 'Samarth desktop UI bridge is only available on Windows.' });
+        }
+        const bridgePath = path.join(ROOT_DIR, 'scripts', 'samarth-win32-bridge.ps1');
+        if (!fs.existsSync(bridgePath)) {
+          return sendJson(res, 404, { ok: false, error: 'scripts/samarth-win32-bridge.ps1 not found.' });
+        }
+        const callBridge = async (extraArgs) => {
+          const r = await execCmd('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', bridgePath, ...extraArgs], 45000);
+          try {
+            return JSON.parse(r.stdout);
+          } catch {
+            return { ok: false, error: r.stderr || r.stdout || 'Empty response from Samarth Win32 bridge' };
+          }
+        };
+
+        if (req.method === 'GET' && pathname === '/api/samarth/ui/inspect') {
+          const out = await callBridge(['-Action', 'inspect']);
+          return sendJson(res, out.ok ? 200 : 500, out);
+        }
+        if (req.method === 'POST' && pathname === '/api/samarth/ui/open') {
+          const b = await readJsonBody(req);
+          const actionMap = {
+            import: 'open-import',
+            'map-items': 'open-map-items',
+            'company-master': 'open-company-master',
+            'item-master': 'open-item-master',
+          };
+          const action = actionMap[String(b.screen || '').toLowerCase()];
+          if (!action) return sendJson(res, 400, { ok: false, error: 'Invalid screen (use import, map-items, company-master, item-master).' });
+          const out = await callBridge(['-Action', action]);
+          return sendJson(res, out.ok ? 200 : 500, out);
+        }
+        if (req.method === 'POST' && pathname === '/api/samarth/ui/check-file') {
+          const b = await readJsonBody(req);
+          let csvPath = String(b.csv_path || '').trim();
+          let format = String(b.format || 'Samarth').trim();
+          if (b.invoice_id) {
+            const inv = db.prepare('SELECT invoice_id, raw_csv_path, exported_csv_path, raw_headers_json FROM purchase_invoices WHERE invoice_id = ?').get(String(b.invoice_id));
+            if (!inv) return sendJson(res, 404, { ok: false, error: 'Invoice not found' });
+            csvPath = inv.exported_csv_path && fs.existsSync(inv.exported_csv_path) ? inv.exported_csv_path : inv.raw_csv_path;
+            const hdrs = String(inv.raw_headers_json || '').toLowerCase();
+            if (!b.format && hdrs.includes('invoice number') && hdrs.includes('product name')) format = 'CGMktg';
+          }
+          if (!csvPath) return sendJson(res, 400, { ok: false, error: 'csv_path or invoice_id is required.' });
+          const allowedFormats = new Set(['Samarth', 'CGMktg', 'Medica', 'Allied', 'Marg', 'Orion', 'Prompt', 'CareSoft']);
+          if (!allowedFormats.has(format)) format = 'Samarth';
+          const args = ['-Action', 'check-file', '-CsvPath', csvPath, '-Format', format];
+          if (b.supplier_code) args.push('-SupplierCode', String(b.supplier_code));
+          const out = await callBridge(args);
+          return sendJson(res, out.ok ? 200 : 500, out);
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/demo/load-po-sample') {
