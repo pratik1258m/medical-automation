@@ -195,6 +195,29 @@ function execCmd(bin, args) {
   });
 }
 
+let n8nHealthCache = { checkedAt: 0, online: false, workflows: [] };
+async function getCachedN8nHealth() {
+  const now = Date.now();
+  if (now - n8nHealthCache.checkedAt < 60_000) return n8nHealthCache;
+  let online = false;
+  let workflows = [];
+  try {
+    const hz = await fetch(`${N8N_BASE_URL}/healthz`, { signal: AbortSignal.timeout(800) });
+    online = hz.ok;
+  } catch { online = false; }
+  if (online) {
+    const listRes = await execCmd('docker', ['exec', 'samarth_pharmacy_n8n', 'n8n', 'list:workflow']);
+    if (listRes.ok && listRes.stdout) {
+      workflows = listRes.stdout.split(/\r?\n/).filter((l) => l.includes('|')).map((line) => {
+        const [id, name] = line.split('|');
+        return { id: id?.trim(), name: name?.trim() };
+      });
+    }
+  }
+  n8nHealthCache = { checkedAt: now, online, workflows };
+  return n8nHealthCache;
+}
+
 function createRequestHandler({ openwa }) {
   return async function handleRequest(req, res) {
     res.__req = req;
@@ -255,20 +278,7 @@ function createRequestHandler({ openwa }) {
 
       // 3. Health & Config
       if (req.method === 'GET' && pathname === '/api/health') {
-        let n8nOnline = false;
-        let n8nWorkflows = [];
-        try {
-          const hz = await fetch(`${N8N_BASE_URL}/healthz`, { signal: AbortSignal.timeout(2000) });
-          n8nOnline = hz.ok;
-        } catch { n8nOnline = false; }
-
-        const listRes = await execCmd('docker', ['exec', 'samarth_pharmacy_n8n', 'n8n', 'list:workflow']);
-        if (listRes.ok && listRes.stdout) {
-          n8nWorkflows = listRes.stdout.split(/\r?\n/).filter((l) => l.includes('|')).map((line) => {
-            const [id, name] = line.split('|');
-            return { id: id?.trim(), name: name?.trim() };
-          });
-        }
+        const { online: n8nOnline, workflows: n8nWorkflows } = await getCachedN8nHealth();
 
         const draftAgg = db.prepare('SELECT COALESCE(SUM(total_savings_inr), 0) AS total_savings_inr, COALESCE(SUM(net_total_inr), 0) AS total_net_inr FROM po_drafts').get();
         const draftRowsForProfit = db.prepare('SELECT plan_json FROM po_drafts ORDER BY created_at DESC LIMIT 30').all();

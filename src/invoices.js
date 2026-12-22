@@ -281,7 +281,7 @@ function buildSamarthPurchaseCsvFromRows(rawHeaders = [], rawRows = [], normaliz
   for (const r of sourceRows) {
     lines.push(cols.map((c) => csvEscape(r[c] ?? '')).join(','));
   }
-  return lines.join('\n');
+  return lines.join('\r\n');
 }
 
 function formatInvoiceRowForApi(row) {

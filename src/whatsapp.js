@@ -469,6 +469,16 @@ class OpenWAManager {
             ],
           },
         });
+        if (wwebClient.authStrategy && typeof wwebClient.authStrategy.logout === 'function') {
+          const origLogout = wwebClient.authStrategy.logout.bind(wwebClient.authStrategy);
+          wwebClient.authStrategy.logout = async () => {
+            try {
+              await origLogout();
+            } catch (err) {
+              if (!/EBUSY|EPERM|ENOTEMPTY|ENOENT/i.test(String(err?.message || err))) throw err;
+            }
+          };
+        }
         this.rawClient = wwebClient;
 
         const resolveTargetChatId = async (chatId) => {
@@ -536,12 +546,16 @@ class OpenWAManager {
             self.client = null;
             self.rawClient = null;
             if (/logout|conflict|unpaired/i.test(reasonStr)) {
-              self.clearSessionStorage();
               self.desiredActive = false;
               self.state.status = 'DISCONNECTED';
               self.state.hostNumber = null;
               self.state.watchdog.health = 'IDLE';
               self.stopWatchdog();
+              Promise.resolve()
+                .then(() => wwebClient.destroy().catch(() => {}))
+                .then(() => self.killPendingBrowser().catch(() => {}))
+                .then(() => { self.clearSessionStorage(); })
+                .catch(() => {});
             } else if (self.desiredActive) {
               self.state.status = 'DISCONNECTED';
               self.attemptRecovery(`Disconnected (${reasonStr || 'connection drop'})`);
