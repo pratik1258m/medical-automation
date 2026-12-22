@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const {
   SESSION_ID,
   WA_SESSION_DIR,
@@ -74,6 +75,8 @@ class OpenWAManager {
     this.startPromise = null;
     this.startGeneration = 0;
     this.startupWatchTimer = null;
+    this.authSyncTimer = null;
+    this._resetPromise = null;
     this.desiredActive = false;
     this.watchdogTimer = null;
     this.recovering = false;
@@ -92,6 +95,9 @@ class OpenWAManager {
       qrSvg: null,
       qrDataUrl: null,
       qrUpdatedAt: null,
+      startingAt: null,
+      loadingPercent: 0,
+      loadingMessage: '',
       hostNumber: null,
       lastError: null,
       messagesIn: 0,
@@ -130,6 +136,19 @@ class OpenWAManager {
 
   cleanStaleChromeLocks() {
     const dir = this.getSessionDir();
+    // On Windows, a crashed/restarted node process can leave child chrome.exe processes
+    // holding locks on this exact session folder. Only target our own session directory.
+    if (process.platform === 'win32') {
+      try {
+        const needle = `session-${SESSION_ID}`.replace(/'/g, '');
+        execFileSync('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${needle}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
+        ], { stdio: 'ignore', timeout: 8000, windowsHide: true });
+      } catch { /* best effort cleanup */ }
+    }
     const lockPath = path.join(dir, 'SingletonLock');
     try {
       const target = fs.readlinkSync(lockPath);
@@ -173,32 +192,58 @@ class OpenWAManager {
   }
 
   async resetSessionForFreshQr() {
-    const prevRaw = this.rawClient;
-    if (prevRaw && typeof prevRaw.logout === 'function') {
-      await prevRaw.logout().catch(() => {});
+    if (this._resetPromise) {
+      return this.getPublicState();
     }
-    await this.stop(true);
-    this.state.hostNumber = null;
+    const prevRaw = this.rawClient;
+    const wasConnected = this.state.status === 'CONNECTED';
+    this.startGeneration += 1;
+    this.state.status = 'STARTING';
+    this.state.startingAt = nowIstIso();
     this.state.qrRaw = null;
     this.state.qrSvg = null;
     this.state.qrDataUrl = null;
     this.state.qrUpdatedAt = null;
+    this.state.loadingPercent = 0;
+    this.state.loadingMessage = '';
     this.state.lastError = null;
-    this.state.watchdog.circuitOpen = false;
-    this.state.watchdog.circuitOpenReason = '';
-    this.state.watchdog.consecutiveSendErrors = 0;
-    this.state.watchdog.reconnectAttempts = 0;
-    if (this.clearSessionStorage()) {
-      logActivity('OpenWA', 'info', 'Logged out and cleared saved WhatsApp session for fresh QR code');
-    }
-    this.start({ manual: true, allowFreshFallback: false }).catch(() => { /* tracked in openwa.state */ });
+    this.state.hostNumber = null;
+
+    this._resetPromise = (async () => {
+      try {
+        // Only call logout() when actually connected — calling it during STARTING/QR_READY hangs Puppeteer!
+        if (wasConnected && prevRaw && typeof prevRaw.logout === 'function') {
+          await Promise.race([
+            prevRaw.logout().catch(() => {}),
+            new Promise((r) => setTimeout(r, 4000)),
+          ]);
+        }
+        await this.stop(true);
+        this.state.watchdog.circuitOpen = false;
+        this.state.watchdog.circuitOpenReason = '';
+        this.state.watchdog.consecutiveSendErrors = 0;
+        this.state.watchdog.reconnectAttempts = 0;
+        if (this.clearSessionStorage()) {
+          logActivity('OpenWA', 'info', 'Logged out and cleared saved WhatsApp session for fresh QR code');
+        }
+        this.start({ manual: true, allowFreshFallback: false }).catch(() => { /* tracked in openwa.state */ });
+      } finally {
+        this._resetPromise = null;
+      }
+    })();
+
+    await Promise.race([this._resetPromise, new Promise((r) => setTimeout(r, 250))]);
     return this.getPublicState();
   }
 
   getPublicState() {
     this.refreshMetrics();
+    const qrAgeSec = this.state.qrUpdatedAt
+      ? Math.max(0, Math.round((Date.now() - Date.parse(this.state.qrUpdatedAt)) / 1000))
+      : null;
     return {
       ...this.state,
+      qrAgeSec,
       hasSavedSession: this.hasPersistedSession(),
     };
   }
@@ -265,8 +310,17 @@ class OpenWAManager {
   async runWatchdogTick() {
     const cfg = this.getSafetyConfig();
     this.refreshMetrics();
-    if (!cfg.watchdogEnabled || !this.desiredActive || this.recovering || this.state.watchdog.circuitOpen) return;
-    if (this.state.status === 'STARTING' || this.state.status === 'QR_READY') return;
+    if (!cfg.watchdogEnabled || !this.desiredActive || this.recovering || this._resetPromise || this.state.watchdog.circuitOpen) return;
+    if (this.state.status === 'STARTING' || this.state.status === 'AUTHENTICATING') return;
+    if (this.state.status === 'QR_READY') {
+      // WhatsApp stops issuing new QR challenges after ~2 minutes of inactivity; auto-refresh so the code stays scannable.
+      const qrAgeMs = this.state.qrUpdatedAt ? (Date.now() - Date.parse(this.state.qrUpdatedAt)) : 0;
+      if (qrAgeMs > 150_000) {
+        logActivity('Watchdog', 'info', `WhatsApp QR code expired (${Math.round(qrAgeMs / 1000)}s old) — refreshing automatically`);
+        this.attemptRecovery('Expired QR auto-refresh').catch(() => {});
+      }
+      return;
+    }
 
     if (!this.client) {
       await this.attemptRecovery('Client handle missing while session active');
@@ -337,6 +391,10 @@ class OpenWAManager {
       clearTimeout(this.startupWatchTimer);
       this.startupWatchTimer = null;
     }
+    if (this.authSyncTimer) {
+      clearTimeout(this.authSyncTimer);
+      this.authSyncTimer = null;
+    }
   }
 
   async killPendingBrowser() {
@@ -351,13 +409,19 @@ class OpenWAManager {
     try {
       await Promise.race([
         browser.close(),
-        new Promise((resolve) => setTimeout(resolve, 3000)),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
       ]);
     } catch { /* ignore */ }
     if (pid) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch { /* already exited */ }
+      if (process.platform === 'win32') {
+        try {
+          execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000, windowsHide: true });
+        } catch { /* already exited */ }
+      } else {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch { /* already exited */ }
+      }
     }
   }
 
@@ -417,6 +481,9 @@ class OpenWAManager {
     const hadSavedSession = this.hasPersistedSession();
     this.clearStartupWatch();
     this.state.status = 'STARTING';
+    this.state.startingAt = nowIstIso();
+    this.state.loadingPercent = 0;
+    this.state.loadingMessage = '';
     this.state.lastError = null;
     this.state.qrRaw = null;
     this.state.qrSvg = null;
@@ -425,8 +492,8 @@ class OpenWAManager {
     this.startWatchdog();
     logActivity('OpenWA', 'info', `Starting persistent WhatsApp session "${SESSION_ID}" (${hadSavedSession ? 'restoring saved profile' : 'waiting for QR scan'})`);
 
-    const authTimeoutMs = Math.max(45_000, Number(process.env.WA_AUTH_TIMEOUT_MS || 60_000));
-    const startupTimeoutMs = Math.max(authTimeoutMs + 30_000, Number(process.env.OPENWA_STARTUP_TIMEOUT_MS || 90_000));
+    const authTimeoutMs = Math.max(45_000, Math.min(120_000, Number(process.env.WA_AUTH_TIMEOUT_MS || 90_000)));
+    const startupTimeoutMs = Math.max(authTimeoutMs + 30_000, Math.min(150_000, Number(process.env.OPENWA_STARTUP_TIMEOUT_MS || 120_000)));
     this.startupWatchTimer = setTimeout(() => {
       if (this.startGeneration !== myGen || this.state.status !== 'STARTING') return;
       this.startGeneration += 1;
@@ -454,10 +521,14 @@ class OpenWAManager {
         const self = this;
         this.cleanStaleChromeLocks();
 
+        const defaultUa = process.platform === 'win32'
+          ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
+          : 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
         wwebClient = new Client({
           authStrategy: new LocalAuth({ clientId: SESSION_ID, dataPath: WA_SESSION_DIR }),
           authTimeoutMs,
           qrMaxRetries: 0,
+          userAgent: process.env.WA_USER_AGENT || defaultUa,
           puppeteer: {
             headless: process.env.OPENWA_HEADLESS !== 'false',
             executablePath: findChromeExecutable(),
@@ -466,6 +537,14 @@ class OpenWAManager {
               '--disable-setuid-sandbox',
               '--disable-dev-shm-usage',
               '--disable-gpu',
+              '--disable-software-rasterizer',
+              '--disable-extensions',
+              '--disable-background-networking',
+              '--disable-sync',
+              '--disable-translate',
+              '--no-first-run',
+              '--mute-audio',
+              '--js-flags=--max-old-space-size=384',
             ],
           },
         });
@@ -504,9 +583,44 @@ class OpenWAManager {
           wwebClient.on('qr', (qr) => {
             self.captureQr(qr, myGen);
           });
+          wwebClient.on('loading_screen', (percent, message) => {
+            if (self.startGeneration !== myGen || !self.desiredActive) return;
+            self.clearStartupWatch();
+            self.state.status = 'AUTHENTICATING';
+            self.state.loadingPercent = Math.max(0, Math.min(100, Number(percent || 0)));
+            self.state.loadingMessage = String(message || 'Syncing chats…').slice(0, 80);
+            self.state.qrRaw = null;
+            self.state.qrSvg = null;
+            self.state.qrDataUrl = null;
+            self.authSyncTimer = setTimeout(() => {
+              if (self.startGeneration !== myGen || self.state.status !== 'AUTHENTICATING') return;
+              self.startGeneration += 1;
+              self.startPromise = null;
+              self.state.status = 'ERROR';
+              self.state.lastError = 'Timed out while syncing WhatsApp chats after scan. Click New QR / Reset to retry.';
+              logActivity('OpenWA', 'error', self.state.lastError);
+              self.killPendingBrowser().catch(() => {});
+            }, 120_000);
+            if (typeof self.authSyncTimer.unref === 'function') self.authSyncTimer.unref();
+          });
           wwebClient.on('authenticated', () => {
             if (self.startGeneration !== myGen) return;
+            self.clearStartupWatch();
+            self.state.status = 'AUTHENTICATING';
+            self.state.qrRaw = null;
+            self.state.qrSvg = null;
+            self.state.qrDataUrl = null;
             logActivity('OpenWA', 'info', 'WhatsApp Web authenticated (persistent profile saved on disk)');
+            self.authSyncTimer = setTimeout(() => {
+              if (self.startGeneration !== myGen || self.state.status !== 'AUTHENTICATING') return;
+              self.startGeneration += 1;
+              self.startPromise = null;
+              self.state.status = 'ERROR';
+              self.state.lastError = 'Authenticated, but WhatsApp Web did not finish loading. Click Connect to retry.';
+              logActivity('OpenWA', 'error', self.state.lastError);
+              self.killPendingBrowser().catch(() => {});
+            }, 120_000);
+            if (typeof self.authSyncTimer.unref === 'function') self.authSyncTimer.unref();
             // Workaround for modern WhatsApp Web builds where Events.READY may be swallowed in page callback after ClientInfo is already populated.
             clearReadyPoll();
             readyPollTimer = setInterval(async () => {
@@ -540,22 +654,26 @@ class OpenWAManager {
           });
           wwebClient.on('disconnected', (reason) => {
             clearReadyPoll();
-            if (self.startGeneration !== myGen) return;
+            if (self.startGeneration !== myGen || self._resetPromise) return;
             const reasonStr = String(reason || '');
             logActivity('OpenWA', 'warn', `WhatsApp session disconnected: ${reasonStr || 'unknown'}`);
             self.client = null;
             self.rawClient = null;
             if (/logout|conflict|unpaired/i.test(reasonStr)) {
-              self.desiredActive = false;
+              // Avoid racing whatsapp-web.js's own framenavigated logout cleanup (caused "detached Frame").
+              self.clearStartupWatch();
+              self.startGeneration += 1;
+              self.startPromise = null;
               self.state.status = 'DISCONNECTED';
               self.state.hostNumber = null;
+              self.state.lastError = `WhatsApp logged out (${reasonStr}). Click Connect / New QR to link again.`;
               self.state.watchdog.health = 'IDLE';
+              self.desiredActive = false;
               self.stopWatchdog();
-              Promise.resolve()
-                .then(() => wwebClient.destroy().catch(() => {}))
-                .then(() => self.killPendingBrowser().catch(() => {}))
-                .then(() => { self.clearSessionStorage(); })
-                .catch(() => {});
+              setTimeout(() => {
+                this.killPendingBrowser().catch(() => {});
+                this.clearSessionStorage();
+              }, 1200).unref();
             } else if (self.desiredActive) {
               self.state.status = 'DISCONNECTED';
               self.attemptRecovery(`Disconnected (${reasonStr || 'connection drop'})`);

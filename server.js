@@ -138,8 +138,13 @@ async function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('unhandledRejection', (err) => {
+  const msg = String(err && err.message ? err.message : err);
+  if (/detached frame|target closed|session closed|execution context was destroyed/i.test(msg)) {
+    console.warn('Ignored transient Puppeteer teardown rejection:', msg);
+    return;
+  }
   console.error('Unhandled promise rejection:', err);
-  logActivity('Gateway', 'error', `Unhandled rejection: ${err && err.message ? err.message : err}`);
+  logActivity('Gateway', 'error', `Unhandled rejection: ${msg}`);
 });
 process.on('uncaughtException', (err) => {
   console.error('Uncaught exception:', err);

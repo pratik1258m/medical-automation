@@ -766,8 +766,18 @@
             <div class="w-48 h-48 [&_svg]:w-full [&_svg]:h-full" x-html="safeSvg(health.openwa?.qrSvg)"></div>
           </template>
           <template x-if="!waOk() && !health.openwa?.qrDataUrl && !safeSvg(health.openwa?.qrSvg)">
-            <div
-              x-text="health.openwa?.status === 'STARTING' ? 'Getting ready… about 20 seconds.' : 'Press Connect to show the QR code.'">
+            <div class="space-y-1">
+              <div class="font-semibold"
+                x-text="health.openwa?.status === 'STARTING' ? 'Starting WhatsApp…' : health.openwa?.status === 'AUTHENTICATING' ? ('Linking… ' + (health.openwa?.loadingPercent || 0) + '%') : health.openwa?.status === 'ERROR' ? 'Startup failed' : health.openwa?.status === 'DISCONNECTED' ? 'Logged out' : 'Press Connect to show the QR code.'">
+              </div>
+              <div class="text-xs text-ink/50"
+                x-show="health.openwa?.status === 'STARTING'"
+                x-text="health.openwa?.startingAt ? ('Elapsed ' + Math.max(0, Math.round((Date.now() - Date.parse(health.openwa.startingAt))/1000)) + 's (may take ~45s on 4 GB PC)') : 'Loading WhatsApp Web…'">
+              </div>
+              <div class="text-xs text-ink/50"
+                x-show="health.openwa?.status === 'AUTHENTICATING'"
+                x-text="health.openwa?.loadingMessage || 'Syncing chats…'">
+              </div>
             </div>
           </template>
         </div>
@@ -780,13 +790,17 @@
           </ol>
           <p x-show="waOk()" class="font-semibold text-mint">All set. You can send orders now.</p>
           <div class="flex flex-wrap gap-2">
-            <button type="button" class="btn b-coral" x-show="!waOk() && health.openwa?.status !== 'STARTING'"
+            <button type="button" class="btn b-coral" x-show="!waOk() && health.openwa?.status !== 'STARTING' && health.openwa?.status !== 'AUTHENTICATING'"
               :disabled="Boolean(busy.wa)" @click="waCtl('start')">Connect</button>
             <button type="button" class="btn b-line" x-show="!waOk()"
-              :disabled="Boolean(busy.wa)" @click="waCtl('reset-qr')">New QR / Reset</button>
+              :disabled="Boolean(busy.wa) || health.openwa?.status === 'STARTING' || health.openwa?.status === 'AUTHENTICATING'"
+              @click="waCtl('reset-qr')"
+              x-text="busy.wa ? 'Resetting…' : (health.openwa?.status === 'STARTING' || health.openwa?.status === 'AUTHENTICATING') ? 'Loading…' : 'New QR / Reset'"></button>
             <button type="button" class="btn b-line" x-show="waOk()"
               :disabled="Boolean(busy.wa)" @click="waCtl('stop')">Disconnect</button>
           </div>
+          <p x-show="health.openwa?.status === 'QR_READY' && health.openwa?.qrAgeSec > 90" class="text-xs font-semibold text-amber-700"
+            x-text="'QR is ' + health.openwa.qrAgeSec + 's old — auto-refreshing shortly, or click New QR / Reset.'"></p>
           <p x-show="health.openwa?.lastError" class="text-sm font-semibold text-coral"
             x-text="health.openwa?.lastError"></p>
         </div>
