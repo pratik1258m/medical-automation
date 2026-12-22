@@ -652,8 +652,8 @@
             </template>
           </select>
           <button type="button" class="btn b-line !py-2 !text-xs"
-            x-show="invSearch || invSupplier || invFilter !== 'all'"
-            @click="invSearch = ''; invSupplier = ''; invFilter = 'all'">Clear</button>
+            x-show="invSearch || invSupplier || invFilter !== 'Pending'"
+            @click="invSearch = ''; invSupplier = ''; invFilter = 'Pending'">Clear</button>
         </div>
       </div>
 
@@ -1104,7 +1104,7 @@
         busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invActionId: '' },
         extReady: false,
         prStatus: {},
-        invFilter: 'all',
+        invFilter: 'Pending',
         invSearch: '',
         invSupplier: '',
         masterPlans: {},

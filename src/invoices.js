@@ -471,6 +471,11 @@ async function ingestInvoiceSpreadsheet({
     ).get(grp.gstin || grp.dedupParty, grp.billNo, grp.billDate);
 
     if (existing) {
+      if (source === 'gmail' && Number(emailUid || 0) > 0 && Number(existing.email_uid || 0) !== Number(emailUid)) {
+        db.prepare('UPDATE purchase_invoices SET email_uid = ? WHERE invoice_id = ?')
+          .run(Number(emailUid), existing.invoice_id);
+        existing.email_uid = Number(emailUid);
+      }
       duplicates.push(formatInvoiceRowForApi(existing));
       continue;
     }
@@ -1087,12 +1092,15 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
   const client = buildImapClient(profile);
   try {
     await client.connect();
+    const mailboxes = await client.list().catch(() => []);
     const createdAll = [];
     const duplicatesAll = [];
+    const activeGmailUids = new Set();
+    let inboxScannedCleanly = false;
+    let spamScannedCleanly = !mailboxes.some((b) => b.specialUse === '\\Junk' || b.path === '[Gmail]/Spam');
     let messagesScanned = 0;
     let attachmentsChecked = 0;
     let highestUid = Number(profile.gmail_last_uid || 0);
-    const mailboxes = await client.list().catch(() => []);
     const spamBox = mailboxes.find((b) => b.specialUse === '\\Junk' || b.path === '[Gmail]/Spam');
     const scanFolders = [{ path: 'INBOX', useCursor: true }];
     if (spamBox) scanFolders.push({ path: spamBox.path, useCursor: false, days: Math.max(1, Number(lookbackDays || 7)) });
@@ -1100,6 +1108,11 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
     for (const folder of scanFolders) {
       const lock = await client.getMailboxLock(folder.path);
       try {
+        const allFolderUids = await client.search({ all: true }, { uid: true });
+        for (const u of allFolderUids) activeGmailUids.add(Number(u));
+        if (folder.path === 'INBOX') inboxScannedCleanly = true;
+        else spamScannedCleanly = true;
+
         const searchCriteria = folder.useCursor
           ? ((!force && highestUid > 0)
             ? { uid: `${highestUid + 1}:*` }
@@ -1164,6 +1177,21 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
     }
 
     await client.logout();
+    let prunedCount = 0;
+    if (inboxScannedCleanly && spamScannedCleanly) {
+      const gmailRows = db.prepare("SELECT invoice_id, email_uid FROM purchase_invoices WHERE source = 'gmail' AND email_uid > 0").all();
+      const delStmt = db.prepare('DELETE FROM purchase_invoices WHERE invoice_id = ?');
+      for (const gr of gmailRows) {
+        if (!activeGmailUids.has(Number(gr.email_uid))) {
+          delStmt.run(gr.invoice_id);
+          prunedCount += 1;
+        }
+      }
+      if (prunedCount > 0) {
+        logActivity('GmailSync', 'info', `Removed ${prunedCount} invoice(s) cleared from Gmail Inbox/Spam`);
+      }
+    }
+
     const syncAt = nowIstIso();
     db.prepare('UPDATE business_profile SET gmail_last_uid = ?, gmail_last_sync_at = ?, updated_at = ? WHERE id = 1')
       .run(highestUid, syncAt, syncAt);
@@ -1177,6 +1205,7 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
       attachments_checked: attachmentsChecked,
       created_count: createdAll.length,
       duplicate_count: duplicatesAll.length,
+      pruned_count: prunedCount,
       last_uid: highestUid,
       last_sync_at: syncAt,
       invoices: createdAll,
