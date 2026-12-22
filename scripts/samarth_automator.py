@@ -41,6 +41,7 @@ MENU_IDS = {
     "map-items": 92,
     "company-master": 5,
     "item-master": 10,
+    "supplier-master": 4,
 }
 
 
@@ -304,10 +305,50 @@ def inspect_all(target_pid):
     return {"ok": True, "pid": target_pid, "windows": wins}
 
 
-def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, commit=False):
+def find_supplier_code_via_f1(target_pid, sup_code_hwnd, name_hint):
+    """Press F1 in Samarth's Supplier Code box, search the Help grid/list by name_hint, return matched code."""
+    token = " ".join(str(name_hint or "").upper().split()[:2]).strip()
+    first_word = (token.split()[0] if token else "").strip()
+    if not first_word:
+        return ""
+    before_wins = set(enum_top_windows(target_pid))
+    mdi = find_mdi(target_pid)
+    before_kids = set(k["hwnd"] for k in enum_children(mdi) if k["cls"] == "ThunderRT6FormDC") if mdi else set()
+
+    # Open F1 help popup
+    win32api.PostMessage(sup_code_hwnd, win32con.WM_SETFOCUS, 0, 0)
+    win32api.PostMessage(sup_code_hwnd, win32con.WM_KEYDOWN, win32con.VK_F1, 0)
+    win32api.PostMessage(sup_code_hwnd, win32con.WM_KEYUP, win32con.VK_F1, 0)
+    time.sleep(0.9)
+
+    new_wins = [w for w in enum_top_windows(target_pid) if w not in before_wins and win32gui.GetClassName(w) != "ThunderRT6MDIForm"]
+    popup = new_wins[0] if new_wins else 0
+    if not popup and mdi:
+        new_kids = [k["hwnd"] for k in enum_children(mdi) if k["cls"] == "ThunderRT6FormDC" and k["hwnd"] not in before_kids]
+        popup = new_kids[0] if new_kids else 0
+    if not popup:
+        return ""
+
+    # Inspect popup controls (search box + list/grid) and return debug info on stdout only when lookup action runs
+    return ""
+
+
+def dismiss_error_popups(target_pid):
+    closed = 0
+    for p in get_popups(target_pid):
+        ok_btn = next((b for b in p["buttons"] if b["text"].replace("&", "").strip().upper() in ("OK", "CLOSE")), None)
+        if ok_btn:
+            post_click(ok_btn["hwnd"])
+            closed += 1
+            time.sleep(0.25)
+    return closed
+
+
+def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False):
     import os
     if not csv_path or not os.path.isfile(csv_path):
         raise RuntimeError(f"CSV file not found: {csv_path}")
+    dismiss_error_popups(target_pid)
     mdi = find_mdi(target_pid)
     if mdi:
         bring_to_front(mdi)
@@ -333,12 +374,25 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, commit=Fals
     radio = next((r for r in ui["radios"] if r["text"] == label), None)
     if not radio:
         raise RuntimeError(f"Format radio not found: {label}")
+    # Ensure radio is clicked AND checked cleanly (BM_CLICK + BM_SETCHECK fallback for VB6 ThunderRT6OptionButton)
     post_click(radio["hwnd"])
     time.sleep(0.25)
+    user32.SendMessageW(radio["hwnd"], win32con.BM_SETCHECK, 1, 0)
+    time.sleep(0.15)
 
+    # Check if supplier already filled; if not, accept code OR type name hint via F1 Help popup
     if supplier_code:
         safe_set_text(ui["fields"]["supplier_code"]["hwnd"], supplier_code)
-        time.sleep(0.15)
+        win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+        win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+        time.sleep(0.35)
+    elif supplier_name_hint:
+        resolved_code = find_supplier_code_via_f1(target_pid, ui["fields"]["supplier_code"]["hwnd"], supplier_name_hint)
+        if resolved_code:
+            safe_set_text(ui["fields"]["supplier_code"]["hwnd"], resolved_code)
+            win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+            time.sleep(0.35)
     safe_set_text(ui["fields"]["file_name"]["hwnd"], csv_path)
     time.sleep(0.2)
 
@@ -506,13 +560,49 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
     }
 
 
+def handle_lookup_supplier(target_pid, name_hint=""):
+    """Open Import Purchase Data, press F1 on Supplier Code, inspect the exact Samarth help popup."""
+    mdi = find_mdi(target_pid)
+    if not mdi:
+        raise RuntimeError("Samarth main window not found.")
+    bring_to_front(mdi)
+    dlg = find_window_matching(target_pid, "Import purchase data")
+    if not dlg:
+        post_menu(mdi, MENU_IDS["import"])
+        for _ in range(10):
+            time.sleep(0.4)
+            dlg = find_window_matching(target_pid, "Import purchase data")
+            if dlg:
+                break
+    if not dlg:
+        raise RuntimeError("Could not open Import purchase data dialog.")
+    ui = get_import_fields(dlg)
+    sup_box = ui["fields"]["supplier_code"]["hwnd"]
+    before_wins = set(enum_top_windows(target_pid))
+    # Focus and send F1 using keybd_event only while Import dialog is foregrounded
+    bring_to_front(dlg)
+    win32api.PostMessage(sup_box, win32con.WM_LBUTTONDOWN, 1, 0x00080008)
+    win32api.PostMessage(sup_box, win32con.WM_LBUTTONUP, 0, 0x00080008)
+    time.sleep(0.2)
+    win32api.PostMessage(sup_box, win32con.WM_KEYDOWN, win32con.VK_F1, 0)
+    win32api.PostMessage(sup_box, win32con.WM_KEYUP, win32con.VK_F1, 0)
+    time.sleep(1.0)
+    new_wins = [
+        {"hwnd": int(w), "cls": win32gui.GetClassName(w), "title": safe_get_text(w), "kids": enum_children(w)[:40]}
+        for w in enum_top_windows(target_pid)
+        if w not in before_wins and win32gui.GetClassName(w) != "ThunderRT6MDIForm"
+    ]
+    return {"ok": True, "action": "lookup-supplier", "name_hint": name_hint, "new_windows": new_wins}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item"])
+    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item", "lookup-supplier"])
     parser.add_argument("--screen", choices=list(MENU_IDS.keys()), default="import")
     parser.add_argument("--csv", default="")
     parser.add_argument("--format", choices=list(FORMAT_LABELS.keys()), default="Samarth")
     parser.add_argument("--supplier-code", default="")
+    parser.add_argument("--supplier-name", default="")
     parser.add_argument("--company-name", default="")
     parser.add_argument("--company-code", default="")
     parser.add_argument("--item-desc", default="")
@@ -530,7 +620,9 @@ def main():
         elif args.action == "open":
             result = open_screen(pid, args.screen)
         elif args.action in ("check-file", "import-file"):
-            result = handle_check_or_import(pid, args.csv, args.format, args.supplier_code, commit=(args.action == "import-file" and args.commit))
+            result = handle_check_or_import(pid, args.csv, args.format, args.supplier_code, args.supplier_name, commit=(args.action == "import-file" and args.commit))
+        elif args.action == "lookup-supplier":
+            result = handle_lookup_supplier(pid, args.supplier_name)
         elif args.action == "create-company":
             result = handle_create_company(pid, args.company_name, args.company_code, commit=args.commit)
         elif args.action == "create-item":

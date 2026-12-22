@@ -850,7 +850,7 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
     }
   }
 
-  // Automatically bring GST Retail Chemist to front, open Import Purchase Data, select CSV format, fill path, and run Check file.
+  // Automatically bring GST Retail Chemist to front, open Import Purchase Data, select CSV format, fill path (and mapped Samarth supplier code if saved), and run Check file.
   let samarthUi = { triggered: false };
   if (process.platform === 'win32' && writtenToSamarthDir) {
     const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
@@ -858,10 +858,18 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
     if (pyBin && fs.existsSync(pyPath)) {
       const rawHdrs = String(row.raw_headers_json || '').toLowerCase();
       const samarthFormat = (rawHdrs.includes('invoice number') && rawHdrs.includes('product name')) ? 'CGMktg' : 'Samarth';
+      let samarthSupplierCode = '';
+      if (row.distributor_id) {
+        const dRow = db.prepare('SELECT samarth_supplier_code FROM distributor_master WHERE distributor_id = ?').get(row.distributor_id);
+        if (dRow && dRow.samarth_supplier_code) samarthSupplierCode = String(dRow.samarth_supplier_code).trim();
+      }
+      const pyArgs = [pyPath, 'check-file', '--csv', finalExportPath, '--format', samarthFormat];
+      if (samarthSupplierCode) pyArgs.push('--supplier-code', samarthSupplierCode);
+      else if (row.supplier_name) pyArgs.push('--supplier-name', String(row.supplier_name));
       samarthUi = await new Promise((resolve) => {
         execFile(
           pyBin,
-          [pyPath, 'check-file', '--csv', finalExportPath, '--format', samarthFormat],
+          pyArgs,
           { timeout: 25000, windowsHide: true },
           (err, stdout, stderr) => {
             try {

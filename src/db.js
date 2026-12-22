@@ -218,6 +218,7 @@ function ensureProfileColumns() {
   const distCols = new Set(db.prepare('PRAGMA table_info(distributor_master)').all().map((c) => c.name));
   if (!distCols.has('pharmarack_store_id')) db.exec("ALTER TABLE distributor_master ADD COLUMN pharmarack_store_id TEXT NOT NULL DEFAULT ''");
   if (!distCols.has('party_code')) db.exec("ALTER TABLE distributor_master ADD COLUMN party_code TEXT NOT NULL DEFAULT ''");
+  if (!distCols.has('samarth_supplier_code')) db.exec("ALTER TABLE distributor_master ADD COLUMN samarth_supplier_code TEXT NOT NULL DEFAULT ''");
   if (!distCols.has('priority')) db.exec('ALTER TABLE distributor_master ADD COLUMN priority INTEGER NOT NULL DEFAULT 999');
   if (!distCols.has('default_cd_pct')) db.exec('ALTER TABLE distributor_master ADD COLUMN default_cd_pct REAL NOT NULL DEFAULT 0');
   if (!distCols.has('min_order_inr')) db.exec('ALTER TABLE distributor_master ADD COLUMN min_order_inr REAL NOT NULL DEFAULT 0');

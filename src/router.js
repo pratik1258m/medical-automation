@@ -963,12 +963,19 @@ function createRequestHandler({ openwa }) {
           }
           let csvPath = String(b.csv_path || '').trim();
           let format = String(b.format || 'Samarth').trim();
+          let supplierCode = String(b.supplier_code || '').trim();
+          let supplierName = String(b.supplier_name || '').trim();
           if (b.invoice_id) {
-            const inv = db.prepare('SELECT invoice_id, raw_csv_path, exported_csv_path, raw_headers_json FROM purchase_invoices WHERE invoice_id = ?').get(String(b.invoice_id));
+            const inv = db.prepare('SELECT invoice_id, distributor_id, supplier_name, raw_csv_path, exported_csv_path, raw_headers_json FROM purchase_invoices WHERE invoice_id = ?').get(String(b.invoice_id));
             if (!inv) return sendJson(res, 404, { ok: false, error: 'Invoice not found' });
             csvPath = inv.exported_csv_path && fs.existsSync(inv.exported_csv_path) ? inv.exported_csv_path : inv.raw_csv_path;
             const hdrs = String(inv.raw_headers_json || '').toLowerCase();
             if (!b.format && hdrs.includes('invoice number') && hdrs.includes('product name')) format = 'CGMktg';
+            if (!supplierName && inv.supplier_name) supplierName = String(inv.supplier_name);
+            if (!supplierCode && inv.distributor_id) {
+              const dRow = db.prepare('SELECT samarth_supplier_code FROM distributor_master WHERE distributor_id = ?').get(inv.distributor_id);
+              if (dRow && dRow.samarth_supplier_code) supplierCode = String(dRow.samarth_supplier_code).trim();
+            }
           }
           if (!csvPath) return sendJson(res, 400, { ok: false, error: 'csv_path or invoice_id is required.' });
           const allowedFormats = new Set(['Samarth', 'CGMktg', 'Medica', 'Allied', 'Marg', 'Orion', 'Prompt', 'CareSoft']);
@@ -976,12 +983,13 @@ function createRequestHandler({ openwa }) {
           let out;
           if (usePython) {
             const pyArgs = [isImport ? 'import-file' : 'check-file', '--csv', csvPath, '--format', format];
-            if (b.supplier_code) pyArgs.push('--supplier-code', String(b.supplier_code));
+            if (supplierCode) pyArgs.push('--supplier-code', supplierCode);
+            else if (supplierName) pyArgs.push('--supplier-name', supplierName);
             if (isImport) pyArgs.push('--commit');
             out = await callPy(pyArgs);
           } else {
             const psArgs = ['-Action', isImport ? 'import-file' : 'check-file', '-CsvPath', csvPath, '-Format', format];
-            if (b.supplier_code) psArgs.push('-SupplierCode', String(b.supplier_code));
+            if (supplierCode) psArgs.push('-SupplierCode', supplierCode);
             out = await callPs(psArgs);
           }
           return sendJson(res, out.ok ? 200 : 500, out);
