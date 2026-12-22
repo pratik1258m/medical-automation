@@ -415,10 +415,23 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
 
     # 1. Select Supplier FIRST (so VB6 doesn't reset the radio button after F1)
     if supplier_code:
-        safe_set_text(ui["fields"]["supplier_code"]["hwnd"], supplier_code)
-        win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-        win32api.PostMessage(ui["fields"]["supplier_code"]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-        time.sleep(0.35)
+        sup_hwnd = ui["fields"]["supplier_code"]["hwnd"]
+        sl, st, sr, sb = win32gui.GetWindowRect(sup_hwnd)
+        win32api.SetCursorPos(((sl + sr) // 2, (st + sb) // 2))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.1)
+        safe_set_text(sup_hwnd, supplier_code)
+        win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.25)
+        win32api.keybd_event(win32con.VK_TAB, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.5)
+        ui_check = get_import_fields(dlg)
+        if not ui_check.get("fields", {}).get("supplier_name", {}).get("text", "").strip() and supplier_name_hint:
+            select_supplier_via_f1(target_pid, sup_hwnd, supplier_name_hint)
+            time.sleep(0.35)
     elif supplier_name_hint or "Samarth_Purchase_" in csv_path:
         inferred = supplier_name_hint
         if not inferred:
