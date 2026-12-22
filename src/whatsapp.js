@@ -593,7 +593,7 @@ class OpenWAManager {
             self.captureQr(qr, myGen);
           });
           wwebClient.on('loading_screen', (percent, message) => {
-            if (self.startGeneration !== myGen || !self.desiredActive) return;
+            if (self.startGeneration !== myGen || !self.desiredActive || settled || self.client || self.state.status === 'CONNECTED') return;
             self.clearStartupWatch();
             self.state.status = 'AUTHENTICATING';
             if (!self.state.authStartedAt) self.state.authStartedAt = nowIstIso();
@@ -614,7 +614,7 @@ class OpenWAManager {
             if (typeof self.authSyncTimer.unref === 'function') self.authSyncTimer.unref();
           });
           wwebClient.on('authenticated', () => {
-            if (self.startGeneration !== myGen) return;
+            if (self.startGeneration !== myGen || settled || self.client || self.state.status === 'CONNECTED') return;
             self.clearStartupWatch();
             self.state.status = 'AUTHENTICATING';
             if (!self.state.authStartedAt) self.state.authStartedAt = nowIstIso();
