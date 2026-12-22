@@ -95,14 +95,17 @@ server.listen(PORT, HOST, () => {
   }, 60000);
   dailyScheduleTimer.unref();
 
-  // Background Gmail IMAP sync every 2 minutes when enabled & configured.
-  const gmailWatchTimer = setInterval(() => {
+  // Background Gmail IMAP sync: run once 15s after startup, then every 2 minutes when enabled & configured.
+  const runGmailAutoSync = () => {
     const profile = getProfile(true) || {};
     if (!profile.gmail_sync_enabled || !profile.gmail_email || !profile.has_gmail_password) return;
     syncGmailInvoices({ force: false, openwa, notifyOwner: true }).catch((err) => {
       logActivity('GmailSync', 'warn', `Background sync check failed: ${err.message}`);
     });
-  }, 120000);
+  };
+  const gmailBootTimer = setTimeout(runGmailAutoSync, 15000);
+  if (typeof gmailBootTimer.unref === 'function') gmailBootTimer.unref();
+  const gmailWatchTimer = setInterval(runGmailAutoSync, 120000);
   gmailWatchTimer.unref();
 });
 

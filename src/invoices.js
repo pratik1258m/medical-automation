@@ -37,26 +37,26 @@ const INVOICE_HEADER_ALIASES = {
   billno: 'billno', bill_no: 'billno', bill_number: 'billno', invno: 'billno', inv_no: 'billno', invoice_no: 'billno', invoiceno: 'billno', invoice_number: 'billno',
   billdate: 'billdate', bill_date: 'billdate', invdate: 'billdate', inv_date: 'billdate', invoice_date: 'billdate', date: 'billdate',
   srno: 'srno', sr_no: 'srno', sno: 'srno', sl_no: 'srno',
-  itemcode: 'itemcode', item_code: 'itemcode', prodcode: 'itemcode', prod_code: 'itemcode', product_code: 'itemcode', code: 'itemcode', sku: 'itemcode',
-  itemdescription: 'itemdescription', item_description: 'itemdescription', item_name: 'itemdescription', itemname: 'itemdescription', product_name: 'itemdescription', medicine_name: 'itemdescription', medicine: 'itemdescription', description: 'itemdescription',
-  packing: 'packing', pack: 'packing', pack_size: 'packing', packsize: 'packing',
-  manf: 'manf', mfg: 'manf', mfr: 'manf', manufacturer: 'manf',
+  itemcode: 'itemcode', item_code: 'itemcode', prodcode: 'itemcode', prod_code: 'itemcode', product_code: 'itemcode', prcode: 'itemcode', code: 'itemcode', sku: 'itemcode',
+  itemdescription: 'itemdescription', item_description: 'itemdescription', item_name: 'itemdescription', itemname: 'itemdescription', product_name: 'itemdescription', productdesc: 'itemdescription', pitemname: 'itemdescription', medicine_name: 'itemdescription', medicine: 'itemdescription', description: 'itemdescription',
+  packing: 'packing', pack: 'packing', pack_size: 'packing', packsize: 'packing', ppack: 'packing',
+  manf: 'manf', mfg: 'manf', mfr: 'manf', manufacturer: 'manf', mfgrnick: 'manf',
   companyname: 'companyname', company_name: 'companyname', company: 'companyname',
   batchno: 'batchno', batch_no: 'batchno', batch: 'batchno', batch_number: 'batchno',
   expdt: 'expdt', exp_dt: 'expdt', expdate: 'expdt', exp_date: 'expdt', expiry: 'expdt', expiry_date: 'expdt', exp: 'expdt',
-  rate: 'rate', pur_rate: 'rate', purchase_rate: 'rate', gross_price: 'rate', rlp: 'rate',
+  rate: 'rate', ptr_rate: 'rate', pur_rate: 'rate', purchase_rate: 'rate', gross_price: 'rate', rlp: 'rate',
   mrp: 'mrp',
-  itemvalue: 'itemvalue', item_value: 'itemvalue', taxable: 'itemvalue', taxable_amt: 'itemvalue', taxable_value: 'itemvalue', amount: 'itemvalue', gross_amt: 'itemvalue', gross_amount: 'itemvalue',
-  qnty: 'qnty', qty: 'qnty', quantity: 'qnty', billed_qty: 'qnty',
+  itemvalue: 'itemvalue', item_value: 'itemvalue', taxable: 'itemvalue', taxable_amt: 'itemvalue', taxable_value: 'itemvalue', amount: 'itemvalue', gross_amt: 'itemvalue', gross_amount: 'itemvalue', grsamt: 'itemvalue',
+  qnty: 'qnty', qty: 'qnty', order_qty: 'qnty', quantity: 'qnty', billed_qty: 'qnty',
   free: 'free', free_qty: 'free', freeqty: 'free',
-  scheme: 'scheme', offer: 'scheme', scheme_amount: 'scheme_amount',
-  cd: 'cd', cd_per: 'cd', cd_pct: 'cd', cash_disc: 'cd', discount_: 'cd',
+  scheme: 'scheme', offer: 'scheme', schper: 'scheme', scheme_amount: 'scheme_amount', schqtyadjinamt: 'scheme_amount',
+  cd: 'cd', cd_per: 'cd', cd_pct: 'cd', cdper: 'cd', cash_disc: 'cd', discount_: 'cd',
   disc: 'disc', disc_amt: 'disc', discount: 'disc', discamt: 'disc', discount_amount: 'disc',
   cnno: 'cnno', cn_no: 'cnno',
-  cnamount: 'cnamount', cn_amount: 'cnamount',
+  cnamount: 'cnamount', cn_amount: 'cnamount', cnote: 'cnamount',
   add: 'add', add_amt: 'add',
-  netamt: 'netamt', net_amt: 'netamt', net_amount: 'netamt', bill_amount: 'netamt', grand_total: 'netamt', total_amount: 'netamt', line_net_amount: 'netamt',
-  upc: 'upc', ean_code: 'upc',
+  netamt: 'netamt', net_amt: 'netamt', net_amount: 'netamt', bill_amount: 'netamt', grand_total: 'netamt', total_amount: 'netamt', line_net_amount: 'netamt', invamt: 'netamt',
+  upc: 'upc', ean_code: 'upc', barcode: 'upc',
   duedate: 'duedate', due_date: 'duedate',
   ptr: 'ptr',
   sgstper: 'sgstper', sgst_per: 'sgstper', sgst_pct: 'sgstper', sgst_: 'sgstper',
@@ -65,13 +65,13 @@ const INVOICE_HEADER_ALIASES = {
   cgstamt: 'cgstamt', cgst_amt: 'cgstamt', cgst_amount: 'cgstamt',
   igstper: 'igstper', igst_per: 'igstper', igst_pct: 'igstper', igst_: 'igstper',
   igstamt: 'igstamt', igst_amt: 'igstamt', igst_amount: 'igstamt',
-  cessper: 'cessper', cess_per: 'cessper',
-  cessamt: 'cessamt', cess_amt: 'cessamt',
+  cessper: 'cessper', cess_per: 'cessper', gccessper: 'cessper',
+  cessamt: 'cessamt', cess_amt: 'cessamt', gccessamt: 'cessamt',
   hsncode: 'hsncode', hsn_code: 'hsncode', hsn: 'hsncode',
-  gstin: 'gstin', supplier_gstin: 'gstin', party_gstin: 'gstin', dist_gstin: 'gstin', gst_no: 'gstin', distributor_gstn: 'gstin', distributor_gstin: 'gstin',
-  ewbno: 'ewbno', ewb_no: 'ewbno',
+  gstin: 'gstin', supplier_gstin: 'gstin', party_gstin: 'gstin', dist_gstin: 'gstin', gst_no: 'gstin', distributor_gstn: 'gstin', distributor_gstin: 'gstin', vgstin: 'gstin',
+  ewbno: 'ewbno', ewb_no: 'ewbno', ewbn: 'ewbno',
   pts: 'pts',
-  supplier_name: 'supplier_name', distributor_name: 'supplier_name', party_name: 'supplier_name', stockist: 'supplier_name',
+  supplier_name: 'supplier_name', distributor_name: 'supplier_name', party_name: 'supplier_name', stockist: 'supplier_name', vendor: 'supplier_name',
 };
 
 const MONTH_MAP = {
@@ -514,7 +514,7 @@ async function ingestInvoiceSpreadsheet({
       const mrp = round2(toNum(r.mrp, 0));
       const itemValue = round2(toNum(r.itemvalue, round2(rate * qnty)));
       const cd = round2(toNum(r.cd, 0));
-      const disc = round2(toNum(r.disc, 0));
+      let disc = round2(toNum(r.disc, 0));
       const cnAmount = round2(toNum(r.cnamount, 0));
       const addAmt = round2(toNum(r.add, 0));
       const sgstPer = round2(toNum(r.sgstper, 0));
@@ -529,12 +529,20 @@ async function ingestInvoiceSpreadsheet({
 
       const schemeAmtCol = round2(toNum(r.scheme_amount, 0));
       const schemeNum = schemeAmtCol > 0 ? schemeAmtCol : round2(toNum(r.scheme, 0));
-      let taxable = round2(Math.max(0, (itemValue > 0 ? itemValue : rate * qnty) - disc));
+      const grossBase = itemValue > 0 ? itemValue : rate * qnty;
       const rawGstAmt = round2(sgstAmt + cgstAmt + igstAmt + cessAmt);
       // Avoid double-counting IGST% when Chimanlal leaves igstamt blank alongside CGST+SGST.
       const effectiveGstPct = (sgstPer + cgstPer > 0 && igstAmt === 0)
         ? round2(sgstPer + cgstPer + cessPer)
         : round2(sgstPer + cgstPer + igstPer + cessPer);
+      // Medica CSVs give CDPer (%) without a rupee DiscAmt column.
+      if (disc === 0 && cd > 0 && grossBase > 0 && rawGstAmt > 0 && effectiveGstPct > 0) {
+        const cdDisc = round2((grossBase * cd) / 100);
+        const errNoDisc = Math.abs((grossBase * effectiveGstPct) / 100 - rawGstAmt);
+        const errWithDisc = Math.abs(((grossBase - cdDisc) * effectiveGstPct) / 100 - rawGstAmt);
+        if (errWithDisc < errNoDisc && errWithDisc <= 0.6) disc = cdDisc;
+      }
+      let taxable = round2(Math.max(0, grossBase - disc));
       // Some distributors (Innlife, C G Mktg) put rupee scheme discounts in `scheme` / `scheme amount`.
       if (schemeNum > 0) {
         const taxableWithScheme = round2(Math.max(0, taxable - schemeNum));
@@ -1055,14 +1063,20 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
         for await (const msg of client.fetch(targetUids, { uid: true, source: true }, { uid: true })) {
           messagesScanned += 1;
           const uid = Number(msg.uid || 0);
-          if (uid > highestUid) highestUid = uid;
-          if (!msg.source) continue;
+          if (!msg.source) {
+            if (uid > highestUid) highestUid = uid;
+            continue;
+          }
 
           const mail = await simpleParser(msg.source);
           const attachments = Array.isArray(mail.attachments) ? mail.attachments : [];
           const invoiceFiles = attachments.filter((att) => /\.(csv|xlsx|xlsm|tsv|txt)$/i.test(String(att.filename || '')));
-          if (invoiceFiles.length === 0) continue;
+          if (invoiceFiles.length === 0) {
+            if (uid > highestUid) highestUid = uid;
+            continue;
+          }
 
+          let uidHadError = false;
           const emailFrom = mail.from?.text || '';
           const emailSubject = mail.subject || '';
           for (const att of invoiceFiles) {
@@ -1082,9 +1096,12 @@ async function syncGmailInvoices({ force = false, lookbackDays = 7, openwa = nul
               if (res.invoices?.length) createdAll.push(...res.invoices);
               if (res.duplicates?.length) duplicatesAll.push(...res.duplicates);
             } catch (attErr) {
+              uidHadError = true;
               logActivity('GmailSync', 'warn', `Skipped attachment ${att.filename} (UID ${uid}): ${attErr.message}`);
             }
           }
+          // Advance UID cursor only when the email's attachments processed cleanly so transient errors retry automatically.
+          if (!uidHadError && uid > highestUid) highestUid = uid;
         }
       }
     } finally {
