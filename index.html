@@ -1627,17 +1627,25 @@
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: JSON.stringify({ force }) });
             const ui = r.samarth_ui || {};
+            const m = ui.masters || {};
+            const mNote = (m.companies_created || m.items_created) ? ` (Auto-created ${m.companies_created || 0} company, ${m.items_created || 0} item master)` : '';
             const popupText = Array.isArray(ui.popups) && ui.popups.length
               ? (ui.popups[0].texts || []).filter(Boolean).join(' ') || 'Samarth showed a popup'
               : '';
             if (ui.already_imported) {
-              this.say('This bill is already imported in Samarth — marked Imported ✓.', 'info');
+              this.say(`This bill is already imported in Samarth — marked Imported ✓.${mNote}`, 'info');
             } else if (ui.triggered && !ui.ok) {
-              this.say(`CSV saved, but Samarth check failed: ${ui.error || 'unknown error'}`, 'error');
+              this.say(`CSV saved, but Samarth import failed: ${ui.error || 'unknown error'}${mNote}`, 'error');
             } else if (popupText) {
-              this.say(`CSV saved, Samarth popup: ${popupText}`, 'warn');
+              this.say(`CSV saved, Samarth popup: ${popupText}${mNote}`, 'warn');
+            } else if (ui.auto_mapped) {
+              this.say(`Exported, imported & auto-mapped items in Samarth! Review and click Update Inward to confirm.${mNote}`, 'success');
+            } else if (ui.marked_imported || ui.import_clicked) {
+              this.say((ui.map_screen_opened
+                ? 'Exported & imported into Samarth! Click Find → AUTO Map → Update Inward.'
+                : 'Exported & imported into Samarth! Open Map Items to finish.') + mNote, 'success');
             } else if (ui.ok && ui.import_enabled) {
-              this.say('CSV exported & validated in Samarth! Click "Import into Samarth" to load it into Map Items.', 'success');
+              this.say(`CSV exported & validated in Samarth! Click "Import into Samarth" to finish.${mNote}`, 'success');
             } else if (r.written_to_samarth_dir) {
               this.say('CSV saved into Samarth Import folder. Click "Import into Samarth" next.', 'info');
             } else {

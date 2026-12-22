@@ -1082,10 +1082,10 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
     }
   }
 
-  // Automatically bring GST Retail Chemist to front, open Import Purchase Data, select Samarth CSV format, fill path & supplier, and run Check file.
+  // Automatically create missing masters, import into GST Retail Chemist, and open Map Items (Find → AUTO Map).
   let samarthUi = { triggered: false };
   if ((process.platform === 'win32' && writtenToSamarthDir) || agentCfg.url) {
-    samarthUi = await runSamarthAutomatorForInvoice(invoiceId, { commit: false, csvPathOverride: finalExportPath });
+    samarthUi = await runSamarthAutomatorForInvoice(invoiceId, { commit: true, csvPathOverride: finalExportPath });
     if (agentCfg.url && samarthUi.exported_csv_path) {
       finalExportPath = samarthUi.exported_csv_path;
       writtenToSamarthDir = true;
