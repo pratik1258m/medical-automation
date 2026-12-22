@@ -887,7 +887,7 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
       .toLowerCase();
     const alreadyImportedPopup = /\balready\b.*\b(import|exist|present|loaded)\b|\bduplicate\b/i.test(popupTexts);
     const hasErrorPopup = /\b(error|not found|invalid|fail|cannot|cant|modal)\b/i.test(popupTexts) && !alreadyImportedPopup;
-    if (commit && ((samarthUi.import_clicked && !hasErrorPopup) || alreadyImportedPopup)) {
+    if ((commit && samarthUi.import_clicked && !hasErrorPopup) || alreadyImportedPopup) {
       const importedAt = nowIstIso();
       db.prepare("UPDATE purchase_invoices SET status = 'Imported', imported_at = ? WHERE invoice_id = ?")
         .run(importedAt, invoiceId);

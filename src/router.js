@@ -451,8 +451,28 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'GET' && pathname === '/api/invoices') {
         const statusFilter = String(parsedUrl.searchParams.get('status') || '').trim();
         const rows = statusFilter
-          ? db.prepare('SELECT * FROM purchase_invoices WHERE status = ? ORDER BY created_at DESC LIMIT 100').all(statusFilter)
-          : db.prepare('SELECT * FROM purchase_invoices ORDER BY created_at DESC LIMIT 100').all();
+          ? db.prepare('SELECT * FROM purchase_invoices WHERE status = ? LIMIT 100').all(statusFilter)
+          : db.prepare('SELECT * FROM purchase_invoices LIMIT 100').all();
+        const statusRank = { Pending: 0, Exported: 1, Imported: 2, Skipped: 3 };
+        const dateKey = (r) => {
+          const s = String(r.bill_date || '').trim();
+          const m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+          if (m) {
+            const yr = Number(m[3]) < 100 ? Number(m[3]) + 2000 : Number(m[3]);
+            return Date.UTC(yr, Number(m[2]) - 1, Number(m[1]));
+          }
+          const t = Date.parse(s || '');
+          return Number.isFinite(t) ? t : (Date.parse(r.created_at || '') || 0);
+        };
+        rows.sort((a, b) => {
+          const ra = statusRank[a.status] ?? 9;
+          const rb = statusRank[b.status] ?? 9;
+          if (!statusFilter && ra !== rb) return ra - rb;
+          const da = dateKey(a);
+          const dbMs = dateKey(b);
+          if (da !== dbMs) return dbMs - da;
+          return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+        });
         return sendJson(res, 200, { ok: true, invoices: rows.map(formatInvoiceRowForApi) });
       }
 
@@ -526,6 +546,17 @@ function createRequestHandler({ openwa }) {
           samarth_ui: out,
           invoice: freshRow ? formatInvoiceRowForApi(freshRow) : null,
         });
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/mark-imported')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/mark-imported'.length));
+        const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+        if (!row) return sendJson(res, 404, { error: 'Invoice not found' });
+        const ts = nowIstIso();
+        db.prepare("UPDATE purchase_invoices SET status = 'Imported', imported_at = ?, approved_at = COALESCE(NULLIF(approved_at, ''), ?), approved_by = COALESCE(NULLIF(approved_by, ''), 'Admin Panel') WHERE invoice_id = ?")
+          .run(ts, ts, invoiceId);
+        logActivity('PurchaseInvoices', 'success', `Marked bill ${row.bill_no} (${row.supplier_name}) as Imported in Samarth`);
+        return sendJson(res, 200, { ok: true, invoice: formatInvoiceRowForApi(db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId)) });
       }
 
       if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/skip')) {

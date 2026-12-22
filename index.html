@@ -629,17 +629,32 @@
         <button type="button" class="btn b-line" @click="go('settings')">Open Settings</button>
       </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap gap-2">
-          <template x-for="f in ['all', 'Pending', 'Exported', 'Imported', 'Skipped']" :key="f">
-            <button type="button" class="btn !py-1.5 !text-sm"
-              :class="invFilter === f ? 'b-main' : 'b-line'"
-              @click="invFilter = f"
-              x-text="f === 'all' ? 'All (' + invoices.length + ')' : f + ' (' + invoices.filter(x => x.status === f).length + ')'"></button>
-          </template>
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <template x-for="f in ['Pending', 'all', 'Exported', 'Imported', 'Skipped']" :key="f">
+              <button type="button" class="btn !py-1.5 !text-sm"
+                :class="invFilter === f ? 'b-main' : 'b-line'"
+                @click="invFilter = f"
+                x-text="f === 'all' ? 'All (' + invoices.length + ')' : f + ' (' + invoices.filter(x => x.status === f).length + ')'"></button>
+            </template>
+          </div>
+          <div class="text-xs text-ink/60" x-show="profile.gmail_last_sync_at"
+            x-text="'Last Gmail sync: ' + new Date(profile.gmail_last_sync_at).toLocaleString()"></div>
         </div>
-        <div class="text-xs text-ink/60" x-show="profile.gmail_last_sync_at"
-          x-text="'Last Gmail sync: ' + new Date(profile.gmail_last_sync_at).toLocaleString()"></div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="search" x-model="invSearch" placeholder="Search bill no, supplier, GSTIN, or medicine…"
+            class="inp !py-2 !text-sm flex-1 min-w-[220px]" aria-label="Search invoices" />
+          <select x-model="invSupplier" class="inp !py-2 !text-sm !w-auto min-w-[200px]" aria-label="Filter by supplier">
+            <option value="">All suppliers</option>
+            <template x-for="sup in invoiceSuppliers()" :key="sup">
+              <option :value="sup" x-text="sup"></option>
+            </template>
+          </select>
+          <button type="button" class="btn b-line !py-2 !text-xs"
+            x-show="invSearch || invSupplier || invFilter !== 'all'"
+            @click="invSearch = ''; invSupplier = ''; invFilter = 'all'">Clear</button>
+        </div>
       </div>
 
       <div x-show="!filteredInvoices().length" class="pane text-center py-10 text-ink/60">
@@ -749,6 +764,8 @@
               </button>
               <a :href="API_BASE + '/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/csv'"
                 class="btn b-line inline-block">Download CSV</a>
+              <button type="button" x-show="inv.status === 'Pending' || inv.status === 'Exported'" class="btn b-line"
+                :disabled="Boolean(busy.invActionId)" @click="markInvoiceImported(inv)">Mark Imported</button>
               <button type="button" x-show="inv.status === 'Pending'" class="btn b-line"
                 :disabled="Boolean(busy.invActionId)" @click="skipInvoice(inv.invoice_id)">Skip</button>
               <button type="button" x-show="confirmId !== inv.invoice_id" class="btn b-line"
@@ -1083,6 +1100,8 @@
         extReady: false,
         prStatus: {},
         invFilter: 'all',
+        invSearch: '',
+        invSupplier: '',
         masterPlans: {},
         profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [], mappings: [], invoices: [], logs: [],
         newOffer: { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' },
@@ -1523,7 +1542,42 @@
           } finally { this.busy.mutate = false; }
         },
         pendingInvoices() { return this.invoices.filter(i => i.status === 'Pending'); },
-        filteredInvoices() { return this.invFilter === 'all' ? this.invoices : this.invoices.filter(i => i.status === this.invFilter); },
+        invoiceSuppliers() {
+          return Array.from(new Set(this.invoices.map(i => i.supplier_name).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+        },
+        invDateMs(inv) {
+          const s = String(inv.bill_date || '').trim();
+          const m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+          if (m) {
+            const yr = Number(m[3]) < 100 ? Number(m[3]) + 2000 : Number(m[3]);
+            return Date.UTC(yr, Number(m[2]) - 1, Number(m[1]));
+          }
+          const t = Date.parse(s || '');
+          return Number.isFinite(t) ? t : (Date.parse(inv.created_at || '') || 0);
+        },
+        filteredInvoices() {
+          const q = this.invSearch.trim().toLowerCase();
+          const rank = { Pending: 0, Exported: 1, Imported: 2, Skipped: 3 };
+          const list = this.invoices.filter((i) => {
+            if (this.invFilter !== 'all' && i.status !== this.invFilter) return false;
+            if (this.invSupplier && i.supplier_name !== this.invSupplier) return false;
+            if (q) {
+              const itemsText = (i.items || []).map(it => it.item_description || '').join(' ');
+              const hay = `${i.bill_no || ''} ${i.supplier_name || ''} ${i.supplier_gstin || ''} ${i.filename || ''} ${itemsText}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+          return list.slice().sort((a, b) => {
+            if (this.invFilter === 'all') {
+              const ra = rank[a.status] ?? 9, rb = rank[b.status] ?? 9;
+              if (ra !== rb) return ra - rb;
+            }
+            const da = this.invDateMs(a), db = this.invDateMs(b);
+            if (da !== db) return db - da;
+            return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+          });
+        },
         async uploadInvoiceFile(e) {
           const f = e.target.files && e.target.files[0]; if (!f || this.busy.invUpload) return;
           this.busy.invUpload = true;
@@ -1560,7 +1614,9 @@
             const popupText = Array.isArray(ui.popups) && ui.popups.length
               ? (ui.popups[0].texts || []).filter(Boolean).join(' ') || 'Samarth showed a popup'
               : '';
-            if (ui.triggered && !ui.ok) {
+            if (ui.already_imported) {
+              this.say('This bill is already imported in Samarth — marked Imported ✓.', 'info');
+            } else if (ui.triggered && !ui.ok) {
               this.say(`CSV saved, but Samarth check failed: ${ui.error || 'unknown error'}`, 'error');
             } else if (popupText) {
               this.say(`CSV saved, Samarth popup: ${popupText}`, 'warn');
@@ -1632,6 +1688,14 @@
           try {
             const r = await this.api('/api/samarth/ui/create-item', { method: 'POST', body: JSON.stringify({ description: it.description, item_type: it.item_type, category: it.category, manufacturer: it.manufacturer, company_code: it.company_code, packing: it.packing, commit: true }) });
             this.say(r.saved ? `Created Item Master: ${it.description}` : (r.error || 'Check Item Master in Samarth'), r.saved ? 'success' : 'warn');
+          } finally { this.busy.invActionId = ''; }
+        },
+        async markInvoiceImported(inv) {
+          if (this.busy.invActionId) return; this.busy.invActionId = inv.invoice_id;
+          try {
+            await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/mark-imported', { method: 'POST', body: '{}' });
+            this.say(`Marked bill ${inv.bill_no} as Imported ✓`, 'success');
+            await this.loadInvoices(); await this.loadHealth();
           } finally { this.busy.invActionId = ''; }
         },
         async skipInvoice(id) {
