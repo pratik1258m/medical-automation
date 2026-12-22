@@ -256,6 +256,17 @@ check('negative: Telma 40 must NOT match Telma 20 (different strength)', () => {
   assert.equal(matchScore('TELMA 40', '1x15', 'Telma 20', '1x15'), 0);
 });
 
+check('negative: ABC 100 must NOT match ABC 200 (different strength — create master instead)', () => {
+  assert.equal(matchScore('ABC 100', '', 'ABC 200', ''), 0);
+  assert.equal(matchScore('ABC 100MG TAB', '1x10', 'ABC 200MG TAB', '1x10'), 0);
+  assert.equal(matchScore('CARDIROSE CV 10MG TABS', "10's", 'CARDIROSE CV 20MG TABS', "10's"), 0);
+});
+
+check('negative: SYRUP ABC 100ML must NOT match SYRUP ABC 200ML (different volume)', () => {
+  assert.equal(matchScore('SYRUP ABC 100ML', '100ML', 'SYRUP ABC 200ML', '200ML'), 0);
+  assert.equal(matchScore('ABC SYRUP', '100ML', 'ABC SYRUP', '200ML'), 0);
+});
+
 check('negative: Ecosprin-A must NOT match plain Ecosprin (combo drug)', () => {
   assert.equal(matchScore('ECOSPRIN-A 75', '1x14', 'Ecosprin 75', '1x14'), 0);
 });

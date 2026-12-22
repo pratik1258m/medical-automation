@@ -117,6 +117,11 @@ function parseMedDescriptor(name, packSize = '') {
   const raw = String(name || '').toLowerCase().replace(/(\d)\.(\d)/g, '$1DOT$2').replace(/\./g, ' ').replace(/(\d)DOT(\d)/g, '$1.$2');
   const form = extractDosageForm(raw) || extractDosageForm(packSize);
   const packCount = extractPackCount(packSize, raw);
+  const volumeTokens = Array.from(
+    `${raw} ${String(packSize || '').toLowerCase()}`.matchAll(/\b(\d+(?:\.\d+)?)\s*(ml|gm|l)\b/gi),
+    (m) => `${Number(m[1])}${String(m[2]).toLowerCase()}`
+  );
+  const volumes = Array.from(new Set(volumeTokens)).sort();
   const cleaned = raw
     .replace(/\b(?:synch(?:robreat(?:he?)?)?|synchobreath)\b/gi, 'synchrobreathe')
     .replace(/\(\s*\d+\s*\)\s*(?=(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|s|pcs|mdi?)\b)/gi, ' ')
@@ -170,7 +175,7 @@ function parseMedDescriptor(name, packSize = '') {
   const uniqWords = Array.from(new Set(words));
   const modifiers = uniqWords.filter((w) => MED_MODIFIERS.has(w)).sort();
   const coreWords = uniqWords.filter((w) => !MED_MODIFIERS.has(w));
-  return { form, packCount, strengths: uniqStrengths, units: uniqUnits, words: uniqWords, coreWords, modifiers };
+  return { form, packCount, strengths: uniqStrengths, units: uniqUnits, volumes, words: uniqWords, coreWords, modifiers };
 }
 
 /** Sort strengths numerically — lexicographic order put "10" before "5". */
@@ -223,7 +228,7 @@ function scoreMedicineMatch(samarthRow, offer) {
   const rowKey = normalizeMedKey(samarthRow.medicine_name);
   const offKey = normalizeMedKey(offer.medicine_name);
   if (!rowKey || !offKey) return 0;
-  if (rowKey === offKey) return 0.98;
+  if (rowKey === offKey && descriptorsCompatible(a, b)) return 0.98;
 
   if (a.words.length === 0 || b.words.length === 0) return 0;
   if (!descriptorsCompatible(a, b)) return 0;
@@ -287,6 +292,11 @@ function descriptorsCompatible(a, b) {
 
   // Symmetric combo-modifier guard (e.g. "Telma 40" must not match "Telma 40 H")
   if (a.modifiers.join('|') !== b.modifiers.join('|')) return false;
+
+  // Volume guard: "SYRUP ABC 100ML" must never match "SYRUP ABC 200ML" (or 20GM vs 50GM).
+  const aVols = (a.volumes || []).slice().sort().join('|');
+  const bVols = (b.volumes || []).slice().sort().join('|');
+  if (aVols && bVols && aVols !== bVols) return false;
 
   // Unit guard: "500mcg" must never match "500mg" even though the number is equal.
   // Only a demonstrated conflict rejects — a missing unit on one side is treated as

@@ -567,7 +567,10 @@ async function ingestInvoiceSpreadsheet({
         let bestScore = 0;
         let bestRow = null;
         for (const cat of samarthCatalog) {
-          const sc = scoreMedicineMatch(itemDesc, cat.medicine_name, packing, cat.pack_size);
+          const sc = scoreMedicineMatch(
+            { medicine_name: itemDesc, pack_size: packing },
+            { medicine_name: cat.medicine_name, pack_size: cat.pack_size, item_code: cat.item_code }
+          );
           if (sc > bestScore) {
             bestScore = sc;
             bestRow = cat;
@@ -669,10 +672,13 @@ async function ingestInvoiceSpreadsheet({
       let matchedHere = 0;
       let localOvercharges = 0;
       for (const invItem of items) {
-        const hit = poItems.find((pi) => (
-          (matchedDist && pi.selected_distributor_name === matchedDist.distributor_name && scoreMedicineMatch(invItem.item_description, pi.medicine_name, invItem.packing, pi.pack_size) >= 0.7)
-          || scoreMedicineMatch(invItem.item_description, pi.medicine_name, invItem.packing, pi.pack_size) >= 0.8
-        ));
+        const hit = poItems.find((pi) => {
+          const sc = scoreMedicineMatch(
+            { medicine_name: invItem.item_description, pack_size: invItem.packing },
+            { medicine_name: pi.medicine_name, pack_size: pi.pack_size }
+          );
+          return (matchedDist && pi.selected_distributor_name === matchedDist.distributor_name && sc >= 0.72) || sc >= 0.8;
+        });
         if (hit) {
           matchedHere += 1;
           const quotedPtr = Number(hit.ptr_rate || hit.effective_unit_cost || 0);
@@ -1262,9 +1268,12 @@ function buildSamarthMasterPlan(invoiceId) {
       cgst_per: round2(it.cgst_per),
       igst_per: igst,
       samarth_item_code: it.samarth_item_code || '',
-      needs_master_hint: !it.samarth_item_code,
+      samarth_medicine_name: it.samarth_medicine_name || '',
+      samarth_match_score: Number(it.samarth_match_score || 0),
+      needs_master_hint: !it.samarth_item_code && !it.samarth_medicine_name,
     };
   });
+  itemPlans.sort((a, b) => Number(b.needs_master_hint) - Number(a.needs_master_hint));
 
   return {
     ok: true,

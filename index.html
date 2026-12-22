@@ -781,6 +781,7 @@
                 <thead>
                   <tr class="border-b border-ink/10 text-ink/60">
                     <th class="py-1 pr-2">Description</th>
+                    <th class="py-1 pr-2">Match</th>
                     <th class="py-1 pr-2">Type</th>
                     <th class="py-1 pr-2">Category</th>
                     <th class="py-1 pr-2">Manf</th>
@@ -791,8 +792,13 @@
                 </thead>
                 <tbody class="divide-y divide-ink/10">
                   <template x-for="it in (masterPlans[inv.invoice_id]?.items || [])" :key="it.sr_no + '-' + it.description">
-                    <tr>
+                    <tr :class="it.needs_master_hint ? 'bg-amber-50/70' : ''">
                       <td class="py-1.5 pr-2 font-semibold" x-text="it.description"></td>
+                      <td class="py-1.5 pr-2">
+                        <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold"
+                          :class="it.needs_master_hint ? 'bg-amber-200 text-amber-900' : 'bg-emerald-100 text-emerald-800'"
+                          x-text="it.needs_master_hint ? 'Needs master' : ('Matched: ' + (it.samarth_medicine_name || it.samarth_item_code))"></span>
+                      </td>
                       <td class="py-1.5 pr-2" x-text="it.item_type"></td>
                       <td class="py-1.5 pr-2" x-text="it.category"></td>
                       <td class="py-1.5 pr-2" x-text="it.manufacturer || '-'"></td>
