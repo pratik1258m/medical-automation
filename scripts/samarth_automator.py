@@ -610,7 +610,10 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
 
 
 def handle_lookup_supplier(target_pid, name_hint=""):
-    """Open Import Purchase Data, press F1 on Supplier Code, inspect the exact Samarth help popup."""
+    """Open Import Purchase Data, select supplier via F1 Help (Find -> Select), return exact Samarth code & name."""
+    if not str(name_hint or "").strip():
+        raise RuntimeError("--supplier-name is required.")
+    dismiss_error_popups(target_pid)
     mdi = find_mdi(target_pid)
     if not mdi:
         raise RuntimeError("Samarth main window not found.")
@@ -625,23 +628,28 @@ def handle_lookup_supplier(target_pid, name_hint=""):
                 break
     if not dlg:
         raise RuntimeError("Could not open Import purchase data dialog.")
-    ui = get_import_fields(dlg)
-    sup_box = ui["fields"]["supplier_code"]["hwnd"]
-    before_wins = set(enum_top_windows(target_pid))
-    # Focus and send F1 using keybd_event only while Import dialog is foregrounded
     bring_to_front(dlg)
-    win32api.PostMessage(sup_box, win32con.WM_LBUTTONDOWN, 1, 0x00080008)
-    win32api.PostMessage(sup_box, win32con.WM_LBUTTONUP, 0, 0x00080008)
-    time.sleep(0.2)
-    win32api.PostMessage(sup_box, win32con.WM_KEYDOWN, win32con.VK_F1, 0)
-    win32api.PostMessage(sup_box, win32con.WM_KEYUP, win32con.VK_F1, 0)
-    time.sleep(1.0)
-    new_wins = [
-        {"hwnd": int(w), "cls": win32gui.GetClassName(w), "title": safe_get_text(w), "kids": enum_children(w)[:40]}
-        for w in enum_top_windows(target_pid)
-        if w not in before_wins and win32gui.GetClassName(w) != "ThunderRT6MDIForm"
-    ]
-    return {"ok": True, "action": "lookup-supplier", "name_hint": name_hint, "new_windows": new_wins}
+    ui = get_import_fields(dlg)
+    if len(ui["boxes"]) < 2:
+        raise RuntimeError("Unexpected Import purchase data layout.")
+    sup_code_hwnd = ui["fields"]["supplier_code"]["hwnd"]
+    sup_name_hwnd = ui["fields"]["supplier_name"]["hwnd"]
+    safe_set_text(sup_code_hwnd, "")
+    safe_set_text(sup_name_hwnd, "")
+    time.sleep(0.15)
+    selected = select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint)
+    time.sleep(0.3)
+    dismiss_error_popups(target_pid)
+    ui_after = get_import_fields(dlg)
+    af = ui_after.get("fields", {})
+    return {
+        "ok": True,
+        "action": "lookup-supplier",
+        "name_hint": name_hint,
+        "selected": bool(selected),
+        "supplier_code": af.get("supplier_code", {}).get("text", "").strip(),
+        "supplier_name": af.get("supplier_name", {}).get("text", "").strip(),
+    }
 
 
 def main():

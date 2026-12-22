@@ -882,7 +882,13 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
         );
       });
       if (samarthUi.ok) {
-        logActivity('SamarthUI', 'success', `Opened Import Purchase Data in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, ready=${samarthUi.import_enabled})`);
+        if (samarthUi.supplier_code && row.distributor_id) {
+          try {
+            db.prepare("UPDATE distributor_master SET samarth_supplier_code = ? WHERE distributor_id = ? AND (samarth_supplier_code = '' OR samarth_supplier_code IS NULL)")
+              .run(String(samarthUi.supplier_code).trim(), row.distributor_id);
+          } catch { /* non-fatal cache */ }
+        }
+        logActivity('SamarthUI', 'success', `Opened Import Purchase Data in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, supplier=${samarthUi.supplier_code || 'manual'}, ready=${samarthUi.import_enabled})`);
       } else {
         logActivity('SamarthUI', 'warn', `Could not auto-open GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`);
       }

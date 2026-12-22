@@ -994,6 +994,24 @@ function createRequestHandler({ openwa }) {
           }
           return sendJson(res, out.ok ? 200 : 500, out);
         }
+        if (req.method === 'POST' && pathname === '/api/samarth/ui/sync-supplier-codes') {
+          if (!usePython) return sendJson(res, 400, { ok: false, error: 'Python samarth_automator.py is required.' });
+          const b = await readJsonBody(req);
+          const dists = b.force
+            ? db.prepare('SELECT distributor_id, distributor_name, samarth_supplier_code FROM distributor_master WHERE active = 1').all()
+            : db.prepare("SELECT distributor_id, distributor_name, samarth_supplier_code FROM distributor_master WHERE active = 1 AND (samarth_supplier_code = '' OR samarth_supplier_code IS NULL)").all();
+          const results = [];
+          for (const d of dists) {
+            const out = await callPy(['lookup-supplier', '--supplier-name', d.distributor_name]);
+            const code = String(out?.supplier_code || '').trim();
+            const samarthName = String(out?.supplier_name || '').trim();
+            if (out?.ok && code) {
+              db.prepare('UPDATE distributor_master SET samarth_supplier_code = ? WHERE distributor_id = ?').run(code, d.distributor_id);
+            }
+            results.push({ distributor_id: d.distributor_id, distributor_name: d.distributor_name, ok: Boolean(out?.ok && code), samarth_supplier_code: code, samarth_name: samarthName, error: out?.error || '' });
+          }
+          return sendJson(res, 200, { ok: true, mapped_count: results.filter((r) => r.ok).length, total: results.length, results });
+        }
         if (req.method === 'POST' && pathname === '/api/samarth/ui/create-company') {
           const b = await readJsonBody(req);
           if (!String(b.name || '').trim()) return sendJson(res, 400, { ok: false, error: 'Company name is required.' });
