@@ -721,16 +721,22 @@
           </details>
 
           <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div class="text-xs text-ink/60" x-show="inv.exported_csv_path"
-              x-text="'Exported to: ' + inv.exported_csv_path"></div>
+            <div class="text-xs text-ink/60 space-y-0.5" x-show="inv.exported_csv_path">
+              <div x-text="'Exported to: ' + inv.exported_csv_path"></div>
+              <div class="text-amber-700 font-medium">Stock is not updated yet — click <strong>Import into Samarth</strong>, then finish <code>Find → AUTO Map → Update Inward</code> in GST Retail Chemist.</div>
+            </div>
             <div class="flex flex-wrap gap-2 ml-auto">
               <button type="button" x-show="inv.status !== 'Exported'" class="btn b-coral"
-                :disabled="Boolean(busy.invAction)" @click="approveInvoice(inv.invoice_id, false)">
-                1-Click Export to Samarth
+                :disabled="Boolean(busy.invAction)" @click="approveInvoice(inv.invoice_id, false)"
+                x-text="busy.invAction ? 'Working…' : '1-Click Export to Samarth'">
+              </button>
+              <button type="button" x-show="inv.status === 'Exported' && inv.exported_csv_path" class="btn b-coral"
+                :disabled="Boolean(busy.invAction)" @click="importIntoSamarth(inv)"
+                x-text="busy.invAction ? 'Importing…' : 'Import into Samarth'">
               </button>
               <button type="button" x-show="inv.status === 'Exported'" class="btn b-line"
                 :disabled="Boolean(busy.invAction)" @click="approveInvoice(inv.invoice_id, true)">
-                Re-export CSV
+                Re-export &amp; Check
               </button>
               <a :href="API_BASE + '/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/csv'"
                 class="btn b-line inline-block">Download CSV</a>
@@ -1485,9 +1491,44 @@
           if (this.busy.invAction) return; this.busy.invAction = true;
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: JSON.stringify({ force }) });
-            const where = r.written_to_samarth_dir ? 'Saved into Samarth Import folder!' : 'CSV exported & ready to download.';
-            this.say(where, 'success');
+            const ui = r.samarth_ui || {};
+            const popupText = Array.isArray(ui.popups) && ui.popups.length
+              ? (ui.popups[0].texts || []).filter(Boolean).join(' ') || 'Samarth showed a popup'
+              : '';
+            if (ui.triggered && !ui.ok) {
+              this.say(`CSV saved, but Samarth check failed: ${ui.error || 'unknown error'}`, 'error');
+            } else if (popupText) {
+              this.say(`CSV saved, Samarth popup: ${popupText}`, 'warn');
+            } else if (ui.ok && ui.import_enabled) {
+              this.say('CSV exported & validated in Samarth! Click "Import into Samarth" to load it into Map Items (stock updates after Update Inward).', 'success');
+            } else if (r.written_to_samarth_dir) {
+              this.say('CSV saved into Samarth Import folder. Stock is not updated until Import Purchase + Update Inward.', 'info');
+            } else {
+              this.say('CSV exported & ready to download.', 'success');
+            }
             if (r.folder_note) this.say(r.folder_note, 'warn');
+            await this.loadInvoices(); await this.loadHealth();
+          } finally { this.busy.invAction = false; }
+        },
+        async importIntoSamarth(inv) {
+          if (this.busy.invAction) return;
+          if (!window.confirm(`Click "Import Purchase" in GST Retail Chemist for Bill ${inv.bill_no} (${inv.supplier_name}) and open Map Items?`)) return;
+          this.busy.invAction = true;
+          try {
+            const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-import', { method: 'POST', body: JSON.stringify({ commit: true }) });
+            const ui = r.samarth_ui || {};
+            const popupText = Array.isArray(ui.popups) && ui.popups.length
+              ? (ui.popups[0].texts || []).filter(Boolean).join(' ') || 'Samarth showed a popup'
+              : '';
+            if (popupText) {
+              this.say(`Samarth popup: ${popupText}`, 'warn');
+            } else if (ui.import_clicked) {
+              this.say(ui.map_screen_opened
+                ? 'Imported into Samarth! In Map Items click Find → AUTO Map → Update Inward to finish stock update.'
+                : 'Clicked Import Purchase in Samarth. Open Map Items to finish AUTO Map → Update Inward.', 'success');
+            } else {
+              this.say('Import Purchase button was not ready. Check supplier code and CSV in GST Retail Chemist.', 'warn');
+            }
             await this.loadInvoices(); await this.loadHealth();
           } finally { this.busy.invAction = false; }
         },

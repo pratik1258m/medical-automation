@@ -61,7 +61,7 @@ def find_samarth_pid():
     raise RuntimeError("ssretail_gst.exe is not running in this desktop session.")
 
 
-def safe_get_text(hwnd, timeout_ms=200):
+def safe_get_text(hwnd, timeout_ms=80):
     try:
         length_res = wintypes.DWORD(0)
         ok = user32.SendMessageTimeoutW(
@@ -127,7 +127,7 @@ def enum_children(parent):
             if not win32gui.IsWindowVisible(hwnd):
                 return True
             cls = win32gui.GetClassName(hwnd)
-            if cls == "ThunderRT6Frame":
+            if cls in ("ThunderRT6Frame", "ThunderRT6PictureBoxDC", "ThunderRT6PictureBox"):
                 return True
             l, t, r, b = win32gui.GetWindowRect(hwnd)
             kids.append({
@@ -456,12 +456,24 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     af = after.get("fields", {})
     import_btn = next((b for b in after["buttons"] if "import purchase" in (b["text"] or "").lower()), None)
 
+    import_clicked = False
+    map_screen_opened = False
     if commit and not popups and import_btn and import_btn["enabled"]:
         post_click(import_btn["hwnd"])
+        import_clicked = True
         time.sleep(2.5)
         popups = get_popups(target_pid)
         after = get_import_fields(dlg)
         af = after.get("fields", {})
+        has_error_popup = any(
+            any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "not found", "invalid", "fail", "cannot", "already"))
+            for p in popups
+        )
+        if not has_error_popup and mdi:
+            # Open Map Items/Edit and Update purchase data imported so the user can review/AUTO Map/Update Inward right away.
+            post_menu(mdi, MENU_IDS["map-items"])
+            time.sleep(1.5)
+            map_screen_opened = bool(find_window_matching(target_pid, "Map Items"))
 
     return {
         "ok": True,
@@ -475,6 +487,8 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         "bill_date": af.get("bill_date", {}).get("text", ""),
         "recd_date": af.get("recd_date", {}).get("text", ""),
         "import_enabled": bool(import_btn and import_btn["enabled"]),
+        "import_clicked": import_clicked,
+        "map_screen_opened": map_screen_opened,
         "popups": popups,
     }
 
@@ -688,9 +702,9 @@ def main():
             result = handle_create_item(pid, args.item_desc, args.item_type, args.category, args.manufacturer, args.company_code, args.packing, commit=args.commit)
         else:
             raise RuntimeError(f"Unsupported action: {args.action}")
-        print(json.dumps(result))
+        print(json.dumps(result), flush=True)
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}))
+        print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
         sys.exit(1)
 
 

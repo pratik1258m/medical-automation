@@ -787,6 +787,69 @@ function getInvoiceCsvText(invoiceId) {
 }
 
 /** 1-Click Approve & Export invoice CSV into Samarth Purchase Import folder + archive. */
+async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPathOverride = '' } = {}) {
+  const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+  if (!row) throw new GatewayError('Invoice not found', 404, 'NOT_FOUND');
+  if (process.platform !== 'win32') {
+    return { triggered: false, ok: false, error: 'Samarth desktop UI automation is only available on Windows.' };
+  }
+  const csvPath = csvPathOverride || (row.exported_csv_path && fs.existsSync(row.exported_csv_path) ? row.exported_csv_path : '');
+  if (!csvPath || !fs.existsSync(csvPath)) {
+    return { triggered: false, ok: false, error: 'Export CSV to Samarth folder first.' };
+  }
+  const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
+  const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
+  if (!pyBin || !fs.existsSync(pyPath)) {
+    return { triggered: false, ok: false, error: 'Python samarth_automator.py not found on this PC.' };
+  }
+  // Exported files written by approveAndExportInvoice() are always normalized to Samarth 37-column CSV format.
+  const samarthFormat = 'Samarth';
+  let samarthSupplierCode = '';
+  if (row.distributor_id) {
+    const dRow = db.prepare('SELECT samarth_supplier_code FROM distributor_master WHERE distributor_id = ?').get(row.distributor_id);
+    if (dRow && dRow.samarth_supplier_code) samarthSupplierCode = String(dRow.samarth_supplier_code).trim();
+  }
+  const pyArgs = [pyPath, commit ? 'import-file' : 'check-file', '--csv', csvPath, '--format', samarthFormat];
+  if (samarthSupplierCode) pyArgs.push('--supplier-code', samarthSupplierCode);
+  else if (row.supplier_name) pyArgs.push('--supplier-name', String(row.supplier_name));
+  if (commit) pyArgs.push('--commit');
+
+  const samarthUi = await new Promise((resolve) => {
+    execFile(
+      pyBin,
+      pyArgs,
+      { timeout: 60000, windowsHide: true },
+      (err, stdout, stderr) => {
+        try {
+          const parsed = JSON.parse(String(stdout || '').trim());
+          resolve({ triggered: true, format: samarthFormat, ...parsed });
+        } catch {
+          const detail = err?.killed
+            ? 'Timed out after 60s waiting for GST Retail Chemist (PC may be low on RAM or a dialog is blocking Samarth).'
+            : (String(stderr || '').trim() || err?.message || String(stdout || '').trim() || 'No output from samarth_automator.py');
+          resolve({ triggered: true, ok: false, format: samarthFormat, error: detail });
+        }
+      }
+    );
+  });
+
+  if (samarthUi.ok) {
+    if (samarthUi.supplier_code && row.distributor_id) {
+      try {
+        db.prepare("UPDATE distributor_master SET samarth_supplier_code = ? WHERE distributor_id = ? AND (samarth_supplier_code = '' OR samarth_supplier_code IS NULL)")
+          .run(String(samarthUi.supplier_code).trim(), row.distributor_id);
+      } catch { /* non-fatal cache */ }
+    }
+    const actionLabel = commit
+      ? (samarthUi.import_clicked ? 'Clicked Import Purchase' : 'Checked file (Import Purchase not clicked)')
+      : 'Opened Import Purchase Data';
+    logActivity('SamarthUI', 'success', `${actionLabel} in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, supplier=${samarthUi.supplier_code || 'manual'}, ready=${samarthUi.import_enabled}, mapOpen=${Boolean(samarthUi.map_screen_opened)})`);
+  } else {
+    logActivity('SamarthUI', 'warn', `Could not run GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`);
+  }
+  return samarthUi;
+}
+
 async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = false, openwa = null } = {}) {
   const { row, filename, csv } = getInvoiceCsvText(invoiceId);
   if (row.status === 'Exported' && !force) {
@@ -850,49 +913,10 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
     }
   }
 
-  // Automatically bring GST Retail Chemist to front, open Import Purchase Data, select CSV format, fill path (and mapped Samarth supplier code if saved), and run Check file.
+  // Automatically bring GST Retail Chemist to front, open Import Purchase Data, select Samarth CSV format, fill path & supplier, and run Check file.
   let samarthUi = { triggered: false };
   if (process.platform === 'win32' && writtenToSamarthDir) {
-    const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
-    const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
-    if (pyBin && fs.existsSync(pyPath)) {
-      const rawHdrs = String(row.raw_headers_json || '').toLowerCase();
-      const samarthFormat = (rawHdrs.includes('invoice number') && rawHdrs.includes('product name')) ? 'CGMktg' : 'Samarth';
-      let samarthSupplierCode = '';
-      if (row.distributor_id) {
-        const dRow = db.prepare('SELECT samarth_supplier_code FROM distributor_master WHERE distributor_id = ?').get(row.distributor_id);
-        if (dRow && dRow.samarth_supplier_code) samarthSupplierCode = String(dRow.samarth_supplier_code).trim();
-      }
-      const pyArgs = [pyPath, 'check-file', '--csv', finalExportPath, '--format', samarthFormat];
-      if (samarthSupplierCode) pyArgs.push('--supplier-code', samarthSupplierCode);
-      else if (row.supplier_name) pyArgs.push('--supplier-name', String(row.supplier_name));
-      samarthUi = await new Promise((resolve) => {
-        execFile(
-          pyBin,
-          pyArgs,
-          { timeout: 25000, windowsHide: true },
-          (err, stdout, stderr) => {
-            try {
-              const parsed = JSON.parse(String(stdout || '').trim());
-              resolve({ triggered: true, format: samarthFormat, ...parsed });
-            } catch {
-              resolve({ triggered: true, ok: false, format: samarthFormat, error: err ? err.message : String(stderr || stdout || 'No output') });
-            }
-          }
-        );
-      });
-      if (samarthUi.ok) {
-        if (samarthUi.supplier_code && row.distributor_id) {
-          try {
-            db.prepare("UPDATE distributor_master SET samarth_supplier_code = ? WHERE distributor_id = ? AND (samarth_supplier_code = '' OR samarth_supplier_code IS NULL)")
-              .run(String(samarthUi.supplier_code).trim(), row.distributor_id);
-          } catch { /* non-fatal cache */ }
-        }
-        logActivity('SamarthUI', 'success', `Opened Import Purchase Data in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, supplier=${samarthUi.supplier_code || 'manual'}, ready=${samarthUi.import_enabled})`);
-      } else {
-        logActivity('SamarthUI', 'warn', `Could not auto-open GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`);
-      }
-    }
+    samarthUi = await runSamarthAutomatorForInvoice(invoiceId, { commit: false, csvPathOverride: finalExportPath });
   }
 
   return {
@@ -1226,6 +1250,7 @@ module.exports = {
   ingestInvoiceSpreadsheet,
   getInvoiceCsvText,
   approveAndExportInvoice,
+  runSamarthAutomatorForInvoice,
   testGmailConnection,
   syncGmailInvoices,
   handleOwnerInvoiceCommand,

@@ -25,6 +25,7 @@ const {
   ingestInvoiceSpreadsheet,
   getInvoiceCsvText,
   approveAndExportInvoice,
+  runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
   testGmailConnection,
   syncGmailInvoices,
@@ -508,6 +509,16 @@ function createRequestHandler({ openwa }) {
           openwa,
         });
         return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/samarth-import')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/samarth-import'.length));
+        const b = await readJsonBody(req);
+        if (b.commit !== true) {
+          return sendJson(res, 400, { ok: false, error: 'Set commit: true to click Import Purchase in GST Retail Chemist.' });
+        }
+        const out = await runSamarthAutomatorForInvoice(invoiceId, { commit: true });
+        return sendJson(res, out.ok ? 200 : 500, { ok: Boolean(out.ok), samarth_ui: out });
       }
 
       if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/skip')) {
