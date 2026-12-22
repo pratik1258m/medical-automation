@@ -658,6 +658,23 @@ def handle_create_company(target_pid, name, code="", commit=False):
     }
 
 
+def set_vb6_lookup_box(form, hwnd, value):
+    """Focus a VB6 lookup textbox, set its code, and send Enter+Tab so VB6 populates the adjacent name."""
+    bring_to_front(form)
+    l, t, r, b = win32gui.GetWindowRect(hwnd)
+    win32api.SetCursorPos(((l + r) // 2, (t + b) // 2))
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.08)
+    safe_set_text(hwnd, value)
+    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+    time.sleep(0.25)
+    win32api.keybd_event(win32con.VK_TAB, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
+    time.sleep(0.25)
+
+
 def handle_create_item(target_pid, desc, item_type, category, manufacturer, company_code, packing, commit=False):
     form = find_window_matching(target_pid, "Item Master")
     if not form:
@@ -701,6 +718,7 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
     saved = False
 
     if commit:
+        dismiss_error_popups(target_pid)
         new_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "new"), None)
         if new_btn:
             post_click(new_btn["hwnd"])
@@ -717,28 +735,28 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
         if item_type_combo and item_type:
             selected_item_type = select_combo_item(item_type_combo["hwnd"], item_type)
         if category and fields["category_code"]:
-            safe_set_text(fields["category_code"]["hwnd"], category[:get_max_len(fields["category_code"]["hwnd"], 15)])
-            win32api.PostMessage(fields["category_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            set_vb6_lookup_box(form, fields["category_code"]["hwnd"], category[:get_max_len(fields["category_code"]["hwnd"], 15)])
+            dismiss_error_popups(target_pid)
         if manufacturer and fields["manufacturer"]:
             safe_set_text(fields["manufacturer"]["hwnd"], manufacturer[:get_max_len(fields["manufacturer"]["hwnd"], 15)])
         if company_code and fields["company_code"]:
-            safe_set_text(fields["company_code"]["hwnd"], company_code[:get_max_len(fields["company_code"]["hwnd"], 6)])
-            win32api.PostMessage(fields["company_code"]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-            win32api.PostMessage(fields["company_code"]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-            time.sleep(0.2)
+            set_vb6_lookup_box(form, fields["company_code"]["hwnd"], company_code[:get_max_len(fields["company_code"]["hwnd"], 6)])
         time.sleep(0.3)
+        popups_now = get_popups(target_pid)
         kids_after = enum_children(form)
         save_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() in ("save", "ok")), None)
-        if save_btn and save_btn["enabled"]:
+        if not popups_now and save_btn and save_btn["enabled"]:
             post_click(save_btn["hwnd"])
             time.sleep(0.8)
-            if not get_popups(target_pid):
+            popups_now = get_popups(target_pid)
+            if not popups_now:
                 saved = True
-            else:
-                cancel_btn = next((k for k in enum_children(form) if k["cls"] == "ThunderRT6CommandButton" and "cancel" in k["text"].replace("&", "").lower()), None)
-                if cancel_btn and cancel_btn["enabled"]:
-                    post_click(cancel_btn["hwnd"])
-                    time.sleep(0.3)
+        if not saved:
+            dismiss_error_popups(target_pid)
+            cancel_btn = next((k for k in enum_children(form) if k["cls"] == "ThunderRT6CommandButton" and "cancel" in k["text"].replace("&", "").lower()), None)
+            if cancel_btn and cancel_btn["enabled"]:
+                post_click(cancel_btn["hwnd"])
+                time.sleep(0.3)
 
     return {
         "ok": True,
