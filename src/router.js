@@ -26,6 +26,7 @@ const {
   getInvoiceCsvText,
   approveAndExportInvoice,
   resolveDistributorForInvoice,
+  callSamarthAgent,
   ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
@@ -982,8 +983,28 @@ function createRequestHandler({ openwa }) {
       }
 
       if (pathname.startsWith('/api/samarth/ui/')) {
+        const agentUrl = String(process.env.SAMARTH_AGENT_URL || '').trim().replace(/\/+$/, '');
+        if (process.platform !== 'win32' && agentUrl) {
+          const subPath = pathname.slice('/api'.length) + (parsedUrl.search || '');
+          const b = req.method === 'POST' ? await readJsonBody(req) : null;
+          if (pathname === '/api/samarth/ui/sync-supplier-codes') {
+            const dists = b?.force
+              ? db.prepare('SELECT distributor_id, distributor_name, samarth_supplier_code FROM distributor_master WHERE active = 1').all()
+              : db.prepare("SELECT distributor_id, distributor_name, samarth_supplier_code FROM distributor_master WHERE active = 1 AND (samarth_supplier_code = '' OR samarth_supplier_code IS NULL)").all();
+            const results = [];
+            for (const d of dists) {
+              const out = await callSamarthAgent('/samarth/ui/lookup-supplier', { body: { supplier_name: d.distributor_name }, timeoutMs: 30000 });
+              const code = String(out?.supplier_code || '').trim();
+              if (out?.ok && code) db.prepare('UPDATE distributor_master SET samarth_supplier_code = ? WHERE distributor_id = ?').run(code, d.distributor_id);
+              results.push({ distributor_id: d.distributor_id, distributor_name: d.distributor_name, ok: Boolean(out?.ok && code), samarth_supplier_code: code, samarth_name: String(out?.supplier_name || ''), error: out?.error || '' });
+            }
+            return sendJson(res, 200, { ok: true, mapped_count: results.filter((r) => r.ok).length, total: results.length, results });
+          }
+          const out = await callSamarthAgent(subPath, { method: req.method, body: b, timeoutMs: 35000 });
+          return sendJson(res, out.ok ? 200 : 409, out);
+        }
         if (process.platform !== 'win32') {
-          return sendJson(res, 400, { ok: false, error: 'Samarth desktop UI bridge is only available on Windows.' });
+          return sendJson(res, 400, { ok: false, error: 'Samarth desktop UI bridge requires Windows or SAMARTH_AGENT_URL.' });
         }
         const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
         const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));

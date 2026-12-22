@@ -838,16 +838,55 @@ function resolveDistributorForInvoice(row) {
   return null;
 }
 
+function getSamarthAgentConfig() {
+  return {
+    url: String(process.env.SAMARTH_AGENT_URL || '').trim().replace(/\/+$/, ''),
+    secret: String(process.env.SAMARTH_AGENT_SECRET || process.env.GATEWAY_API_SECRET || '').trim(),
+  };
+}
+
+async function callSamarthAgent(agentPath, { method = 'POST', body = null, timeoutMs = 60000 } = {}) {
+  const cfg = getSamarthAgentConfig();
+  if (!cfg.url) return { ok: false, error: 'SAMARTH_AGENT_URL not configured.' };
+  try {
+    const resp = await fetch(`${cfg.url}${agentPath}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(cfg.secret ? { 'x-gateway-secret': cfg.secret } : {}),
+      },
+      body: body && method !== 'GET' ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const txt = await resp.text();
+    try {
+      return JSON.parse(txt);
+    } catch {
+      return { ok: false, error: txt || `Agent HTTP ${resp.status}` };
+    }
+  } catch (err) {
+    return { ok: false, error: `Client PC Samarth agent unreachable (${err.message}). Check client PC SSH tunnel.` };
+  }
+}
+
 async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {}) {
+  const plan = buildSamarthMasterPlan(invoiceId);
+  const agent = getSamarthAgentConfig();
+  if (agent.url) {
+    const out = await callSamarthAgent('/samarth/ensure-masters', { body: { plan, commit }, timeoutMs: 120000 });
+    if (out.ok) {
+      logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)`);
+    }
+    return out;
+  }
   if (process.platform !== 'win32') {
-    return { ok: false, error: 'Samarth desktop UI automation is only available on Windows.' };
+    return { ok: false, error: 'Samarth desktop UI automation requires Windows or SAMARTH_AGENT_URL.' };
   }
   const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
   const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
   if (!pyBin || !fs.existsSync(pyPath)) {
     return { ok: false, error: 'Python samarth_automator.py not found on this PC.' };
   }
-  const plan = buildSamarthMasterPlan(invoiceId);
   const tmpPlan = path.join(INVOICE_EXPORT_DIR, `.samarth-plan-${process.pid}-${Date.now()}.json`);
   fs.writeFileSync(tmpPlan, JSON.stringify(plan), 'utf8');
   try {
@@ -874,21 +913,10 @@ async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {})
 async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPathOverride = '' } = {}) {
   const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
   if (!row) throw new GatewayError('Invoice not found', 404, 'NOT_FOUND');
-  if (process.platform !== 'win32') {
-    return { triggered: false, ok: false, error: 'Samarth desktop UI automation is only available on Windows.' };
+  const agent = getSamarthAgentConfig();
+  if (process.platform !== 'win32' && !agent.url) {
+    return { triggered: false, ok: false, error: 'Samarth desktop UI automation requires Windows or SAMARTH_AGENT_URL.' };
   }
-  const csvPath = csvPathOverride || (row.exported_csv_path && fs.existsSync(row.exported_csv_path) ? row.exported_csv_path : '');
-  if (!csvPath || !fs.existsSync(csvPath)) {
-    return { triggered: false, ok: false, error: 'Export CSV to Samarth folder first.' };
-  }
-  const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
-  const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
-  if (!pyBin || !fs.existsSync(pyPath)) {
-    return { triggered: false, ok: false, error: 'Python samarth_automator.py not found on this PC.' };
-  }
-  // Import into Samarth directly opens Import Purchase Data -> Import Purchase -> Map Items.
-  // Master creation is intentionally on-demand via Check Masters so existing Samarth masters are never duplicated.
-  const mastersResult = null;
   // Exported files written by approveAndExportInvoice() are always normalized to Samarth 37-column CSV format.
   const samarthFormat = 'Samarth';
   const matchedDist = resolveDistributorForInvoice(row);
@@ -899,29 +927,57 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   }
   const samarthSupplierCode = String(matchedDist?.samarth_supplier_code || '').trim();
   const resolvedDistId = row.distributor_id || matchedDist?.distributor_id || '';
-  const pyArgs = [pyPath, commit ? 'import-file' : 'check-file', '--csv', csvPath, '--format', samarthFormat];
-  if (samarthSupplierCode) pyArgs.push('--supplier-code', samarthSupplierCode);
-  else if (row.supplier_name) pyArgs.push('--supplier-name', String(row.supplier_name));
-  if (commit) pyArgs.push('--commit');
+  const mastersResult = null;
 
-  const samarthUi = await new Promise((resolve) => {
-    execFile(
-      pyBin,
-      pyArgs,
-      { timeout: 60000, windowsHide: true },
-      (err, stdout, stderr) => {
-        try {
-          const parsed = JSON.parse(String(stdout || '').trim());
-          resolve({ triggered: true, format: samarthFormat, ...parsed });
-        } catch {
-          const detail = err?.killed
-            ? 'Timed out after 60s waiting for GST Retail Chemist (PC may be low on RAM or a dialog is blocking Samarth).'
-            : (String(stderr || '').trim() || err?.message || String(stdout || '').trim() || 'No output from samarth_automator.py');
-          resolve({ triggered: true, ok: false, format: samarthFormat, error: detail });
+  let samarthUi;
+  if (agent.url) {
+    const { filename, csv } = getInvoiceCsvText(invoiceId);
+    samarthUi = await callSamarthAgent(commit ? '/samarth/import-file' : '/samarth/export-and-check', {
+      body: {
+        filename,
+        csv_text: csv,
+        format: samarthFormat,
+        supplier_code: samarthSupplierCode,
+        supplier_name: String(row.supplier_name || ''),
+        commit,
+      },
+      timeoutMs: 65000,
+    });
+    if (samarthUi && !('triggered' in samarthUi)) samarthUi.triggered = true;
+  } else {
+    const csvPath = csvPathOverride || (row.exported_csv_path && fs.existsSync(row.exported_csv_path) ? row.exported_csv_path : '');
+    if (!csvPath || !fs.existsSync(csvPath)) {
+      return { triggered: false, ok: false, error: 'Export CSV to Samarth folder first.' };
+    }
+    const pyPath = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
+    const pyBin = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python'].find((c) => c === 'python' || fs.existsSync(c));
+    if (!pyBin || !fs.existsSync(pyPath)) {
+      return { triggered: false, ok: false, error: 'Python samarth_automator.py not found on this PC.' };
+    }
+    const pyArgs = [pyPath, commit ? 'import-file' : 'check-file', '--csv', csvPath, '--format', samarthFormat];
+    if (samarthSupplierCode) pyArgs.push('--supplier-code', samarthSupplierCode);
+    else if (row.supplier_name) pyArgs.push('--supplier-name', String(row.supplier_name));
+    if (commit) pyArgs.push('--commit');
+
+    samarthUi = await new Promise((resolve) => {
+      execFile(
+        pyBin,
+        pyArgs,
+        { timeout: 60000, windowsHide: true },
+        (err, stdout, stderr) => {
+          try {
+            const parsed = JSON.parse(String(stdout || '').trim());
+            resolve({ triggered: true, format: samarthFormat, ...parsed });
+          } catch {
+            const detail = err?.killed
+              ? 'Timed out after 60s waiting for GST Retail Chemist (PC may be low on RAM or a dialog is blocking Samarth).'
+              : (String(stderr || '').trim() || err?.message || String(stdout || '').trim() || 'No output from samarth_automator.py');
+            resolve({ triggered: true, ok: false, format: samarthFormat, error: detail });
+          }
         }
-      }
-    );
-  });
+      );
+    });
+  }
 
   if (samarthUi.ok) {
     if (samarthUi.supplier_code && resolvedDistId) {
@@ -976,7 +1032,8 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
   let folderNote = '';
 
   const samarthImportDir = String(profile.samarth_import_dir || '').trim();
-  if (samarthImportDir) {
+  const agentCfg = getSamarthAgentConfig();
+  if (samarthImportDir && !agentCfg.url) {
     const resolvedDir = path.resolve(samarthImportDir);
     if (fs.existsSync(resolvedDir) && fs.statSync(resolvedDir).isDirectory()) {
       const targetPath = path.join(resolvedDir, filename);
@@ -998,7 +1055,7 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
     WHERE invoice_id = ?
   `).run(finalExportPath, approvedAt, String(by || 'Admin Panel'), invoiceId);
 
-  const updated = formatInvoiceRowForApi(
+  let updated = formatInvoiceRowForApi(
     db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId)
   );
   logActivity(
@@ -1011,7 +1068,7 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
   if (openwa && openwa.isLive() && String(by).toLowerCase().includes('whatsapp')) {
     const ownerWa = normalizePhone(profile.owner_whatsapp || '');
     if (ownerWa) {
-      const caption = writtenToSamarthDir
+      const caption = (writtenToSamarthDir || agentCfg.url)
         ? `Ready for Samarth Import! Saved *${filename}* to \`${samarthImportDir}\` and attached here.`
         : `Ready for Samarth Import! Open the attached *${filename}* in Samarth Purchase Import.`;
       await openwa.sendFile(toChatId(ownerWa), archivePath, filename, caption).catch(() => {});
@@ -1020,8 +1077,14 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
 
   // Automatically bring GST Retail Chemist to front, open Import Purchase Data, select Samarth CSV format, fill path & supplier, and run Check file.
   let samarthUi = { triggered: false };
-  if (process.platform === 'win32' && writtenToSamarthDir) {
+  if ((process.platform === 'win32' && writtenToSamarthDir) || agentCfg.url) {
     samarthUi = await runSamarthAutomatorForInvoice(invoiceId, { commit: false, csvPathOverride: finalExportPath });
+    if (agentCfg.url && samarthUi.exported_csv_path) {
+      finalExportPath = samarthUi.exported_csv_path;
+      writtenToSamarthDir = true;
+      db.prepare('UPDATE purchase_invoices SET exported_csv_path = ? WHERE invoice_id = ?').run(finalExportPath, invoiceId);
+      updated = formatInvoiceRowForApi(db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId));
+    }
   }
 
   return {
@@ -1402,6 +1465,7 @@ module.exports = {
   getInvoiceCsvText,
   approveAndExportInvoice,
   resolveDistributorForInvoice,
+  callSamarthAgent,
   ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   testGmailConnection,
