@@ -42,31 +42,31 @@ const INVOICE_HEADER_ALIASES = {
   companyname: 'companyname', company_name: 'companyname', company: 'companyname',
   batchno: 'batchno', batch_no: 'batchno', batch: 'batchno', batch_number: 'batchno',
   expdt: 'expdt', exp_dt: 'expdt', expdate: 'expdt', exp_date: 'expdt', expiry: 'expdt', expiry_date: 'expdt', exp: 'expdt',
-  rate: 'rate', pur_rate: 'rate', purchase_rate: 'rate',
+  rate: 'rate', pur_rate: 'rate', purchase_rate: 'rate', gross_price: 'rate', rlp: 'rate',
   mrp: 'mrp',
-  itemvalue: 'itemvalue', item_value: 'itemvalue', taxable: 'itemvalue', taxable_amt: 'itemvalue', amount: 'itemvalue', gross_amt: 'itemvalue',
+  itemvalue: 'itemvalue', item_value: 'itemvalue', taxable: 'itemvalue', taxable_amt: 'itemvalue', taxable_value: 'itemvalue', amount: 'itemvalue', gross_amt: 'itemvalue', gross_amount: 'itemvalue',
   qnty: 'qnty', qty: 'qnty', quantity: 'qnty', billed_qty: 'qnty',
   free: 'free', free_qty: 'free', freeqty: 'free',
-  scheme: 'scheme', offer: 'scheme',
-  cd: 'cd', cd_per: 'cd', cd_pct: 'cd', cash_disc: 'cd',
-  disc: 'disc', disc_amt: 'disc', discount: 'disc', discamt: 'disc',
+  scheme: 'scheme', offer: 'scheme', scheme_amount: 'scheme_amount',
+  cd: 'cd', cd_per: 'cd', cd_pct: 'cd', cash_disc: 'cd', discount_: 'cd',
+  disc: 'disc', disc_amt: 'disc', discount: 'disc', discamt: 'disc', discount_amount: 'disc',
   cnno: 'cnno', cn_no: 'cnno',
   cnamount: 'cnamount', cn_amount: 'cnamount',
   add: 'add', add_amt: 'add',
-  netamt: 'netamt', net_amt: 'netamt', net_amount: 'netamt', bill_amount: 'netamt', grand_total: 'netamt', total_amount: 'netamt',
-  upc: 'upc',
+  netamt: 'netamt', net_amt: 'netamt', net_amount: 'netamt', bill_amount: 'netamt', grand_total: 'netamt', total_amount: 'netamt', line_net_amount: 'netamt',
+  upc: 'upc', ean_code: 'upc',
   duedate: 'duedate', due_date: 'duedate',
   ptr: 'ptr',
-  sgstper: 'sgstper', sgst_per: 'sgstper', sgst_pct: 'sgstper',
-  sgstamt: 'sgstamt', sgst_amt: 'sgstamt',
-  cgstper: 'cgstper', cgst_per: 'cgstper', cgst_pct: 'cgstper',
-  cgstamt: 'cgstamt', cgst_amt: 'cgstamt',
-  igstper: 'igstper', igst_per: 'igstper', igst_pct: 'igstper',
-  igstamt: 'igstamt', igst_amt: 'igstamt',
+  sgstper: 'sgstper', sgst_per: 'sgstper', sgst_pct: 'sgstper', sgst_: 'sgstper',
+  sgstamt: 'sgstamt', sgst_amt: 'sgstamt', sgst_amount: 'sgstamt',
+  cgstper: 'cgstper', cgst_per: 'cgstper', cgst_pct: 'cgstper', cgst_: 'cgstper',
+  cgstamt: 'cgstamt', cgst_amt: 'cgstamt', cgst_amount: 'cgstamt',
+  igstper: 'igstper', igst_per: 'igstper', igst_pct: 'igstper', igst_: 'igstper',
+  igstamt: 'igstamt', igst_amt: 'igstamt', igst_amount: 'igstamt',
   cessper: 'cessper', cess_per: 'cessper',
   cessamt: 'cessamt', cess_amt: 'cessamt',
   hsncode: 'hsncode', hsn_code: 'hsncode', hsn: 'hsncode',
-  gstin: 'gstin', supplier_gstin: 'gstin', party_gstin: 'gstin', dist_gstin: 'gstin', gst_no: 'gstin',
+  gstin: 'gstin', supplier_gstin: 'gstin', party_gstin: 'gstin', dist_gstin: 'gstin', gst_no: 'gstin', distributor_gstn: 'gstin', distributor_gstin: 'gstin',
   ewbno: 'ewbno', ewb_no: 'ewbno',
   pts: 'pts',
   supplier_name: 'supplier_name', distributor_name: 'supplier_name', party_name: 'supplier_name', stockist: 'supplier_name',
@@ -81,6 +81,18 @@ const MONTH_MAP = {
 function parseInvoiceDate(raw) {
   const s = String(raw || '').trim();
   if (!s) return null;
+
+  // Handle C G Marketing / Excel timestamp strings like "02/18/2028 12:00:00 AM"
+  const mTime = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\s+\d{1,2}:\d{2}:\d{2}(?:\s*[AP]M)?$/i);
+  if (mTime) {
+    let p1 = Number(mTime[1]);
+    let p2 = Number(mTime[2]);
+    const year = Number(mTime[3]);
+    const [month, day] = p2 > 12 ? [p1, p2] : (p1 > 12 ? [p2, p1] : [p1, p2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return new Date(Date.UTC(year, month - 1, day));
+    }
+  }
 
   let m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
   if (m) {
@@ -198,7 +210,10 @@ function matchDistributorForInvoice({ gstin = '', supplierNameHint = '', emailFr
     const domain = senderAddr.split('@')[1] || '';
     const domainRoot = domain.split('.')[0] || '';
     if (domainRoot && domainRoot.length >= 4 && !['gmail', 'yahoo', 'outlook', 'hotmail'].includes(domainRoot)) {
-      const byDomain = dists.find((d) => normalizeMedKey(d.distributor_name).includes(domainRoot));
+      const byDomain = dists.find((d) => {
+        const key = normalizeMedKey(d.distributor_name);
+        return key.includes(domainRoot) || key.replace(/\s+/g, '').includes(domainRoot) || domainRoot.includes(key.split(' ')[0]);
+      });
       if (byDomain) return byDomain;
     }
   }
@@ -229,14 +244,16 @@ function buildSamarthPurchaseCsvFromRows(rawHeaders = [], rawRows = [], normaliz
     ? rawHeaders.map((h) => String(h || '').trim().toLowerCase()).filter(Boolean)
     : [];
 
-  // Preserve full exact distributor e-Bill columns when already present; otherwise emit full 37 e-Bill headers.
+  // Preserve full exact distributor e-Bill columns when already present (Samarth 37/38-col OR C G Mktg CSV).
   const hasCoreEbillCols = cleanRawHeaders.includes('billno') && cleanRawHeaders.includes('itemdescription') && cleanRawHeaders.includes('batchno');
-  const cols = hasCoreEbillCols
+  const hasCgMktgCols = cleanRawHeaders.includes('invoice number') && cleanRawHeaders.includes('product name') && cleanRawHeaders.includes('batch no');
+  const preserveRaw = hasCoreEbillCols || hasCgMktgCols;
+  const cols = preserveRaw
     ? cleanRawHeaders
     : EBILL_CANONICAL_COLUMNS;
 
   const lines = [cols.join(',')];
-  const sourceRows = (hasCoreEbillCols && Array.isArray(rawRows) && rawRows.length === normalizedItems.length)
+  const sourceRows = (preserveRaw && Array.isArray(rawRows) && rawRows.length === normalizedItems.length)
     ? rawRows
     : normalizedItems.map((it) => ({
       billno: it.bill_no,
@@ -507,10 +524,28 @@ async function ingestInvoiceSpreadsheet({
       const cessAmt = round2(toNum(r.cessamt, 0));
       const rowNetAmt = round2(toNum(r.netamt, 0));
 
-      const taxable = round2(Math.max(0, (itemValue > 0 ? itemValue : rate * qnty) - disc));
-      let gstAmt = round2(sgstAmt + cgstAmt + igstAmt + cessAmt);
-      if (gstAmt === 0 && (sgstPer + cgstPer + igstPer + cessPer) > 0) {
-        gstAmt = round2((taxable * (sgstPer + cgstPer + igstPer + cessPer)) / 100);
+      const schemeAmtCol = round2(toNum(r.scheme_amount, 0));
+      const schemeNum = schemeAmtCol > 0 ? schemeAmtCol : round2(toNum(r.scheme, 0));
+      let taxable = round2(Math.max(0, (itemValue > 0 ? itemValue : rate * qnty) - disc));
+      const rawGstAmt = round2(sgstAmt + cgstAmt + igstAmt + cessAmt);
+      // Avoid double-counting IGST% when Chimanlal leaves igstamt blank alongside CGST+SGST.
+      const effectiveGstPct = (sgstPer + cgstPer > 0 && igstAmt === 0)
+        ? round2(sgstPer + cgstPer + cessPer)
+        : round2(sgstPer + cgstPer + igstPer + cessPer);
+      // Some distributors (Innlife, C G Mktg) put rupee scheme discounts in `scheme` / `scheme amount`.
+      if (schemeNum > 0) {
+        const taxableWithScheme = round2(Math.max(0, taxable - schemeNum));
+        if (schemeAmtCol > 0) {
+          taxable = taxableWithScheme;
+        } else if (rawGstAmt > 0 && effectiveGstPct > 0) {
+          const errWithout = Math.abs((taxable * effectiveGstPct) / 100 - rawGstAmt);
+          const errWith = Math.abs((taxableWithScheme * effectiveGstPct) / 100 - rawGstAmt);
+          if (errWith < errWithout && errWith <= 0.6) taxable = taxableWithScheme;
+        }
+      }
+      let gstAmt = rawGstAmt;
+      if (gstAmt === 0 && effectiveGstPct > 0) {
+        gstAmt = round2((taxable * effectiveGstPct) / 100);
       }
       const lineTotal = round2(taxable + gstAmt + addAmt - cnAmount);
 
