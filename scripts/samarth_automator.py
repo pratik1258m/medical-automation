@@ -487,11 +487,14 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         if not mdi:
             raise RuntimeError("Samarth main window not found.")
         post_menu(mdi, MENU_IDS["import"])
-        for _ in range(10):
-            time.sleep(0.4)
+        for attempt in range(24):
+            time.sleep(0.5)
             dlg = find_window_matching(target_pid, "Import purchase data")
             if dlg:
                 break
+            if attempt == 8:
+                bring_to_front(mdi)
+                post_menu(mdi, MENU_IDS["import"])
     if not dlg:
         raise RuntimeError("Could not open Import purchase data dialog.")
     bring_to_front(dlg)
