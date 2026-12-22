@@ -292,6 +292,8 @@ def close_modal_form(target_pid, title_needle, timeout_sec=3.0):
     form = find_window_matching(target_pid, title_needle)
     if not form:
         return True
+    if win32gui.GetClassName(form) == "ThunderRT6MDIForm":
+        return False
     kids = enum_children(form)
     quit_btn = next(
         (k for k in kids if k["cls"] == "ThunderRT6CommandButton" and any(w in k["text"].replace("&", "").lower() for w in ("quit", "exit", "close"))),
@@ -300,7 +302,8 @@ def close_modal_form(target_pid, title_needle, timeout_sec=3.0):
     if quit_btn:
         post_click(quit_btn["hwnd"])
     else:
-        win32api.PostMessage(form, win32con.WM_CLOSE, 0, 0)
+        win32api.PostMessage(form, win32con.WM_KEYDOWN, win32con.VK_ESCAPE, 0)
+        win32api.PostMessage(form, win32con.WM_KEYUP, win32con.VK_ESCAPE, 0)
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         time.sleep(0.25)
@@ -415,8 +418,12 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
 
 
 def dismiss_error_popups(target_pid):
+    """Only auto-dismiss harmless info popups; leave fatal VB6 runtime errors alone so Samarth never exits."""
     closed = 0
     for p in get_popups(target_pid):
+        txt = " ".join(p.get("texts") or []).lower()
+        if any(tok in txt for tok in ("type mismatch", "run-time error", "runtime error", "modal", "overflow", "subscript", "object variable")):
+            continue
         ok_btn = next((b for b in p["buttons"] if b["text"].replace("&", "").strip().upper() in ("OK", "CLOSE")), None)
         if ok_btn:
             post_click(ok_btn["hwnd"])
@@ -850,8 +857,7 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
         cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
 
     if cnt <= 0:
-        win32api.PostMessage(sel, win32con.WM_CLOSE, 0, 0)
-        time.sleep(0.3)
+        close_modal_form(target_pid, "Item Master - Help Selection")
         return {"exists": False, "matched_desc": "", "code": ""}
 
     # Select first row in ListView via focus + Enter so Item Master loads the exact record, then verify strictly!
@@ -865,8 +871,7 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
     win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
     time.sleep(0.6)
     if find_window_matching(target_pid, "Item Master - Help Selection"):
-        win32api.PostMessage(sel, win32con.WM_CLOSE, 0, 0)
-        time.sleep(0.3)
+        close_modal_form(target_pid, "Item Master - Help Selection")
 
     form_boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
     loaded_code = form_boxes[0]["text"].strip() if len(form_boxes) >= 1 else ""
