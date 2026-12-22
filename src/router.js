@@ -549,7 +549,8 @@ function createRequestHandler({ openwa }) {
         const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/ensure-masters'.length));
         const b = await readJsonBody(req);
         const out = await ensureSamarthMastersForInvoice(invoiceId, { commit: Boolean(b.commit) });
-        return sendJson(res, out.ok ? 200 : 500, out);
+        const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
+        return sendJson(res, status, out);
       }
 
       if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/samarth-import')) {
@@ -560,8 +561,11 @@ function createRequestHandler({ openwa }) {
         }
         const out = await runSamarthAutomatorForInvoice(invoiceId, { commit: true });
         const freshRow = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
-        return sendJson(res, out.ok ? 200 : 500, {
+        const errMsg = out.error || out.masters?.error || '';
+        const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(errMsg)) ? 409 : 500);
+        return sendJson(res, status, {
           ok: Boolean(out.ok),
+          error: errMsg || undefined,
           samarth_ui: out,
           invoice: freshRow ? formatInvoiceRowForApi(freshRow) : null,
         });
