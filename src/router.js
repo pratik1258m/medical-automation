@@ -25,6 +25,7 @@ const {
   ingestInvoiceSpreadsheet,
   getInvoiceCsvText,
   approveAndExportInvoice,
+  resolveDistributorForInvoice,
   runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
   testGmailConnection,
@@ -977,15 +978,16 @@ function createRequestHandler({ openwa }) {
           let supplierCode = String(b.supplier_code || '').trim();
           let supplierName = String(b.supplier_name || '').trim();
           if (b.invoice_id) {
-            const inv = db.prepare('SELECT invoice_id, distributor_id, supplier_name, raw_csv_path, exported_csv_path, raw_headers_json FROM purchase_invoices WHERE invoice_id = ?').get(String(b.invoice_id));
+            const inv = db.prepare('SELECT invoice_id, distributor_id, supplier_gstin, supplier_name, raw_csv_path, exported_csv_path, raw_headers_json FROM purchase_invoices WHERE invoice_id = ?').get(String(b.invoice_id));
             if (!inv) return sendJson(res, 404, { ok: false, error: 'Invoice not found' });
-            csvPath = inv.exported_csv_path && fs.existsSync(inv.exported_csv_path) ? inv.exported_csv_path : inv.raw_csv_path;
+            const hasExported = Boolean(inv.exported_csv_path && fs.existsSync(inv.exported_csv_path));
+            csvPath = hasExported ? inv.exported_csv_path : inv.raw_csv_path;
             const hdrs = String(inv.raw_headers_json || '').toLowerCase();
-            if (!b.format && hdrs.includes('invoice number') && hdrs.includes('product name')) format = 'CGMktg';
+            if (!b.format && !hasExported && hdrs.includes('invoice number') && hdrs.includes('product name')) format = 'CGMktg';
             if (!supplierName && inv.supplier_name) supplierName = String(inv.supplier_name);
-            if (!supplierCode && inv.distributor_id) {
-              const dRow = db.prepare('SELECT samarth_supplier_code FROM distributor_master WHERE distributor_id = ?').get(inv.distributor_id);
-              if (dRow && dRow.samarth_supplier_code) supplierCode = String(dRow.samarth_supplier_code).trim();
+            if (!supplierCode) {
+              const matchedDist = resolveDistributorForInvoice(inv);
+              if (matchedDist && matchedDist.samarth_supplier_code) supplierCode = String(matchedDist.samarth_supplier_code).trim();
             }
           }
           if (!csvPath) return sendJson(res, 400, { ok: false, error: 'csv_path or invoice_id is required.' });

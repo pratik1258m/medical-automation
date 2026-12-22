@@ -787,6 +787,29 @@ function getInvoiceCsvText(invoiceId) {
 }
 
 /** 1-Click Approve & Export invoice CSV into Samarth Purchase Import folder + archive. */
+function resolveDistributorForInvoice(row) {
+  if (!row) return null;
+  if (row.distributor_id) {
+    const byId = db.prepare('SELECT distributor_id, distributor_name, gstin, samarth_supplier_code FROM distributor_master WHERE distributor_id = ?').get(row.distributor_id);
+    if (byId) return byId;
+  }
+  const rawGstin = String(row.supplier_gstin || '').trim().toUpperCase();
+  if (/^[0-9A-Z]{15}$/.test(rawGstin)) {
+    const byGstin = db.prepare('SELECT distributor_id, distributor_name, gstin, samarth_supplier_code FROM distributor_master WHERE UPPER(TRIM(gstin)) = ?').get(rawGstin);
+    if (byGstin) return byGstin;
+  }
+  const nameKey = normalizeMedKey(row.supplier_name || '');
+  if (nameKey && nameKey.length >= 4) {
+    const all = db.prepare('SELECT distributor_id, distributor_name, gstin, samarth_supplier_code FROM distributor_master WHERE active = 1').all();
+    const match = all.find((d) => {
+      const dk = normalizeMedKey(d.distributor_name || '');
+      return dk && (dk === nameKey || dk.includes(nameKey) || nameKey.includes(dk));
+    });
+    if (match) return match;
+  }
+  return null;
+}
+
 async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPathOverride = '' } = {}) {
   const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
   if (!row) throw new GatewayError('Invoice not found', 404, 'NOT_FOUND');
@@ -804,11 +827,14 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   }
   // Exported files written by approveAndExportInvoice() are always normalized to Samarth 37-column CSV format.
   const samarthFormat = 'Samarth';
-  let samarthSupplierCode = '';
-  if (row.distributor_id) {
-    const dRow = db.prepare('SELECT samarth_supplier_code FROM distributor_master WHERE distributor_id = ?').get(row.distributor_id);
-    if (dRow && dRow.samarth_supplier_code) samarthSupplierCode = String(dRow.samarth_supplier_code).trim();
+  const matchedDist = resolveDistributorForInvoice(row);
+  if (matchedDist && !row.distributor_id) {
+    try {
+      db.prepare('UPDATE purchase_invoices SET distributor_id = ? WHERE invoice_id = ?').run(matchedDist.distributor_id, invoiceId);
+    } catch { /* non-fatal backfill */ }
   }
+  const samarthSupplierCode = String(matchedDist?.samarth_supplier_code || '').trim();
+  const resolvedDistId = row.distributor_id || matchedDist?.distributor_id || '';
   const pyArgs = [pyPath, commit ? 'import-file' : 'check-file', '--csv', csvPath, '--format', samarthFormat];
   if (samarthSupplierCode) pyArgs.push('--supplier-code', samarthSupplierCode);
   else if (row.supplier_name) pyArgs.push('--supplier-name', String(row.supplier_name));
@@ -834,10 +860,10 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   });
 
   if (samarthUi.ok) {
-    if (samarthUi.supplier_code && row.distributor_id) {
+    if (samarthUi.supplier_code && resolvedDistId) {
       try {
         db.prepare("UPDATE distributor_master SET samarth_supplier_code = ? WHERE distributor_id = ? AND (samarth_supplier_code = '' OR samarth_supplier_code IS NULL)")
-          .run(String(samarthUi.supplier_code).trim(), row.distributor_id);
+          .run(String(samarthUi.supplier_code).trim(), resolvedDistId);
       } catch { /* non-fatal cache */ }
     }
     const actionLabel = commit
@@ -944,8 +970,9 @@ function buildImapClient(profile) {
     secure: port === 993,
     auth: { user: email, pass },
     logger: false,
-    connectionTimeout: 15000,
-    greetingTimeout: 15000,
+    connectionTimeout: 30000,
+    greetingTimeout: 30000,
+    socketTimeout: 60000,
   });
 }
 
@@ -1250,6 +1277,7 @@ module.exports = {
   ingestInvoiceSpreadsheet,
   getInvoiceCsvText,
   approveAndExportInvoice,
+  resolveDistributorForInvoice,
   runSamarthAutomatorForInvoice,
   testGmailConnection,
   syncGmailInvoices,
