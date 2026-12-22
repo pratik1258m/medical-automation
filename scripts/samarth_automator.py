@@ -266,7 +266,7 @@ def gen_company_code(name, max_len=4):
 
 def is_proper_company_name(name):
     s = str(name or "").strip()
-    if len(s) < 4:
+    if len(s) < 2:
         return False
     # Reject cryptic abbreviations with dots and no spaces like "CLTD.L"
     if "." in s and " " not in s and len(s) <= 8:
@@ -991,6 +991,7 @@ def handle_ensure_masters(target_pid, plan, commit=False):
     if not ensure_no_modal_open(target_pid):
         return {"ok": False, "error": "Close open Samarth modal dialog before checking masters.", "popups": get_popups(target_pid)}
     missing_items = []
+    seen_missing = set()
     for it in (plan.get("items") or []):
         desc = str(it.get("description") or "").strip()
         packing = str(it.get("packing") or "").strip()
@@ -998,7 +999,10 @@ def handle_ensure_masters(target_pid, plan, commit=False):
         if found["exists"]:
             items_checked.append({"description": desc, "status": "exists", "samarth_code": found["code"], "samarth_desc": found["matched_desc"]})
         else:
-            missing_items.append(it)
+            key = (desc.upper(), packing.upper())
+            if key not in seen_missing:
+                seen_missing.add(key)
+                missing_items.append(it)
     close_modal_form(target_pid, "Item Master")
     if not ensure_no_modal_open(target_pid):
         return {"ok": False, "error": "Could not close Item Master Help dialog cleanly.", "popups": get_popups(target_pid)}

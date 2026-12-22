@@ -927,7 +927,14 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   }
   const samarthSupplierCode = String(matchedDist?.samarth_supplier_code || '').trim();
   const resolvedDistId = row.distributor_id || matchedDist?.distributor_id || '';
-  const mastersResult = null;
+  let mastersResult = null;
+  if (commit) {
+    try {
+      mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true });
+    } catch (err) {
+      mastersResult = { ok: false, error: err?.message || 'Could not auto-create Samarth masters' };
+    }
+  }
 
   let samarthUi;
   if (agent.url) {
