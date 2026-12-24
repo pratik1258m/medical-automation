@@ -936,7 +936,7 @@ def _parse_med_strict(desc, packing=""):
 def _words_close(w1, w2):
     if w1 == w2:
         return True
-    if len(w1) >= 6 and len(w2) >= 6 and (w1.startswith(w2[:6]) or w2.startswith(w1[:6])):
+    if len(w1) >= 5 and len(w2) >= 5 and (w1.startswith(w2) or w2.startswith(w1)):
         return True
     # Allow 1-character spelling difference on >=5-char brand names (e.g. ROGAN vs ROGHAN)
     if len(w1) >= 5 and len(w2) >= 5 and abs(len(w1) - len(w2)) <= 1:
