@@ -1426,7 +1426,7 @@ def auto_manual_map_unmapped_rows(target_pid, map_win):
     return mapped_count
 
 
-def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False):
+def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False, plan=None):
     import os
     if not csv_path or not os.path.isfile(csv_path):
         raise RuntimeError(f"CSV file not found: {csv_path}")
@@ -1523,6 +1523,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     map_screen_opened = False
     map_find_clicked = False
     auto_mapped = False
+    masters_result = None
     if commit and not popups and import_btn and import_btn["enabled"]:
         post_click(import_btn["hwnd"])
         import_clicked = True
@@ -1589,7 +1590,29 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                     if p_auto and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_auto):
                         dismiss_error_popups(target_pid)
                         time.sleep(0.3)
-                    auto_manual_map_unmapped_rows(target_pid, map_win)
+                    if plan:
+                        layout = _map_grid_layout(map_win)
+                        unmapped_descs = [r.get("supp_desc", "") for r in (layout.get("rows") or []) if r.get("unmapped") and r.get("supp_desc")]
+                        if unmapped_descs:
+                            needed_items = []
+                            for it in (plan.get("items") or []):
+                                d = str(it.get("description") or "").strip()
+                                pk = str(it.get("packing") or "").strip()
+                                if any(item_matches_strictly(ud, "", d, pk) or (d and ud and d.split()[0].upper() == ud.split()[0].upper()) for ud in unmapped_descs):
+                                    needed_items.append(it)
+                            if needed_items:
+                                needed_cos = {str(it.get("company_name") or "").strip().upper() for it in needed_items}
+                                sub_plan = {
+                                    **plan,
+                                    "companies": [c for c in (plan.get("companies") or []) if str(c.get("name") or "").strip().upper() in needed_cos],
+                                    "items": needed_items,
+                                }
+                                masters_result = handle_ensure_masters(target_pid, sub_plan, commit=True)
+                                map_win = open_map_items_with_retry(target_pid, mdi) or map_win
+                        else:
+                            masters_result = {"ok": True, "action": "ensure-masters", "companies_created": 0, "items_created": 0, "companies": [], "items": [], "warnings": [], "popups": []}
+                    if map_win:
+                        auto_manual_map_unmapped_rows(target_pid, map_win)
                 popups = get_popups(target_pid)
 
     return {
@@ -1608,6 +1631,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         "map_screen_opened": map_screen_opened,
         "map_find_clicked": map_find_clicked,
         "auto_mapped": auto_mapped,
+        "masters": masters_result,
         "popups": popups,
     }
 
@@ -2435,7 +2459,11 @@ def main():
         elif args.action == "open":
             result = open_screen(pid, args.screen)
         elif args.action in ("check-file", "import-file"):
-            result = handle_check_or_import(pid, args.csv, args.format, args.supplier_code, args.supplier_name, commit=(args.action == "import-file" and args.commit))
+            plan_data = None
+            if args.action == "import-file" and args.plan_file:
+                with open(args.plan_file, "r", encoding="utf-8") as fh:
+                    plan_data = json.load(fh)
+            result = handle_check_or_import(pid, args.csv, args.format, args.supplier_code, args.supplier_name, commit=(args.action == "import-file" and args.commit), plan=plan_data)
         elif args.action == "lookup-supplier":
             result = handle_lookup_supplier(pid, args.supplier_name)
         elif args.action == "inspect-find":

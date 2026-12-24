@@ -865,8 +865,114 @@ async function callSamarthAgent(agentPath, { method = 'POST', body = null, timeo
       return { ok: false, error: txt || `Agent HTTP ${resp.status}` };
     }
   } catch (err) {
-    return { ok: false, error: `Client PC Samarth agent unreachable (${err.message}). Check client PC SSH tunnel.` };
+    return { ok: false, error: `Client PC Samarth agent unreachable (${err.message}). Check the SamarthVpsTunnel SSH tunnel and SamarthClientAgent service on the client PC.` };
   }
+}
+
+const SAMARTH_MAPPING_FIELDS = [
+  'map_screen_opened',
+  'map_find_clicked',
+  'auto_mapped',
+  'manual_mapped',
+  'unmapped_remaining',
+  'map_status_before',
+  'map_status_after',
+  'map_error',
+];
+
+/** Agent/network failures (unreachable, fetch failed, timeout) deserve error-level logging with the tunnel hint. */
+function isSamarthAgentConnError(errText) {
+  return /unreachable|fetch failed|aborted due to timeout|econnrefused|etimedout/i.test(String(errText || ''));
+}
+
+function formatSamarthMapStatus(status) {
+  if (status === undefined || status === null || status === '') return '';
+  if (typeof status === 'string') return status.trim();
+  if (typeof status === 'object') {
+    const unmapped = status.unmapped !== undefined ? status.unmapped : status.unmapped_remaining;
+    const parts = [];
+    if (status.mapped !== undefined) parts.push(`Mapped=${status.mapped}`);
+    if (unmapped !== undefined) parts.push(`Un-Mapped=${unmapped}`);
+    return parts.join(', ');
+  }
+  return String(status);
+}
+
+/**
+ * Turn the mapping fields returned by samarth_automator.py (via the client agent)
+ * into one greppable activity-log line plus structured meta for the row.
+ * Returns null when the run reported no mapping fields at all (older Python).
+ */
+function summarizeSamarthMapping(billNo, ui = {}) {
+  const present = SAMARTH_MAPPING_FIELDS.some((k) => ui[k] !== undefined && ui[k] !== null);
+  if (!present) return null;
+
+  const mapOpen = Boolean(ui.map_screen_opened);
+  const unmapped = typeof ui.unmapped_remaining === 'number' ? ui.unmapped_remaining : null;
+  const parts = [`mapOpen=${mapOpen}`];
+  const reasons = [];
+
+  if (ui.map_find_clicked !== undefined && ui.map_find_clicked !== null) {
+    parts.push(ui.map_find_clicked ? 'Find clicked' : 'Find not clicked');
+  }
+  if (typeof ui.auto_mapped === 'boolean') {
+    parts.push(ui.auto_mapped ? 'AUTO Map ran' : 'AUTO Map not run');
+  } else if (typeof ui.auto_mapped === 'number') {
+    parts.push(`AUTO Map ran (${ui.auto_mapped} row(s))`);
+  }
+  if (typeof ui.manual_mapped === 'number' && ui.manual_mapped > 0) {
+    parts.push(`manual-mapped ${ui.manual_mapped} row(s)`);
+  }
+  if (unmapped !== null) parts.push(`unmapped_remaining=${unmapped}`);
+  const after = formatSamarthMapStatus(ui.map_status_after);
+  if (after) parts.push(`(${after})`);
+  if (ui.map_error) parts.push(`map_error=${ui.map_error}`);
+
+  if (!mapOpen) reasons.push('Map Items screen did not open — AUTO Map skipped');
+  if (ui.map_find_clicked === false && mapOpen) reasons.push('Find was not clicked');
+  if (unmapped !== null && unmapped > 0) reasons.push(`${unmapped} unmapped row(s) ${mapOpen ? 'remaining' : 'may remain'}`);
+  if (ui.map_error) reasons.push(String(ui.map_error));
+
+  const incomplete = !mapOpen || (unmapped !== null && unmapped > 0) || Boolean(ui.map_error);
+  return {
+    parts,
+    level: reasons.length ? 'warn' : 'success',
+    message: `Samarth mapping for ${billNo}: ${parts.join(', ')}${reasons.length ? ` — ${reasons.join('; ')}` : ''}`,
+    reason: reasons.join('; '),
+    incomplete,
+    meta: {
+      bill_no: String(billNo || ''),
+      map_screen_opened: mapOpen,
+      map_find_clicked: ui.map_find_clicked ?? null,
+      auto_mapped: ui.auto_mapped ?? null,
+      manual_mapped: ui.manual_mapped ?? null,
+      unmapped_remaining: unmapped,
+      map_status_before: formatSamarthMapStatus(ui.map_status_before) || null,
+      map_status_after: after || null,
+      map_error: ui.map_error ? String(ui.map_error) : null,
+      mapping_incomplete: incomplete,
+    },
+  };
+}
+
+/**
+ * Write the mapping result into activity_logs (message + structured meta_json).
+ * When the bill is already inside Samarth but mapping is incomplete, also write
+ * an explicit warning row so a partial map never looks like a clean success.
+ */
+function logSamarthMappingResult(billNo, ui = {}, { invoiceId = '', imported = false } = {}) {
+  const summary = summarizeSamarthMapping(billNo, ui);
+  if (!summary) return null;
+  logActivity('SamarthUI', summary.level, summary.message, summary.meta);
+  if (imported && summary.incomplete) {
+    logActivity(
+      'SamarthUI',
+      'warn',
+      `Bill ${billNo} is in Samarth but item mapping is incomplete: ${summary.reason}. Re-run mapping from the admin panel or finish Find → AUTO Map → Update Inward by hand.`,
+      { invoice_id: invoiceId, ...summary.meta }
+    );
+  }
+  return summary;
 }
 
 const MASTER_ALERT_EXTRA_PHONES = ['917208726959'];
@@ -1019,14 +1125,19 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   const samarthSupplierCode = String(matchedDist?.samarth_supplier_code || '').trim();
   const resolvedDistId = row.distributor_id || matchedDist?.distributor_id || '';
   let mastersResult = null;
-  if (commit) {
+  const masterPlan = commit ? buildSamarthMasterPlan(invoiceId) : null;
+  if (commit && !agent.url) {
     try {
       mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true, openwa });
     } catch (err) {
       mastersResult = { ok: false, error: err?.message || 'Could not auto-create Samarth masters' };
     }
     if (mastersResult && mastersResult.ok === false) {
-      logActivity('SamarthUI', 'warn', `Stopped Samarth import for ${row.bill_no} during master check: ${mastersResult.error || 'unknown error'}`);
+      logActivity(
+        'SamarthUI',
+        isSamarthAgentConnError(mastersResult.error) ? 'error' : 'warn',
+        `Stopped Samarth import for ${row.bill_no} during master check: ${mastersResult.error || 'unknown error'}`
+      );
       return {
         triggered: true,
         ok: false,
@@ -1049,10 +1160,17 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
         supplier_code: samarthSupplierCode,
         supplier_name: String(row.supplier_name || ''),
         commit,
+        ...(masterPlan ? { plan: masterPlan } : {}),
       },
-      timeoutMs: 65000,
+      timeoutMs: masterPlan ? 300000 : 65000,
     });
     if (samarthUi && !('triggered' in samarthUi)) samarthUi.triggered = true;
+    if (commit && samarthUi?.masters?.ok) {
+      mastersResult = samarthUi.masters;
+      saveSamarthItemCache(mastersResult.items, masterPlan?.items || []);
+      logActivity('SamarthUI', 'success', `Masters check for ${row.bill_no}: created ${mastersResult.companies_created || 0} company, ${mastersResult.items_created || 0} item master(s) (unmapped-only)`);
+      await notifyOwnerOfNewMasters(openwa, masterPlan, mastersResult);
+    }
   } else {
     const csvPath = csvPathOverride || (row.exported_csv_path && fs.existsSync(row.exported_csv_path) ? row.exported_csv_path : '');
     if (!csvPath || !fs.existsSync(csvPath)) {
@@ -1112,9 +1230,25 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
     const actionLabel = commit
       ? (alreadyImportedPopup ? 'Already imported in Samarth' : (samarthUi.import_clicked ? 'Clicked Import Purchase' : 'Checked file (Import Purchase not clicked)'))
       : 'Opened Import Purchase Data';
-    logActivity('SamarthUI', hasErrorPopup ? 'warn' : 'success', `${actionLabel} in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, supplier=${samarthUi.supplier_code || 'manual'}, ready=${samarthUi.import_enabled}, mapOpen=${Boolean(samarthUi.map_screen_opened)})`);
+    // Mapping status is only meaningful once Import Purchase was clicked (or the
+    // Map Items screen actually opened) — a check-only run never attempts it.
+    const mappingSummary = (samarthUi.import_clicked || samarthUi.map_screen_opened)
+      ? summarizeSamarthMapping(row.bill_no, samarthUi)
+      : null;
+    const mappingSuffix = mappingSummary && mappingSummary.parts.length > 1
+      ? `, mapping: ${mappingSummary.parts.slice(1).join(', ')}`
+      : '';
+    logActivity('SamarthUI', hasErrorPopup ? 'warn' : 'success', `${actionLabel} in GST Retail Chemist for ${row.bill_no} (${samarthFormat}, supplier=${samarthUi.supplier_code || 'manual'}, ready=${samarthUi.import_enabled}, mapOpen=${Boolean(samarthUi.map_screen_opened)}${mappingSuffix})`);
+    if (mappingSummary) {
+      logSamarthMappingResult(row.bill_no, samarthUi, { invoiceId, imported: Boolean(samarthUi.import_clicked) });
+      samarthUi.mapping_incomplete = Boolean(samarthUi.import_clicked && mappingSummary.incomplete);
+    }
   } else {
-    logActivity('SamarthUI', 'warn', `Could not run GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`);
+    logActivity(
+      'SamarthUI',
+      isSamarthAgentConnError(samarthUi.error) ? 'error' : 'warn',
+      `Could not run GST Retail Chemist for ${row.bill_no}: ${samarthUi.error || 'unknown error'}`
+    );
   }
   if (mastersResult) samarthUi.masters = mastersResult;
   return samarthUi;
@@ -1575,6 +1709,9 @@ module.exports = {
   approveAndExportInvoice,
   resolveDistributorForInvoice,
   callSamarthAgent,
+  isSamarthAgentConnError,
+  summarizeSamarthMapping,
+  logSamarthMappingResult,
   ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   testGmailConnection,

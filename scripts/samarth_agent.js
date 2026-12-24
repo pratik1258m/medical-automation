@@ -43,6 +43,34 @@ const PY_PATH = path.join(ROOT_DIR, 'scripts', 'samarth_automator.py');
 const PY_BIN = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\python.exe', 'python']
   .find((c) => c === 'python' || fs.existsSync(c));
 
+const DIAG_PATH = path.join(ROOT_DIR, 'scripts', 'samarth_diag.py');
+const MODALS_PATH = path.join(ROOT_DIR, 'scripts', 'samarth_modals.py');
+const DIAG_SCRIPTS = { map: DIAG_PATH, grid: DIAG_PATH, windows: DIAG_PATH, modals: MODALS_PATH, cleanup: DIAG_PATH, app: DIAG_PATH, mdi: DIAG_PATH, bills: DIAG_PATH, banner: DIAG_PATH };
+
+function runPythonFile(scriptPath, args, timeout = 60000, missingMsg = 'Python script not found on client PC.') {
+  return new Promise((resolve) => {
+    if (!PY_BIN || !fs.existsSync(scriptPath)) {
+      return resolve({ ok: false, error: missingMsg });
+    }
+    execFile(PY_BIN, [scriptPath, ...args], { timeout, windowsHide: true }, (err, stdout, stderr) => {
+      try {
+        resolve(JSON.parse(String(stdout || '').trim()));
+      } catch {
+        const msg = err?.killed
+          ? `Timed out after ${Math.round(timeout / 1000)}s waiting for GST Retail Chemist.`
+          : (String(stderr || '').trim() || err?.message || String(stdout || '').trim() || 'No output from script');
+        resolve({
+          ok: false,
+          error: msg,
+          exit_code: err && typeof err.code === 'number' ? err.code : null,
+          stdout: String(stdout || '').slice(0, 4000),
+          stderr: String(stderr || '').slice(0, 4000),
+        });
+      }
+    });
+  });
+}
+
 function runPython(args, timeout = 60000) {
   return new Promise((resolve) => {
     if (!PY_BIN || !fs.existsSync(PY_PATH)) {
@@ -238,6 +266,30 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
 
     const b = req.method === 'POST' ? await readJsonBody(req) : {};
 
+    if (req.method === 'POST' && p === '/samarth/ui/diag') {
+      const action = String(b.action || 'map').trim();
+      const script = DIAG_SCRIPTS[action];
+      if (!script) {
+        return sendJson(res, 400, { ok: false, error: `Invalid diag action (use ${Object.keys(DIAG_SCRIPTS).join(', ')}).` });
+      }
+      // Optional extra positional args, e.g. ["start"] for action "app".
+      const extraArgs = (Array.isArray(b.args) ? b.args : [])
+        .map((a) => String(a))
+        .filter((a) => /^[A-Za-z0-9_.:/%-]{1,40}$/.test(a));
+      // OCR dumps can be large; have the script write the JSON to a file and read that
+      // back instead of relying on stdout, which execFile may truncate.
+      const outFile = path.join(ROOT_DIR, 'data', `.diag-${action}-${process.pid}-${Date.now()}.json`);
+      let out = await runPythonFile(script, [action, ...extraArgs, '--out', outFile], 120000, `Python ${path.basename(script)} not found on client PC.`);
+      try {
+        if (fs.existsSync(outFile)) {
+          const parsed = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+          out = { ...out, ...parsed };
+        }
+      } catch { /* keep stdout-parsed result */ }
+      try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+      return sendJson(res, out.ok ? 200 : 409, out);
+    }
+
     if (req.method === 'POST' && p === '/samarth/ui/open') {
       const screen = String(b.screen || 'import').toLowerCase();
       const out = await runPython(['open', '--screen', screen], 30000);
@@ -255,9 +307,19 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
       if (b.supplier_code) pyArgs.push('--supplier-code', String(b.supplier_code).trim());
       else if (b.supplier_name) pyArgs.push('--supplier-name', String(b.supplier_name).trim());
       if (isImport && b.commit === true) pyArgs.push('--commit');
-      const out = await runPython(pyArgs, 60000);
-      const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
-      return sendJson(res, status, { triggered: true, exported_csv_path: targetPath, format: fmt, ...out });
+      let tmpPlan = '';
+      if (isImport && b.plan) {
+        tmpPlan = path.join(ROOT_DIR, 'data', `.agent-import-plan-${process.pid}-${Date.now()}.json`);
+        fs.writeFileSync(tmpPlan, JSON.stringify(b.plan), 'utf8');
+        pyArgs.push('--plan-file', tmpPlan);
+      }
+      try {
+        const out = await runPython(pyArgs, isImport && tmpPlan ? 300000 : 60000);
+        const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
+        return sendJson(res, status, { triggered: true, exported_csv_path: targetPath, format: fmt, ...out });
+      } finally {
+        if (tmpPlan) { try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ } }
+      }
     }
 
     if (req.method === 'POST' && p === '/samarth/ui/lookup-supplier') {
@@ -296,6 +358,26 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
       } finally {
         try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ }
       }
+    }
+
+    if (req.method === 'POST' && p === '/samarth/ui/map-unmapped') {
+      // Re-run ONLY the item-mapping step for a bill that is already imported into
+      // Samarth. The Python side opens Map Items, clicks Find (driving the modal bill
+      // picker), runs AUTO Map, then manually maps whatever is left.
+      const pyArgs = ['map-unmapped'];
+      if (b.commit === true) pyArgs.push('--commit');
+      const outFile = path.join(ROOT_DIR, 'data', `.map-unmapped-${process.pid}-${Date.now()}.json`);
+      let out = await runPythonFile(PY_PATH, [...pyArgs, '--out', outFile], 180000,
+        'Python samarth_automator.py not found on client PC.');
+      try {
+        if (fs.existsSync(outFile)) {
+          const parsed = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+          out = { ...out, ...parsed };
+        }
+      } catch { /* keep stdout-parsed result */ }
+      try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+      const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
+      return sendJson(res, status, { triggered: true, ...out });
     }
 
     return sendJson(res, 404, { ok: false, error: 'Unknown agent route' });
