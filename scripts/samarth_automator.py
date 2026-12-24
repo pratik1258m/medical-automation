@@ -858,9 +858,6 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
         "category_code": near(0, 49),      # Category Code (left, row 3)
         "manufacturer": near(508, 49),     # Manufacturer (right, row 3)
         "company_code": near(0, 116),      # Company Code (left, row 6)
-        "bill_rate": near(0, 162),         # Bill Rate
-        "sales_rate": near(0, 185),        # Sales Rate
-        "mrp": near(0, 208),               # M.R.P.
         "hsn_code": near(703, 64),         # HSN Code (right GST panel)
         "igst_paid": near(704, 113),       # IGST % Paid
         "igst_collect": near(761, 113),    # IGST % Collect
@@ -869,6 +866,13 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
         "cgst_paid": near(704, 159),       # CGST % Paid
         "cgst_collect": near(761, 159),    # CGST % Collect
     }
+    # Locate Location, Bill Rate, Sales Rate, M.R.P. by left-column order below Company (DPI-independent)
+    comp_y = fields["company_code"]["ry"] if fields["company_code"] else (ay + 116)
+    left_below = sorted([b for b in boxes if abs(b["rx"] - ax) <= 18 and b["ry"] > comp_y + 8], key=lambda b: b["ry"])
+    if len(left_below) >= 4:
+        fields["bill_rate"] = left_below[1]
+        fields["sales_rate"] = left_below[2]
+        fields["mrp"] = left_below[3]
     item_type_combo = combos[0] if combos else None
     item_type_options = get_combo_items(item_type_combo["hwnd"]) if item_type_combo else []
     selected_item_type = ""
@@ -1275,20 +1279,23 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
             safe_set_text(boxes2[1]["hwnd"], query)
             win32api.PostMessage(boxes2[1]["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
             win32api.PostMessage(boxes2[1]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-            time.sleep(0.45)
+            time.sleep(0.65)
             ll, lt, lr, lb = win32gui.GetWindowRect(lv2["hwnd"])
         bring_to_front(sel)
-        win32api.SetCursorPos((ll + 80, lt + 30 + row_idx * 18))
+        win32api.SetCursorPos((ll + 80, lt + 26))
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.08)
+        win32api.keybd_event(win32con.VK_HOME, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_HOME, 0, win32con.KEYEVENTF_KEYUP, 0)
+        for _ in range(row_idx):
+            time.sleep(0.04)
+            win32api.keybd_event(win32con.VK_DOWN, 0, 0, 0)
+            win32api.keybd_event(win32con.VK_DOWN, 0, win32con.KEYEVENTF_KEYUP, 0)
         time.sleep(0.1)
-        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        time.sleep(0.35)
-        if find_window_matching(target_pid, "Item Master - Help Selection"):
-            win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
-            win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
-            time.sleep(0.4)
+        win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.55)
         if find_window_matching(target_pid, "Item Master - Help Selection"):
             close_modal_form(target_pid, "Item Master - Help Selection")
         form_boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
