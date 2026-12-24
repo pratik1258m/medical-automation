@@ -388,7 +388,7 @@ def inspect_all(target_pid):
 
 
 def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
-    """Open Samarth's 'Supplier Master - Help Selection' (F1), search with % wildcard, and select first match."""
+    """Open Samarth's Supplier Master F1 help (either ListView or Find/Select layout) and select match."""
     words = [w for w in str(name_hint or "").upper().replace("&", " ").replace("-", " ").replace(".", " ").split() if w]
     if not words:
         return False
@@ -428,48 +428,84 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
     kids = enum_children(popup)
     boxes = sorted([k for k in kids if k["cls"] == "ThunderRT6TextBox"], key=lambda k: k["left"])
     lv = next((k for k in kids if k["cls"] == "ListView20WndClass"), None)
-    if not boxes or not lv:
+    find_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+    quit_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
+    if not boxes:
         close_modal_form(target_pid, "Supplier Master - Help")
         return False
 
-    # Leftmost textbox is Supp Name on Supplier Master - Help Selection
     search_box = boxes[0]
-    for query in queries:
-        bring_to_front(popup)
-        sl, st, sr, sb = win32gui.GetWindowRect(search_box["hwnd"])
-        win32api.SetCursorPos(((sl + sr) // 2, (st + sb) // 2))
-        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        time.sleep(0.08)
-        safe_set_text(search_box["hwnd"], query)
-        win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-        win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-        time.sleep(0.6)
-        cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-        if cnt <= 0:
-            win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
-            win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
-            time.sleep(0.5)
-            cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-        if cnt > 0:
-            ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
+    if lv:
+        for query in queries:
             bring_to_front(popup)
-            win32api.SetCursorPos((ll + 80, lt + 30))
+            sl, st, sr, sb = win32gui.GetWindowRect(search_box["hwnd"])
+            win32api.SetCursorPos(((sl + sr) // 2, (st + sb) // 2))
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-            time.sleep(0.1)
-            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-            time.sleep(0.25)
-            if find_window_matching(target_pid, "Supplier Master - Help"):
+            time.sleep(0.08)
+            safe_set_text(search_box["hwnd"], query)
+            win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+            time.sleep(0.6)
+            cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+            if cnt <= 0:
                 win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
                 win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
-                time.sleep(0.4)
-            if find_window_matching(target_pid, "Supplier Master - Help"):
-                close_modal_form(target_pid, "Supplier Master - Help")
+                time.sleep(0.5)
+                cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+            if cnt > 0:
+                ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
+                bring_to_front(popup)
+                win32api.SetCursorPos((ll + 80, lt + 30))
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                time.sleep(0.1)
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                time.sleep(0.25)
+                if find_window_matching(target_pid, "Supplier Master - Help"):
+                    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+                    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+                    time.sleep(0.4)
+                if find_window_matching(target_pid, "Supplier Master - Help"):
+                    close_modal_form(target_pid, "Supplier Master - Help")
+                return True
+        close_modal_form(target_pid, "Supplier Master - Help")
+        return False
+
+    if not find_btn:
+        if quit_btn:
+            post_click(quit_btn["hwnd"])
+        return False
+
+    for query in queries:
+        safe_set_text(search_box["hwnd"], query)
+        time.sleep(0.15)
+        post_click(find_btn["hwnd"])
+        time.sleep(0.75)
+
+        kids_after = enum_children(popup)
+        select_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+        if select_btn and select_btn["enabled"]:
+            post_click(select_btn["hwnd"])
+            time.sleep(0.5)
             return True
 
-    close_modal_form(target_pid, "Supplier Master - Help")
+        pl, pt, pr, pb = win32gui.GetWindowRect(popup)
+        win32api.SetCursorPos((pl + 180, pt + 220))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.25)
+        kids_after2 = enum_children(popup)
+        select_btn2 = next((k for k in kids_after2 if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+        if select_btn2 and select_btn2["enabled"]:
+            post_click(select_btn2["hwnd"])
+            time.sleep(0.5)
+            return True
+
+    if quit_btn:
+        post_click(quit_btn["hwnd"])
+        time.sleep(0.3)
     return False
 
 
@@ -1159,42 +1195,33 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
         return {"exists": False, "matched_desc": "", "code": ""}
 
     name_box = boxes[1]["hwnd"]
-    words_ord = [w.upper() for w in parsed["words_ordered"]]
-    candidates = [query]
-    if len(words_ord) >= 2:
-        candidates.append(f"{words_ord[0][:4]}%{words_ord[1][:4]}")
-        candidates.append(f"{words_ord[0][:3]}%{words_ord[-1][:4]}")
-    if words_ord:
-        lead = words_ord[0]
-        candidates.append(lead)
-        if len(lead) >= 6:
-            candidates.append(f"{lead[:3]}%{lead[-3:]}")
-    seen_c = set()
-    candidates = [c for c in candidates if c and not (c in seen_c or seen_c.add(c))]
-
-    cnt = 0
-    for cand_q in candidates:
-        safe_set_text(name_box, cand_q)
-        win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-        win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-        time.sleep(0.55)
-        cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-        if cnt > 0:
-            query = cand_q
-            break
-
-    if cnt <= 0 and words_ord and len(words_ord[0]) >= 5:
-        # Final fallback: toggle F9 (CONTAINING) and search root stem
-        win32api.keybd_event(win32con.VK_F9, 0, 0, 0)
-        win32api.keybd_event(win32con.VK_F9, 0, win32con.KEYEVENTF_KEYUP, 0)
-        time.sleep(0.2)
-        stem = words_ord[0][:5] if len(words_ord[0]) >= 6 else words_ord[0][:4]
-        safe_set_text(name_box, stem)
+    safe_set_text(name_box, query)
+    win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+    win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+    time.sleep(0.6)
+    cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+    if cnt <= 0 and parsed["words_ordered"]:
+        # Fallback 1: search first word only
+        lead = parsed["words_ordered"][0].upper()
+        safe_set_text(name_box, lead)
         win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
         win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
         time.sleep(0.6)
         cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-        query = stem
+        if cnt <= 0 and len(lead) >= 5:
+            # Fallback 2: toggle F9 (CONTAINING) and search root stem (e.g. JAMBAVA / ROGAN / PHOND)
+            win32api.keybd_event(win32con.VK_F9, 0, 0, 0)
+            win32api.keybd_event(win32con.VK_F9, 0, win32con.KEYEVENTF_KEYUP, 0)
+            time.sleep(0.2)
+            stem = lead[:5] if len(lead) >= 6 else lead[:4]
+            safe_set_text(name_box, stem)
+            win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+            time.sleep(0.6)
+            cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+            query = stem
+        else:
+            query = lead
 
     if cnt <= 0:
         close_modal_form(target_pid, "Item Master - Help Selection")

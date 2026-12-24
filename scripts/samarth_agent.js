@@ -240,6 +240,11 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, out.ok ? 200 : 409, out);
     }
 
+    if (req.method === 'POST' && p === '/samarth/lookup-supplier') {
+      const out = await runPython(['lookup-supplier', '--supplier-name', String(b.supplier_name || '').trim()], 25000);
+      return sendJson(res, out.ok ? 200 : 409, out);
+    }
+
     if (req.method === 'POST' && p === '/samarth/ensure-masters') {
       const tmpPlan = path.join(ROOT_DIR, 'data', `.agent-plan-${process.pid}-${Date.now()}.json`);
       fs.writeFileSync(tmpPlan, JSON.stringify(b.plan || {}), 'utf8');
