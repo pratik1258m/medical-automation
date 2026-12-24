@@ -1586,7 +1586,10 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                 if auto_btn and auto_btn["enabled"]:
                     post_click(auto_btn["hwnd"])
                     auto_mapped = True
-                    time.sleep(1.2)
+                    time.sleep(0.8)
+                    # Samarth asks "Continue to Map Item Codes automatically ?" (Yes/No) when AUTO Map is clicked!
+                    handle_map_prompt_popups(target_pid)
+                    time.sleep(1.5)
                     p_auto = get_popups(target_pid)
                     if p_auto and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_auto):
                         dismiss_error_popups(target_pid)
