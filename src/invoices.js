@@ -873,7 +873,7 @@ async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {})
   const plan = buildSamarthMasterPlan(invoiceId);
   const agent = getSamarthAgentConfig();
   if (agent.url) {
-    const out = await callSamarthAgent('/samarth/ensure-masters', { body: { plan, commit }, timeoutMs: 120000 });
+    const out = await callSamarthAgent('/samarth/ensure-masters', { body: { plan, commit }, timeoutMs: 300000 });
     if (out.ok) {
       logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)`);
     }
@@ -893,7 +893,7 @@ async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {})
     const pyArgs = [pyPath, 'ensure-masters', '--plan-file', tmpPlan];
     if (commit) pyArgs.push('--commit');
     const out = await new Promise((resolve) => {
-      execFile(pyBin, pyArgs, { timeout: 120000, windowsHide: true }, (err, stdout, stderr) => {
+      execFile(pyBin, pyArgs, { timeout: 300000, windowsHide: true }, (err, stdout, stderr) => {
         try {
           resolve(JSON.parse(String(stdout || '').trim()));
         } catch {
@@ -933,6 +933,17 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
       mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true });
     } catch (err) {
       mastersResult = { ok: false, error: err?.message || 'Could not auto-create Samarth masters' };
+    }
+    if (mastersResult && mastersResult.ok === false) {
+      logActivity('SamarthUI', 'warn', `Stopped Samarth import for ${row.bill_no} during master check: ${mastersResult.error || 'unknown error'}`);
+      return {
+        triggered: true,
+        ok: false,
+        format: samarthFormat,
+        error: mastersResult.error || 'Master check failed before import.',
+        masters: mastersResult,
+        popups: mastersResult.popups || [],
+      };
     }
   }
 

@@ -319,23 +319,28 @@ def close_modal_form(target_pid, title_needle, timeout_sec=3.0):
     )
     if quit_btn:
         post_click(quit_btn["hwnd"])
+        deadline = time.time() + timeout_sec
     else:
         bring_to_front(form)
         time.sleep(0.1)
         win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
         win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
-    deadline = time.time() + timeout_sec
+        deadline = time.time() + min(timeout_sec, 0.8)
     while time.time() < deadline:
-        time.sleep(0.25)
+        time.sleep(0.2)
         if get_popups(target_pid):
             return False
         if not find_window_matching(target_pid, title_needle):
             return True
-    # Fallback: SC_CLOSE on system menu if Esc didn't close the dialog
+    # Fallback: SC_CLOSE / WM_CLOSE if Esc didn't close the dialog
     still = find_window_matching(target_pid, title_needle)
     if still and win32gui.GetClassName(still) != "ThunderRT6MDIForm":
         win32api.PostMessage(still, win32con.WM_SYSCOMMAND, win32con.SC_CLOSE, 0)
         time.sleep(0.4)
+        still = find_window_matching(target_pid, title_needle)
+        if still:
+            win32api.PostMessage(still, win32con.WM_CLOSE, 0, 0)
+            time.sleep(0.4)
     return not bool(find_window_matching(target_pid, title_needle))
 
 
@@ -473,6 +478,14 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     if not csv_path or not os.path.isfile(csv_path):
         raise RuntimeError(f"CSV file not found: {csv_path}")
     dismiss_error_popups(target_pid)
+    # Close any leftover Help/modal dialogs before opening Import Purchase Data (prevents VB6 Error 401).
+    for needle in ("Company Master - Help", "Supplier Master - Help", "Item Master - Help Selection"):
+        if find_window_matching(target_pid, needle):
+            close_modal_form(target_pid, needle)
+    if get_popups(target_pid) or any(find_window_matching(target_pid, n) for n in ("Company Master - Help", "Supplier Master - Help", "Item Master - Help Selection")):
+        raise RuntimeError("Close open Samarth modal/popup dialog before importing.")
+    close_modal_form(target_pid, "Item Master")
+    close_modal_form(target_pid, "Company Master")
     mdi = find_mdi(target_pid)
     if mdi:
         bring_to_front(mdi)

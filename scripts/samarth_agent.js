@@ -246,7 +246,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const pyArgs = ['ensure-masters', '--plan-file', tmpPlan];
         if (b.commit === true) pyArgs.push('--commit');
-        const out = await runPython(pyArgs, 120000);
+        const out = await runPython(pyArgs, 300000);
         return sendJson(res, out.ok ? 200 : 409, out);
       } finally {
         try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ }
