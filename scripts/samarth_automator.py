@@ -388,17 +388,18 @@ def inspect_all(target_pid):
 
 
 def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
-    """Open Samarth's 'Supplier Master - Help' (F1), type distributor name, click Find -> Select."""
+    """Open Samarth's 'Supplier Master - Help Selection' (F1), search with % wildcard, and select first match."""
     words = [w for w in str(name_hint or "").upper().replace("&", " ").replace("-", " ").replace(".", " ").split() if w]
     if not words:
         return False
     queries = []
     if len(words) >= 2:
+        queries.append(f"{words[0]}%{words[1]}")
+        queries.append(f"{words[0]}%{words[1][:4]}")
         queries.append(" ".join(words[:2]))
-        if len(words[0]) == 1:
-            queries.append(f"{words[0]}. {words[1]}")
     sig_words = [w for w in words if len(w) >= 3]
     if sig_words:
+        queries.append(f"%{sig_words[0]}")
         queries.append(sig_words[0])
     queries.append(words[0])
     seen_q = set()
@@ -427,43 +428,35 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
         return False
 
     kids = enum_children(popup)
-    search_box = next((k for k in kids if k["cls"] == "ThunderRT6TextBox"), None)
-    find_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
-    quit_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
-    if not search_box or not find_btn:
-        if quit_btn:
-            post_click(quit_btn["hwnd"])
+    boxes = sorted([k for k in kids if k["cls"] == "ThunderRT6TextBox"], key=lambda k: k["left"])
+    lv = next((k for k in kids if k["cls"] == "ListView20WndClass"), None)
+    if not boxes or not lv:
+        close_modal_form(target_pid, "Supplier Master - Help")
         return False
 
+    # Leftmost textbox is Supp Name on Supplier Master - Help Selection
+    search_box = boxes[0]
     for query in queries:
         safe_set_text(search_box["hwnd"], query)
-        time.sleep(0.2)
-        post_click(find_btn["hwnd"])
-        time.sleep(0.8)
-
-        kids_after = enum_children(popup)
-        select_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
-        if select_btn and select_btn["enabled"]:
-            post_click(select_btn["hwnd"])
-            time.sleep(0.6)
+        win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+        win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+        time.sleep(0.6)
+        cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+        if cnt > 0:
+            ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
+            bring_to_front(popup)
+            win32api.SetCursorPos((ll + 80, lt + 26))
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            time.sleep(0.15)
+            win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+            win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+            time.sleep(0.5)
+            if find_window_matching(target_pid, "Supplier Master - Help"):
+                close_modal_form(target_pid, "Supplier Master - Help")
             return True
 
-        # If Select needs a row highlighted first, click the first row in the popup grid
-        pl, pt, pr, pb = win32gui.GetWindowRect(popup)
-        win32api.SetCursorPos((pl + 180, pt + 220))
-        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        time.sleep(0.3)
-        kids_after2 = enum_children(popup)
-        select_btn2 = next((k for k in kids_after2 if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
-        if select_btn2 and select_btn2["enabled"]:
-            post_click(select_btn2["hwnd"])
-            time.sleep(0.6)
-            return True
-
-    if quit_btn:
-        post_click(quit_btn["hwnd"])
-        time.sleep(0.3)
+    close_modal_form(target_pid, "Supplier Master - Help")
     return False
 
 
