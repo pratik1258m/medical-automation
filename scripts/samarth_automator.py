@@ -636,44 +636,57 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
             any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "not found", "invalid", "fail", "cannot", "already"))
             for p in popups
         )
+        # Auto-click "Yes" on "Map ? -> Proceed to Mapping of Item Codes ?"
+        map_prompt = next(
+            (p for p in popups if "proceed to mapping" in " ".join(p.get("texts") or []).lower() or "map" in (p.get("title") or "").lower()),
+            None,
+        )
+        if map_prompt:
+            yes_btn = next((b for b in map_prompt.get("buttons") or [] if b["text"].replace("&", "").strip().upper() == "YES"), None)
+            if yes_btn:
+                post_click(yes_btn["hwnd"])
+                time.sleep(1.5)
+                popups = get_popups(target_pid)
         # Auto-click harmless confirmation/info OK popups (e.g. "Imported successfully")
         if popups and not has_error_popup:
             dismiss_error_popups(target_pid)
             time.sleep(0.3)
             popups = get_popups(target_pid)
         if not popups and not has_error_popup and mdi:
-            # Close modal "Import purchase data" FIRST so VB6 never throws Error 401:
-            # "Can't show non-modal form when modal form is displayed".
-            if close_modal_form(target_pid, "Import purchase data") and not get_popups(target_pid):
-                bring_to_front(mdi)
-                post_menu(mdi, MENU_IDS["map-items"])
-                time.sleep(1.5)
-                map_win = find_window_matching(target_pid, "Map Items")
-                map_screen_opened = bool(map_win)
-                if map_win:
-                    mk = enum_children(map_win)
-                    find_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
-                    if find_btn and find_btn["enabled"]:
-                        post_click(find_btn["hwnd"])
-                        map_find_clicked = True
-                        time.sleep(1.0)
-                        # Dismiss any harmless info popup after Find
-                        p_find = get_popups(target_pid)
-                        if p_find and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_find):
-                            dismiss_error_popups(target_pid)
-                            time.sleep(0.3)
-                    mk2 = enum_children(map_win)
-                    auto_btn = next((k for k in mk2 if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
-                    if auto_btn and auto_btn["enabled"]:
-                        post_click(auto_btn["hwnd"])
-                        auto_mapped = True
-                        time.sleep(1.2)
-                        p_auto = get_popups(target_pid)
-                        if p_auto and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_auto):
-                            dismiss_error_popups(target_pid)
-                            time.sleep(0.3)
+            map_win = find_window_matching(target_pid, "Map Items")
+            if not map_win:
+                # Close modal "Import purchase data" FIRST so VB6 never throws Error 401:
+                # "Can't show non-modal form when modal form is displayed".
+                if close_modal_form(target_pid, "Import purchase data") and not get_popups(target_pid):
+                    bring_to_front(mdi)
+                    post_menu(mdi, MENU_IDS["map-items"])
+                    time.sleep(1.5)
+                    map_win = find_window_matching(target_pid, "Map Items")
+                else:
                     popups = get_popups(target_pid)
-            else:
+            map_screen_opened = bool(map_win)
+            if map_win:
+                mk = enum_children(map_win)
+                auto_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
+                find_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+                if (not auto_btn or not auto_btn["enabled"]) and find_btn and find_btn["enabled"]:
+                    post_click(find_btn["hwnd"])
+                    map_find_clicked = True
+                    time.sleep(1.0)
+                    p_find = get_popups(target_pid)
+                    if p_find and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_find):
+                        dismiss_error_popups(target_pid)
+                        time.sleep(0.3)
+                mk2 = enum_children(map_win)
+                auto_btn = next((k for k in mk2 if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
+                if auto_btn and auto_btn["enabled"]:
+                    post_click(auto_btn["hwnd"])
+                    auto_mapped = True
+                    time.sleep(1.2)
+                    p_auto = get_popups(target_pid)
+                    if p_auto and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_auto):
+                        dismiss_error_popups(target_pid)
+                        time.sleep(0.3)
                 popups = get_popups(target_pid)
 
     return {
@@ -1336,8 +1349,13 @@ def handle_ensure_masters(target_pid, plan, commit=False):
             companies_checked.append({"name": cname, "code": "", "status": "skipped_abbreviation"})
             warnings.append(f"Skipped creating Company Master for abbreviation '{cname}' — add proper company name in Samarth if needed.")
         elif commit:
+            auto_code = not bool((company_by_key.get(ckey) or {}).get("code"))
             ccode = str((company_by_key.get(ckey) or {}).get("code") or "").strip() or gen_company_code(cname)
             res = handle_create_company(target_pid, cname, ccode, commit=True)
+            if not res.get("saved") and auto_code:
+                dismiss_error_popups(target_pid)
+                ccode = gen_company_code(cname)
+                res = handle_create_company(target_pid, cname, ccode, commit=True)
             if res.get("saved"):
                 companies_created += 1
                 company_code_map[ckey] = res["code"]
