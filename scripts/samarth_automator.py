@@ -1491,18 +1491,28 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         select_supplier_via_f1(target_pid, ui["fields"]["supplier_code"]["hwnd"], inferred)
         time.sleep(0.35)
 
-    # 2. Re-read dialog & select format radio button with a real click so VB6 fires Option_Click()
+    # 2. Re-read dialog & select format radio button with a real click + BM_GETCHECK verify
+    bring_to_front(dlg)
+    time.sleep(0.15)
     ui = get_import_fields(dlg)
     label = FORMAT_LABELS[fmt]
     radio = next((r for r in ui["radios"] if r["text"] == label), None)
     if not radio:
         raise RuntimeError(f"Format radio not found: {label}")
-    rl, rt, rr, rb = win32gui.GetWindowRect(radio["hwnd"])
-    bring_to_front(dlg)
-    win32api.SetCursorPos((rl + 12, (rt + rb) // 2))
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-    time.sleep(0.25)
+    BM_GETCHECK = 0x00F0
+    BM_CLICK = 0x00F5
+    for _ in range(3):
+        rl, rt, rr, rb = win32gui.GetWindowRect(radio["hwnd"])
+        win32api.SetCursorPos((rl + 15, (rt + rb) // 2))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.2)
+        if win32api.SendMessage(radio["hwnd"], BM_GETCHECK, 0, 0) == 1:
+            break
+        win32api.PostMessage(radio["hwnd"], BM_CLICK, 0, 0)
+        time.sleep(0.2)
+        if win32api.SendMessage(radio["hwnd"], BM_GETCHECK, 0, 0) == 1:
+            break
     # 3. Clear any popup triggered by prior state before filling path & clicking Check file
     dismiss_error_popups(target_pid)
     safe_set_text(ui["fields"]["file_name"]["hwnd"], csv_path)
