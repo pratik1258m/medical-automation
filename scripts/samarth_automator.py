@@ -763,7 +763,7 @@ def select_category_via_f1(target_pid, form, cat_hwnd):
     return False
 
 
-def handle_create_item(target_pid, desc, item_type, category, manufacturer, company_code, packing, commit=False):
+def handle_create_item(target_pid, desc, item_type, category, manufacturer, company_code, packing, commit=False, bill_rate=0, mrp=0, hsn_code="", igst_per=0, sgst_per=0, cgst_per=0):
     form = find_window_matching(target_pid, "Item Master")
     if not form:
         mdi = find_mdi(target_pid)
@@ -794,11 +794,16 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
         "category_code": near(0, 49),      # Category Code (left, row 3)
         "manufacturer": near(508, 49),     # Manufacturer (right, row 3)
         "company_code": near(0, 116),      # Company Code (left, row 6)
+        "bill_rate": near(0, 162),         # Bill Rate
+        "sales_rate": near(0, 185),        # Sales Rate
+        "mrp": near(0, 208),               # M.R.P.
         "hsn_code": near(703, 64),         # HSN Code (right GST panel)
         "igst_paid": near(704, 113),       # IGST % Paid
         "igst_collect": near(761, 113),    # IGST % Collect
         "sgst_paid": near(704, 136),       # SGST % Paid
         "sgst_collect": near(761, 136),    # SGST % Collect
+        "cgst_paid": near(704, 159),       # CGST % Paid
+        "cgst_collect": near(761, 159),    # CGST % Collect
     }
     item_type_combo = combos[0] if combos else None
     item_type_options = get_combo_items(item_type_combo["hwnd"]) if item_type_combo else []
@@ -835,6 +840,15 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
             safe_set_text(fields["manufacturer"]["hwnd"], manufacturer[:get_max_len(fields["manufacturer"]["hwnd"], 15)])
         if company_code and fields["company_code"]:
             set_vb6_lookup_box(form, fields["company_code"]["hwnd"], company_code[:get_max_len(fields["company_code"]["hwnd"], 6)])
+        if float(bill_rate or 0) > 0 and fields.get("bill_rate"):
+            safe_set_text(fields["bill_rate"]["hwnd"], f"{float(bill_rate):.2f}")
+        if float(mrp or 0) > 0 and fields.get("mrp"):
+            safe_set_text(fields["mrp"]["hwnd"], f"{float(mrp):.2f}")
+        if str(hsn_code or "").strip() and fields.get("hsn_code"):
+            safe_set_text(fields["hsn_code"]["hwnd"], str(hsn_code).strip()[:get_max_len(fields["hsn_code"]["hwnd"], 10)])
+        for fkey, val in (("igst_paid", igst_per), ("igst_collect", igst_per), ("sgst_paid", sgst_per), ("sgst_collect", sgst_per), ("cgst_paid", cgst_per), ("cgst_collect", cgst_per)):
+            if float(val or 0) > 0 and fields.get(fkey):
+                safe_set_text(fields[fkey]["hwnd"], f"{float(val):.2f}")
         time.sleep(0.3)
         popups_now = get_popups(target_pid)
         if popups_now:
@@ -876,15 +890,18 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
 
 LVM_GETITEMCOUNT = 0x1004
 NON_STRENGTH_MODIFIERS = {"cv", "pm", "ds", "sr", "xr", "er", "cr", "mr", "dt", "md", "od", "bd", "forte", "plus", "extra", "max", "ls", "am", "mf", "dp", "h", "a", "m", "d", "o"}
-DOSAGE_WORDS = {"tab", "tabs", "tablet", "tablets", "cap", "caps", "capsule", "capsules", "syp", "syrup", "susp", "suspension", "gel", "cream", "oint", "ointment", "drop", "drops", "inj", "injection", "spray", "lotion", "powder", "sachet", "soln", "solution", "respule", "respules", "inhaler", "rotacap", "rotacaps", "mg", "mcg", "ug", "gm", "g", "ml", "iu", "l", "ip", "bp", "usp"}
+DOSAGE_WORDS = {"tab", "tabs", "tablet", "tablets", "cap", "caps", "capsule", "capsules", "syp", "syrup", "susp", "suspension", "gel", "cream", "oint", "ointment", "drop", "drops", "inj", "injection", "spray", "lotion", "powder", "sachet", "soln", "solution", "respule", "respules", "inhaler", "rotacap", "rotacaps", "mg", "mcg", "ug", "gm", "g", "ml", "iu", "l", "ip", "bp", "usp", "c", "s"}
+NOISE_WORDS = {"big", "small", "no", "repl", "new", "pack", "mrp", "only"}
 
 
 def _parse_med_strict(desc, packing=""):
     import re
-    raw = f"{desc or ''} {packing or ''}".lower()
+    raw = f"{desc or ''} {packing or ''}".lower().replace("'", "")
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
+    # Normalize "10 g" / "30 g" -> "10gm" / "30gm" so "30 G." matches "30GM"
+    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
     vols = sorted(set(f"{float(m.group(1)):g}{m.group(2).lower()}" for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(ml|gm|l)\b", raw)))
-    units = sorted(set(("mcg" if m.group(2).lower() in ("ug", "microgram") else m.group(2).lower()) for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(mcg|ug|microgram|mg|gm|g|ml|iu|l)\b", raw)))
+    units = sorted(set(("mcg" if m.group(2).lower() in ("ug", "microgram") else ("gm" if m.group(2).lower() == "g" else m.group(2).lower())) for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(mcg|ug|microgram|mg|gm|g|ml|iu|l)\b", raw)))
     cleaned = re.sub(r"\(\s*\d+\s*\)", " ", raw)
     cleaned = re.sub(r"\b\d+\s*[*x×]\s*\d+\b", " ", cleaned)
     cleaned = re.sub(r"\b\d+\s*'?\s*s\b", " ", cleaned)
@@ -892,13 +909,13 @@ def _parse_med_strict(desc, packing=""):
     cleaned = re.sub(r"[^a-z0-9.]+", " ", cleaned).strip()
     strengths, words, mods = [], [], []
     for tok in cleaned.split():
-        if tok in DOSAGE_WORDS:
+        if tok in DOSAGE_WORDS or tok in NOISE_WORDS:
             continue
         if re.fullmatch(r"\d+(?:\.\d+)?", tok):
             strengths.append(float(tok))
         else:
             for p in re.findall(r"[a-z]+|\d+(?:\.\d+)?", tok):
-                if p in DOSAGE_WORDS:
+                if p in DOSAGE_WORDS or p in NOISE_WORDS:
                     continue
                 if re.fullmatch(r"\d+(?:\.\d+)?", p):
                     strengths.append(float(p))
@@ -911,8 +928,34 @@ def _parse_med_strict(desc, packing=""):
         "vols": vols,
         "units": units,
         "words": sorted(set(words)),
+        "words_ordered": words,
         "mods": sorted(set(mods)),
     }
+
+
+def _words_close(w1, w2):
+    if w1 == w2:
+        return True
+    if len(w1) >= 6 and len(w2) >= 6 and (w1.startswith(w2[:6]) or w2.startswith(w1[:6])):
+        return True
+    # Allow 1-character spelling difference on >=5-char brand names (e.g. ROGAN vs ROGHAN)
+    if len(w1) >= 5 and len(w2) >= 5 and abs(len(w1) - len(w2)) <= 1:
+        i = j = diffs = 0
+        while i < len(w1) and j < len(w2):
+            if w1[i] == w2[j]:
+                i += 1; j += 1
+            else:
+                diffs += 1
+                if diffs > 1:
+                    return False
+                if len(w1) > len(w2):
+                    i += 1
+                elif len(w2) > len(w1):
+                    j += 1
+                else:
+                    i += 1; j += 1
+        return True
+    return False
 
 
 def item_matches_strictly(csv_desc, csv_packing, samarth_desc, samarth_packing=""):
@@ -930,7 +973,19 @@ def item_matches_strictly(csv_desc, csv_packing, samarth_desc, samarth_packing="
         return False
     if not a["words"] or not b["words"]:
         return False
-    return a["words"] == b["words"]
+    if a["words"] == b["words"]:
+        return True
+    # Smart brand match when strengths/mods/vols/units already match strictly
+    a_lead = a["words_ordered"][0]
+    b_lead = b["words_ordered"][0]
+    if _words_close(a_lead, b_lead):
+        # If both have >=2 words, ensure no conflicting second word unless one is a short form/abbreviated pack/brand suffix
+        if len(a["words_ordered"]) >= 2 and len(b["words_ordered"]) >= 2:
+            if any(_words_close(aw, bw) for aw in a["words_ordered"][1:] for bw in b["words_ordered"][1:]):
+                return True
+        if len(a["words_ordered"]) == 1 or len(b["words_ordered"]) == 1 or a["vols"] == b["vols"]:
+            return True
+    return False
 
 
 def find_company_in_samarth(target_pid, company_name):
@@ -1038,13 +1093,28 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
     win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
     time.sleep(0.6)
     cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-    if cnt <= 0 and parsed["words"]:
-        # Fallback: search first word only, then inspect loaded item strictly
-        safe_set_text(name_box, parsed["words"][0].upper())
+    if cnt <= 0 and parsed["words_ordered"]:
+        # Fallback 1: search first word only
+        lead = parsed["words_ordered"][0].upper()
+        safe_set_text(name_box, lead)
         win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
         win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
         time.sleep(0.6)
         cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+        if cnt <= 0 and len(lead) >= 5:
+            # Fallback 2: toggle F9 (CONTAINING) and search root stem (e.g. JAMBAVA / ROGAN / PHOND)
+            win32api.keybd_event(win32con.VK_F9, 0, 0, 0)
+            win32api.keybd_event(win32con.VK_F9, 0, win32con.KEYEVENTF_KEYUP, 0)
+            time.sleep(0.2)
+            stem = lead[:5] if len(lead) >= 6 else lead[:4]
+            safe_set_text(name_box, stem)
+            win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+            time.sleep(0.6)
+            cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+            query = stem
+        else:
+            query = lead
 
     if cnt <= 0:
         close_modal_form(target_pid, "Item Master - Help Selection")
@@ -1169,6 +1239,12 @@ def handle_ensure_masters(target_pid, plan, commit=False):
                 resolved_ccode,
                 packing,
                 commit=True,
+                bill_rate=it.get("bill_rate") or 0,
+                mrp=it.get("mrp") or 0,
+                hsn_code=it.get("hsn_code") or "",
+                igst_per=it.get("igst_per") or 0,
+                sgst_per=it.get("sgst_per") or 0,
+                cgst_per=it.get("cgst_per") or 0,
             )
             if res.get("saved"):
                 items_created += 1
