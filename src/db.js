@@ -156,6 +156,15 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS samarth_item_cache (
+    item_key TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    packing TEXT NOT NULL DEFAULT '',
+    samarth_code TEXT NOT NULL DEFAULT '',
+    samarth_desc TEXT NOT NULL DEFAULT '',
+    verified_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS purchase_invoices (
     invoice_id TEXT PRIMARY KEY,
     supplier_gstin TEXT NOT NULL DEFAULT '',

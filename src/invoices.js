@@ -909,13 +909,62 @@ async function notifyOwnerOfNewMasters(openwa, plan, out) {
   return { sent: sentCount > 0, sent_count: sentCount };
 }
 
-async function ensureSamarthMastersForInvoice(invoiceId, { commit = true, openwa = null } = {}) {
-  const plan = buildSamarthMasterPlan(invoiceId);
+function samarthCacheKey(desc, packing) {
+  return `${String(desc || '').trim().toUpperCase()}||${String(packing || '').trim().toUpperCase()}`;
+}
+
+function saveSamarthItemCache(itemsResult = [], planItems = []) {
+  const byDesc = new Map((planItems || []).map((it) => [String(it.description || '').trim().toUpperCase(), it]));
+  const upsert = db.prepare(`
+    INSERT INTO samarth_item_cache (item_key, description, packing, samarth_code, samarth_desc, verified_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(item_key) DO UPDATE SET
+      samarth_code = COALESCE(NULLIF(excluded.samarth_code, ''), samarth_item_cache.samarth_code),
+      samarth_desc = COALESCE(NULLIF(excluded.samarth_desc, ''), samarth_item_cache.samarth_desc),
+      verified_at = excluded.verified_at
+  `);
+  const now = nowIstIso();
+  for (const r of itemsResult || []) {
+    if (r.status !== 'exists' && r.status !== 'created') continue;
+    const desc = String(r.description || '').trim().toUpperCase();
+    const pItem = byDesc.get(desc);
+    const packing = String(pItem?.packing || '').trim().toUpperCase();
+    if (!desc) continue;
+    upsert.run(samarthCacheKey(desc, packing), desc, packing, String(r.samarth_code || ''), String(r.samarth_desc || desc), now);
+  }
+}
+
+async function ensureSamarthMastersForInvoice(invoiceId, { commit = true, openwa = null, forceRecheck = false } = {}) {
+  const fullPlan = buildSamarthMasterPlan(invoiceId);
+  let plan = fullPlan;
+  let cachedCount = 0;
+  if (!forceRecheck) {
+    const cachedRows = new Map(
+      db.prepare('SELECT item_key, samarth_code, samarth_desc FROM samarth_item_cache').all().map((r) => [r.item_key, r])
+    );
+    const uncached = [];
+    for (const it of fullPlan.items || []) {
+      const hit = cachedRows.get(samarthCacheKey(it.description, it.packing));
+      if (hit) cachedCount += 1;
+      else uncached.push(it);
+    }
+    if (!uncached.length) {
+      logActivity('SamarthUI', 'success', `Masters check for ${fullPlan.bill_no}: all ${cachedCount} item(s) already verified in cache (0 created)`);
+      return { ok: true, action: 'ensure-masters', cached: cachedCount, companies_created: 0, items_created: 0, companies: [], items: [], warnings: [], popups: [] };
+    }
+    const neededCos = new Set(uncached.map((u) => String(u.company_name || '').trim().toUpperCase()));
+    plan = {
+      ...fullPlan,
+      companies: (fullPlan.companies || []).filter((c) => neededCos.has(String(c.name || '').trim().toUpperCase())),
+      items: uncached,
+    };
+  }
   const agent = getSamarthAgentConfig();
   if (agent.url) {
     const out = await callSamarthAgent('/samarth/ensure-masters', { body: { plan, commit }, timeoutMs: 300000 });
     if (out.ok) {
-      logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)`);
+      saveSamarthItemCache(out.items, plan.items);
+      logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)${cachedCount ? ` (${cachedCount} cached)` : ''}`);
       if (commit) await notifyOwnerOfNewMasters(openwa, plan, out);
     }
     return out;
