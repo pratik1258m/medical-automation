@@ -869,6 +869,8 @@ async function callSamarthAgent(agentPath, { method = 'POST', body = null, timeo
   }
 }
 
+const MASTER_ALERT_EXTRA_PHONES = ['917208726959'];
+
 async function notifyOwnerOfNewMasters(openwa, plan, out) {
   if (!out || !out.ok) return { sent: false };
   const coList = (out.companies || []).filter((c) => c.status === 'created');
@@ -876,8 +878,11 @@ async function notifyOwnerOfNewMasters(openwa, plan, out) {
   if (!coList.length && !itList.length) return { sent: false };
   if (!openwa || !openwa.isLive()) return { sent: false, reason: 'WhatsApp offline' };
   const profile = getProfile(true);
-  const ownerWa = normalizePhone(profile.owner_whatsapp || '');
-  if (!ownerWa) return { sent: false, reason: 'No owner_whatsapp' };
+  const recipients = Array.from(new Set([
+    normalizePhone(profile.owner_whatsapp || ''),
+    ...MASTER_ALERT_EXTRA_PHONES.map((p) => normalizePhone(p)),
+  ].filter(Boolean)));
+  if (!recipients.length) return { sent: false, reason: 'No recipients' };
 
   const lines = [
     `*New Samarth Master(s) Created*`,
@@ -891,13 +896,17 @@ async function notifyOwnerOfNewMasters(openwa, plan, out) {
     lines.push('', `*Item Master (${itList.length}):*`);
     for (const i of itList.slice(0, 15)) lines.push(`• ${i.description}${i.company_code ? ` [${i.company_code}]` : ''}`);
   }
-  try {
-    await openwa.sendText(toChatId(ownerWa), lines.join('\n'));
-    return { sent: true };
-  } catch (err) {
-    logActivity('OpenWA', 'warn', `Failed to send new master alert for ${plan.bill_no}: ${err.message}`);
-    return { sent: false, error: err.message };
+  const body = lines.join('\n');
+  let sentCount = 0;
+  for (const phone of recipients) {
+    try {
+      await openwa.sendText(toChatId(phone), body);
+      sentCount += 1;
+    } catch (err) {
+      logActivity('OpenWA', 'warn', `Failed to send new master alert to ${phone} for ${plan.bill_no}: ${err.message}`);
+    }
   }
+  return { sent: sentCount > 0, sent_count: sentCount };
 }
 
 async function ensureSamarthMastersForInvoice(invoiceId, { commit = true, openwa = null } = {}) {
