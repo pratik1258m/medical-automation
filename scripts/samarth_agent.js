@@ -45,7 +45,7 @@ const PY_BIN = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\pyth
 
 const DIAG_PATH = path.join(ROOT_DIR, 'scripts', 'samarth_diag.py');
 const MODALS_PATH = path.join(ROOT_DIR, 'scripts', 'samarth_modals.py');
-const DIAG_SCRIPTS = { map: DIAG_PATH, grid: DIAG_PATH, windows: DIAG_PATH, modals: MODALS_PATH, cleanup: DIAG_PATH, app: DIAG_PATH, mdi: DIAG_PATH, bills: DIAG_PATH, banner: DIAG_PATH };
+const DIAG_SCRIPTS = { map: DIAG_PATH, grid: DIAG_PATH, windows: DIAG_PATH, modals: MODALS_PATH, cleanup: DIAG_PATH, app: DIAG_PATH, mdi: DIAG_PATH, bills: DIAG_PATH, banner: DIAG_PATH, layout: DIAG_PATH };
 
 function runPythonFile(scriptPath, args, timeout = 60000, missingMsg = 'Python script not found on client PC.') {
   return new Promise((resolve) => {
@@ -362,22 +362,33 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
 
     if (req.method === 'POST' && p === '/samarth/ui/map-unmapped') {
       // Re-run ONLY the item-mapping step for a bill that is already imported into
-      // Samarth. The Python side opens Map Items, clicks Find (driving the modal bill
-      // picker), runs AUTO Map, then manually maps whatever is left.
+      // Samarth. The Python side opens Map Items, loads the bill, runs AUTO Map,
+      // creates missing masters, runs AUTO Map again, then manually maps what is left.
       const pyArgs = ['map-unmapped'];
+      if (String(b.bill_no || '').trim()) pyArgs.push('--bill-no', String(b.bill_no).trim());
       if (b.commit === true) pyArgs.push('--commit');
+      let tmpPlan = '';
+      if (b.plan) {
+        tmpPlan = path.join(ROOT_DIR, 'data', `.map-plan-${process.pid}-${Date.now()}.json`);
+        fs.writeFileSync(tmpPlan, JSON.stringify(b.plan), 'utf8');
+        pyArgs.push('--plan-file', tmpPlan);
+      }
       const outFile = path.join(ROOT_DIR, 'data', `.map-unmapped-${process.pid}-${Date.now()}.json`);
-      let out = await runPythonFile(PY_PATH, [...pyArgs, '--out', outFile], 180000,
-        'Python samarth_automator.py not found on client PC.');
       try {
-        if (fs.existsSync(outFile)) {
-          const parsed = JSON.parse(fs.readFileSync(outFile, 'utf8'));
-          out = { ...out, ...parsed };
-        }
-      } catch { /* keep stdout-parsed result */ }
-      try { fs.unlinkSync(outFile); } catch { /* ignore */ }
-      const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
-      return sendJson(res, status, { triggered: true, ...out });
+        let out = await runPythonFile(PY_PATH, [...pyArgs, '--out', outFile], tmpPlan ? 300000 : 180000,
+          'Python samarth_automator.py not found on client PC.');
+        try {
+          if (fs.existsSync(outFile)) {
+            const parsed = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+            out = { ...out, ...parsed };
+          }
+        } catch { /* keep stdout-parsed result */ }
+        const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
+        return sendJson(res, status, { triggered: true, ...out });
+      } finally {
+        if (tmpPlan) { try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ } }
+        try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+      }
     }
 
     return sendJson(res, 404, { ok: false, error: 'Unknown agent route' });

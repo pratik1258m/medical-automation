@@ -740,6 +740,9 @@
               <div x-text="'Exported to: ' + inv.exported_csv_path"></div>
               <div x-show="inv.status === 'Exported'" class="text-amber-700 font-medium">CSV exported — click <strong>Import into Samarth</strong>, then finish <code>AUTO Map → Update Inward</code>.</div>
               <div x-show="inv.status === 'Imported'" class="text-emerald-700 font-semibold">Imported into Samarth — open <strong>Map Items</strong> (<code>Find → AUTO Map → Update Inward</code>) to finalize stock.</div>
+              <div x-show="mapStatus[inv.invoice_id]" class="font-semibold"
+                :class="mapStatus[inv.invoice_id]?.incomplete ? 'text-amber-700' : 'text-emerald-700'"
+                x-text="mapLabel(mapStatus[inv.invoice_id])"></div>
             </div>
             <div class="flex flex-wrap gap-2 ml-auto">
               <button type="button" x-show="inv.status === 'Pending' || inv.status === 'Skipped'" class="btn b-coral"
@@ -753,6 +756,10 @@
               <button type="button" x-show="inv.status === 'Imported'" class="btn b-main"
                 :disabled="busy.invActionId === inv.invoice_id" @click="openSamarthMapItems(inv.invoice_id)"
                 x-text="busy.invActionId === inv.invoice_id ? 'Opening…' : 'Open Map Items'">
+              </button>
+              <button type="button" x-show="inv.status === 'Imported'" class="btn b-line"
+                :disabled="busy.invActionId === inv.invoice_id" @click="rerunSamarthMapping(inv)"
+                x-text="busy.invActionId === inv.invoice_id ? 'Mapping…' : 'Re-run mapping'">
               </button>
               <button type="button" class="btn b-line"
                 :disabled="busy.invActionId === inv.invoice_id" @click="toggleMasterPlan(inv)"
@@ -1108,6 +1115,7 @@
         invSearch: '',
         invSupplier: '',
         masterPlans: {},
+        mapStatus: {},
         profile: {}, health: { counts: {}, openwa: {} }, approvals: [], poLogs: [], poDrafts: [], distributors: [], offers: [], mappings: [], invoices: [], logs: [],
         newOffer: { distributor_name: '', medicine_name: '', ptr_rate: '', td_pct: '', cd_pct: '', scheme: '', available_qty: '', in_stock: '1' },
         newDist: { distributor_name: '', whatsapp_number: '', email: '', gstin: '', payment_terms: 'Net 30 Days', min_order_inr: 0 },
@@ -1627,6 +1635,7 @@
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: JSON.stringify({ force }) });
             const ui = r.samarth_ui || {};
+            this.recordMapStatus(id, ui);
             const m = ui.masters || {};
             const mNote = (m.companies_created || m.items_created) ? ` (Auto-created ${m.companies_created || 0} company, ${m.items_created || 0} item master)` : '';
             const popupText = Array.isArray(ui.popups) && ui.popups.length
@@ -1662,6 +1671,7 @@
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-import', { method: 'POST', body: JSON.stringify({ commit: true }) });
             const ui = r.samarth_ui || {};
+            this.recordMapStatus(inv.invoice_id, ui);
             const m = ui.masters || {};
             const mNote = (m.companies_created || m.items_created) ? ` (Auto-created ${m.companies_created || 0} company, ${m.items_created || 0} item master)` : '';
             const popupText = Array.isArray(ui.popups) && ui.popups.length
@@ -1697,6 +1707,49 @@
           try {
             const r = await this.api('/api/samarth/ui/open', { method: 'POST', body: JSON.stringify({ screen: 'map-items' }) });
             this.say(r.ok ? 'Opened Map Items in GST Retail Chemist (click Find → AUTO Map → Update Inward).' : (r.error || 'Could not open Map Items'), r.ok ? 'success' : 'error');
+          } finally { this.busy.invActionId = ''; }
+        },
+        // Remember the mapping counts returned by the last Samarth run so the
+        // invoice card can show "Mapped 5/5 ✓" vs "⚠ 1 unmapped".
+        recordMapStatus(id, ui) {
+          if (!ui || (ui.map_screen_opened === undefined && ui.unmapped_remaining === undefined && ui.auto_mapped === undefined && ui.mapping_incomplete === undefined)) return;
+          const autoCount = typeof ui.auto_mapped === 'number' ? ui.auto_mapped : null;
+          const manualCount = typeof ui.manual_mapped === 'number' ? ui.manual_mapped : null;
+          const unmapped = typeof ui.unmapped_remaining === 'number' ? ui.unmapped_remaining : null;
+          const mapped = (autoCount !== null || manualCount !== null) ? (autoCount || 0) + (manualCount || 0) : null;
+          this.mapStatus = {
+            ...this.mapStatus,
+            [id]: {
+              opened: Boolean(ui.map_screen_opened),
+              mapped,
+              unmapped,
+              total: mapped !== null && unmapped !== null ? mapped + unmapped : null,
+              incomplete: Boolean(ui.mapping_incomplete) || unmapped > 0 || ui.map_screen_opened === false,
+            },
+          };
+        },
+        mapLabel(s) {
+          if (!s) return '';
+          if (s.unmapped > 0) return '⚠ ' + s.unmapped + ' unmapped';
+          if (s.total !== null && s.total !== undefined) return 'Mapped ' + s.mapped + '/' + s.total + ' ✓';
+          if (s.mapped !== null && s.mapped !== undefined) return 'Mapped ' + s.mapped + ' ✓';
+          return s.opened ? 'Map Items opened ✓' : '⚠ mapping did not run';
+        },
+        async rerunSamarthMapping(inv) {
+          if (this.busy.invActionId) { this.say('Another Samarth action is already running — please wait.', 'info'); return; }
+          if (!window.confirm(`Re-run item mapping for Bill ${inv.bill_no} on the Samarth Map Items screen?`)) return;
+          this.busy.invActionId = inv.invoice_id;
+          try {
+            const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-map', { method: 'POST', body: JSON.stringify({}) });
+            if (!r.partial) this.recordMapStatus(inv.invoice_id, r.mapping || r.samarth_ui || {});
+            if (r.partial) {
+              this.say(r.next_step || 'Map Items screen opened — click Find → AUTO Map → Update Inward in Samarth.', r.ok ? 'info' : 'error');
+            } else if (r.mapping_incomplete) {
+              this.say(r.next_step || 'Mapping is still incomplete — map the remaining rows in Samarth, then re-run mapping.', 'warn');
+            } else if (r.ok) {
+              this.say(r.next_step || 'Item mapping finished in Samarth.', 'success');
+            }
+            await this.loadInvoices();
           } finally { this.busy.invActionId = ''; }
         },
         async toggleMasterPlan(inv) {

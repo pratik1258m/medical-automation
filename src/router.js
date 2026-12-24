@@ -27,6 +27,8 @@ const {
   approveAndExportInvoice,
   resolveDistributorForInvoice,
   callSamarthAgent,
+  isSamarthAgentConnError,
+  logSamarthMappingResult,
   ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
@@ -567,8 +569,100 @@ function createRequestHandler({ openwa }) {
         return sendJson(res, status, {
           ok: Boolean(out.ok),
           error: errMsg || undefined,
+          // True when the bill IS in Samarth but Find → AUTO Map did not finish
+          // (map screen never opened, or unmapped rows remain). The invoice stays
+          // Imported either way — this flag only tells the panel to nag.
+          mapping_incomplete: Boolean(out.mapping_incomplete),
           samarth_ui: out,
           invoice: freshRow ? formatInvoiceRowForApi(freshRow) : null,
+        });
+      }
+
+      // Re-run ONLY the Map Items mapping step (Find → AUTO Map) for a bill that is
+      // already in Samarth — never a full re-import. Tries the client agent's
+      // dedicated /samarth/ui/map-unmapped first; if the deployed agent does not
+      // know that route yet, it falls back to opening the Map Items screen and
+      // reports partial: true so the operator can finish by hand.
+      if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/samarth-map')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/samarth-map'.length));
+        const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+        if (!row) return sendJson(res, 404, { ok: false, error: 'Invoice not found', code: 'NOT_FOUND' });
+        if (row.status !== 'Imported' && row.status !== 'Exported') {
+          return sendJson(res, 409, {
+            ok: false,
+            error: `Re-run mapping needs the bill inside Samarth first (current status: ${row.status}). Import it, then retry.`,
+            code: 'INVALID_STATUS',
+            invoice: formatInvoiceRowForApi(row),
+          });
+        }
+        await readJsonBody(req); // body is optional ({ force }) — consume it either way
+        const agentUrl = String(process.env.SAMARTH_AGENT_URL || '').trim().replace(/\/+$/, '');
+        if (!agentUrl) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'Re-run mapping requires SAMARTH_AGENT_URL (the client PC Samarth agent).',
+            code: 'AGENT_REQUIRED',
+            invoice: formatInvoiceRowForApi(row),
+          });
+        }
+        logActivity('SamarthUI', 'info', `Re-run Samarth mapping requested for ${row.bill_no} (${row.supplier_name}) from the admin panel`);
+        const rerunPlan = buildSamarthMasterPlan(invoiceId);
+        const mapOut = await callSamarthAgent('/samarth/ui/map-unmapped', {
+          body: {
+            invoice_id: invoiceId,
+            bill_no: row.bill_no,
+            supplier_name: String(row.supplier_name || ''),
+            plan: rerunPlan,
+            commit: true,
+          },
+          // Mapping can OCR the grid, create missing masters, and drive Manual Map.
+          timeoutMs: 300000,
+        });
+        const routeMissing = Boolean(mapOut && mapOut.ok === false && /unknown.*(route|path)|no such route|not (yet )?(implemented|supported)/i.test(String(mapOut.error || '')));
+        const freshRow = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+
+        if (!routeMissing) {
+          if (mapOut && mapOut.ok) {
+            const summary = logSamarthMappingResult(row.bill_no, mapOut, { invoiceId, imported: true });
+            return sendJson(res, 200, {
+              ok: true,
+              partial: false,
+              mapping_incomplete: Boolean(summary ? summary.incomplete : mapOut.unmapped_remaining > 0),
+              mapping: summary ? summary.meta : null,
+              next_step: 'Review the Map Items screen and click Update Inward to apply stock.',
+              samarth_ui: mapOut,
+              invoice: formatInvoiceRowForApi(freshRow),
+            });
+          }
+          const errMsg = mapOut?.error || 'Mapping run failed on the client PC.';
+          logActivity('SamarthUI', isSamarthAgentConnError(errMsg) ? 'error' : 'warn', `Could not re-run Samarth mapping for ${row.bill_no}: ${errMsg}`);
+          const status = /not running|open|dialog/i.test(String(errMsg)) ? 409 : 500;
+          return sendJson(res, status, {
+            ok: false,
+            partial: false,
+            error: errMsg,
+            invoice: formatInvoiceRowForApi(freshRow),
+          });
+        }
+
+        // Older client agent: no /samarth/ui/map-unmapped route — open Map Items only.
+        const openOut = await callSamarthAgent('/samarth/ui/open', { body: { screen: 'map-items' }, timeoutMs: 35000 });
+        const opened = Boolean(openOut && openOut.ok);
+        if (opened) {
+          logActivity('SamarthUI', 'info', `Opened Map Items for ${row.bill_no} (client agent has no mapping action yet — finish Find → AUTO Map → Update Inward by hand)`);
+        } else {
+          const errMsg = openOut?.error || 'Could not open Map Items.';
+          logActivity('SamarthUI', isSamarthAgentConnError(errMsg) ? 'error' : 'warn', `Could not open Map Items for ${row.bill_no}: ${errMsg}`);
+        }
+        return sendJson(res, opened ? 200 : (/not running|open|dialog/i.test(String(openOut?.error || '')) ? 409 : 500), {
+          ok: opened,
+          partial: true,
+          map_screen_opened: opened,
+          next_step: opened
+            ? 'Map Items screen is open in Samarth. Click Find → AUTO Map, map any remaining rows, then Update Inward. The client agent does not expose /samarth/ui/map-unmapped yet, so AUTO Map could not be clicked automatically.'
+            : 'Map Items screen could not be opened — check that GST Retail Chemist is running on the client PC, then retry.',
+          error: opened ? undefined : (openOut?.error || 'Could not open Map Items.'),
+          invoice: formatInvoiceRowForApi(freshRow),
         });
       }
 

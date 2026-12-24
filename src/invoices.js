@@ -891,8 +891,8 @@ function formatSamarthMapStatus(status) {
   if (typeof status === 'object') {
     const unmapped = status.unmapped !== undefined ? status.unmapped : status.unmapped_remaining;
     const parts = [];
-    if (status.mapped !== undefined) parts.push(`Mapped=${status.mapped}`);
-    if (unmapped !== undefined) parts.push(`Un-Mapped=${unmapped}`);
+    if (status.mapped !== undefined && status.mapped !== null) parts.push(`Mapped=${status.mapped}`);
+    if (unmapped !== undefined && unmapped !== null) parts.push(`Un-Mapped=${unmapped}`);
     return parts.join(', ');
   }
   return String(status);
@@ -929,7 +929,7 @@ function summarizeSamarthMapping(billNo, ui = {}) {
   if (ui.map_error) parts.push(`map_error=${ui.map_error}`);
 
   if (!mapOpen) reasons.push('Map Items screen did not open — AUTO Map skipped');
-  if (ui.map_find_clicked === false && mapOpen) reasons.push('Find was not clicked');
+  // Find is not required when the "Map ?" Yes prompt already opened the bill in Map Items.
   if (unmapped !== null && unmapped > 0) reasons.push(`${unmapped} unmapped row(s) ${mapOpen ? 'remaining' : 'may remain'}`);
   if (ui.map_error) reasons.push(String(ui.map_error));
 
@@ -1165,11 +1165,17 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
       timeoutMs: masterPlan ? 300000 : 65000,
     });
     if (samarthUi && !('triggered' in samarthUi)) samarthUi.triggered = true;
-    if (commit && samarthUi?.masters?.ok) {
+    if (commit && samarthUi?.masters) {
       mastersResult = samarthUi.masters;
-      saveSamarthItemCache(mastersResult.items, masterPlan?.items || []);
-      logActivity('SamarthUI', 'success', `Masters check for ${row.bill_no}: created ${mastersResult.companies_created || 0} company, ${mastersResult.items_created || 0} item master(s) (unmapped-only)`);
-      await notifyOwnerOfNewMasters(openwa, masterPlan, mastersResult);
+      if (mastersResult.ok) {
+        saveSamarthItemCache(mastersResult.items, masterPlan?.items || []);
+        logActivity('SamarthUI', 'success', `Masters check for ${row.bill_no}: created ${mastersResult.companies_created || 0} company, ${mastersResult.items_created || 0} item master(s) (unmapped-only)`);
+        await notifyOwnerOfNewMasters(openwa, masterPlan, mastersResult);
+      } else {
+        logActivity('SamarthUI', 'warn', `Masters check for ${row.bill_no} did not run: ${mastersResult.error || 'unknown error'}`);
+      }
+    } else if (commit && masterPlan) {
+      logActivity('SamarthUI', 'warn', `Masters check for ${row.bill_no} returned no result (unmapped-only step skipped).`);
     }
   } else {
     const csvPath = csvPathOverride || (row.exported_csv_path && fs.existsSync(row.exported_csv_path) ? row.exported_csv_path : '');
@@ -1639,6 +1645,12 @@ function buildSamarthMasterPlan(invoiceId) {
     ? 'CGMktg'
     : 'Samarth';
   const items = JSON.parse(row.items_json || '[]');
+  const cacheByKey = new Map();
+  try {
+    for (const cr of db.prepare('SELECT item_key, samarth_code, samarth_desc FROM samarth_item_cache').all()) {
+      cacheByKey.set(cr.item_key, cr);
+    }
+  } catch { /* table optional in older dbs */ }
   const usedCodes = new Set();
   const companyMap = new Map();
 
@@ -1658,10 +1670,15 @@ function buildSamarthMasterPlan(invoiceId) {
       ? round2(Number(it.sgst_per || 0) + Number(it.cgst_per || 0))
       : round2(Number(it.igst_per || 0) || (Number(it.sgst_per || 0) + Number(it.cgst_per || 0)));
 
+    const descUpper = String(it.item_description || '').trim().toUpperCase();
+    const packUpper = String(it.packing || '').trim().toUpperCase();
+    const cacheHit = cacheByKey.get(samarthCacheKey(descUpper, packUpper));
+
     return {
       sr_no: it.sr_no,
-      description: String(it.item_description || '').trim().toUpperCase(),
-      packing: String(it.packing || '').trim().toUpperCase(),
+      supplier_item_code: String(it.item_code || '').trim(),
+      description: descUpper,
+      packing: packUpper,
       item_type: itemType,
       category: itemType === 'G - General' ? 'GENERAL' : 'ETHICAL',
       manufacturer: String(it.manf || comp.manufacturer || comp.name.slice(0, 6)).trim().toUpperCase(),
@@ -1676,7 +1693,9 @@ function buildSamarthMasterPlan(invoiceId) {
       samarth_item_code: it.samarth_item_code || '',
       samarth_medicine_name: it.samarth_medicine_name || '',
       samarth_match_score: Number(it.samarth_match_score || 0),
-      needs_master_hint: !it.samarth_item_code && !it.samarth_medicine_name,
+      cached_samarth_code: String(cacheHit?.samarth_code || '').trim(),
+      cached_samarth_desc: String(cacheHit?.samarth_desc || '').trim(),
+      needs_master_hint: !it.samarth_item_code && !it.samarth_medicine_name && !cacheHit?.samarth_code,
     };
   });
   itemPlans.sort((a, b) => Number(b.needs_master_hint) - Number(a.needs_master_hint));

@@ -207,7 +207,7 @@ def find_window_matching(target_pid, needle):
     mdi = find_mdi(target_pid)
     if mdi:
         for c in enum_children(mdi):
-            if c["cls"] == "ThunderRT6FormDC" and needle_l in (c["text"] or "").lower():
+            if c["cls"] in ("ThunderRT6FormDC", "ThunderRT6Form") and needle_l in (c["text"] or "").lower():
                 return c["hwnd"]
     return 0
 
@@ -409,6 +409,19 @@ def bring_to_front(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
         else:
             win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        # Windows can refuse SetForegroundWindow when another app has focus.
+        # Brief topmost raise makes the window visible and clickable in all cases.
+        try:
+            win32gui.SetWindowPos(
+                hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW,
+            )
+            win32gui.SetWindowPos(
+                hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
+                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE,
+            )
+        except Exception:
+            pass
         win32gui.SetForegroundWindow(hwnd)
     except Exception:
         pass
@@ -624,6 +637,25 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
     return False
 
 
+FATAL_POPUP_TOKENS = (
+    "type mismatch", "run-time error", "runtime error", "overflow",
+    "subscript", "object variable", "error", "not found", "invalid",
+    "fail", "cannot", "already", "blank",
+)
+
+
+def _is_fatal_popup(popup):
+    txt = (" ".join(popup.get("texts") or []) + " " + str(popup.get("title") or "")).lower()
+    is_401 = "error '401'" in txt or "non-modal form" in txt
+    if is_401:
+        return False
+    if "no item" in txt or "0 item" in txt or "mapped" in txt or "imported" in txt:
+        # Harmless Samarth status/completion dialogs ("Imported successfully", etc.)
+        if not any(t in txt for t in ("run-time error", "runtime error", "type mismatch", "overflow", "subscript")):
+            return False
+    return any(tok in txt for tok in FATAL_POPUP_TOKENS)
+
+
 def dismiss_error_popups(target_pid):
     """Only auto-dismiss harmless info popups; leave fatal VB6 runtime errors alone so Samarth never exits.
 
@@ -640,46 +672,25 @@ def dismiss_error_popups(target_pid):
             continue
         ok_btn = next((b for b in p["buttons"] if b["text"].replace("&", "").strip().upper() in ("OK", "CLOSE")), None)
         if ok_btn:
-            post_click(ok_btn["hwnd"])
-            closed += 1
-            time.sleep(0.25)
+            if _accept_dialog_button(p["hwnd"], ok_btn):
+                closed += 1
+            time.sleep(0.2)
     return closed
 
 
 def ocr_window_words(hwnd):
-    """Capture a window rect and return OCR words [{text, x, y, w, h}] using built-in Windows.Media.Ocr."""
-    import subprocess, os
-    l, t, r, b = win32gui.GetWindowRect(hwnd)
-    w, h = max(10, r - l), max(10, b - t)
-    ps = f"""
-Add-Type -AssemblyName System.Drawing,System.Runtime.WindowsRuntime
-[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
-[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
-[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
-[Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
-$tmp = [System.IO.Path]::Combine($env:TEMP, "samarth_ocr_{os.getpid()}.png")
-$bmp = New-Object System.Drawing.Bitmap({w}, {h})
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen({l}, {t}, 0, 0, $bmp.Size)
-$bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $bmp.Dispose()
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
-function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); $tk.Wait(); $tk.Result }}
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$sbmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("en-US"))
-$res = Await ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
-$words = $res.Lines | ForEach-Object {{ $_.Words }} | ForEach-Object {{ @{{ text=$_.Text; x=[int]($_.BoundingRect.X)+{l}; y=[int]($_.BoundingRect.Y)+{t}; w=[int]$_.BoundingRect.Width; h=[int]$_.BoundingRect.Height }} }}
-@{{ words=@($words) }} | ConvertTo-Json -Depth 3 -Compress
-"""
+    """Capture a window rect (brought to front & screen-clamped) and return OCR words."""
     try:
-        proc = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=15, creationflags=0x08000000)
-        data = json.loads((proc.stdout or "").strip() or "{}")
-        return data.get("words") or []
+        bring_to_front(hwnd)
+        time.sleep(0.08)
+        l, t, r, b = win32gui.GetWindowRect(hwnd)
+        return ocr_screen_rect(l, t, r, b)
     except Exception:
         return []
+
+
+_LAST_OCR_ERR = ""
+_OCR_SEQ = 0
 
 
 def ocr_screen_rect(l, t, r, b, timeout=20):
@@ -690,41 +701,105 @@ def ocr_screen_rect(l, t, r, b, timeout=20):
     yields NO words for a negative source X (no exception, just []). Whole-form OCR
     must therefore go through this clamped helper.
     """
-    import subprocess, os
+    import base64, subprocess, os, tempfile
+    global _LAST_OCR_ERR, _OCR_SEQ
+    _LAST_OCR_ERR = ""
+    _OCR_SEQ += 1
     sw = win32api.GetSystemMetrics(0)
     sh = win32api.GetSystemMetrics(1)
     l2, t2 = max(0, int(l)), max(0, int(t))
     r2, b2 = min(sw, int(r)), min(sh, int(b))
     w, h = max(10, r2 - l2), max(10, b2 - t2)
+    tag = f"{os.getpid()}_{_OCR_SEQ}"
+    tmp_png = os.path.join(tempfile.gettempdir(), f"samarth_ocr_{tag}.png")
+    out_json = os.path.join(tempfile.gettempdir(), f"samarth_ocr_{tag}.json")
     ps = f"""
-Add-Type -AssemblyName System.Drawing,System.Runtime.WindowsRuntime
-[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
-[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
-[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
-[Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
-$tmp = [System.IO.Path]::Combine($env:TEMP, "samarth_ocr_rect_{os.getpid()}.png")
-$bmp = New-Object System.Drawing.Bitmap({w}, {h})
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen({l2}, {t2}, 0, 0, $bmp.Size)
-$bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $bmp.Dispose()
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
-function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); $tk.Wait(); $tk.Result }}
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$sbmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("en-US"))
-$res = Await ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
-$words = $res.Lines | ForEach-Object {{ $_.Words }} | ForEach-Object {{ @{{ text=$_.Text; x=[int]($_.BoundingRect.X)+{l2}; y=[int]($_.BoundingRect.Y)+{t2}; w=[int]$_.BoundingRect.Width; h=[int]$_.BoundingRect.Height }} }}
-@{{ words=@($words) }} | ConvertTo-Json -Depth 3 -Compress
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$tmp = '{tmp_png.replace("'", "''")}'
+$out = '{out_json.replace("'", "''")}'
+$stage = 'init'
+try {{
+  $stage = 'asm'
+  Add-Type -AssemblyName System.Drawing,System.Runtime.WindowsRuntime
+  [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  $stage = 'capture'
+  $bmp = New-Object System.Drawing.Bitmap({w}, {h})
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen({l2}, {t2}, 0, 0, $bmp.Size)
+  $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose()
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
+  function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); $tk.Wait(); $tk.Result }}
+  $stage = 'open'
+  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
+  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  try {{
+    $stage = 'decode'
+    $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $sbmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $stage = 'ocr'
+    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("en-US"))
+    $res = Await ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+    $words = @()
+    if ($res -and $res.Lines) {{
+      foreach ($ln in $res.Lines) {{
+        foreach ($wd in $ln.Words) {{
+          $words += @{{ text=$wd.Text; x=[int]($wd.BoundingRect.X)+{l2}; y=[int]($wd.BoundingRect.Y)+{t2}; w=[int]$wd.BoundingRect.Width; h=[int]$wd.BoundingRect.Height }}
+        }}
+      }}
+    }}
+    $stage = 'write'
+    $json = (@{{ words=@($words) }} | ConvertTo-Json -Depth 3 -Compress)
+    [System.IO.File]::WriteAllText($out, $json, [System.Text.Encoding]::UTF8)
+  }} finally {{
+    if ($stream) {{ $stream.Dispose() }}
+  }}
+}} catch {{
+  $errJson = (@{{ err="${{stage}}: $($_.Exception.Message)" }} | ConvertTo-Json -Compress)
+  [System.IO.File]::WriteAllText($out, $errJson, [System.Text.Encoding]::UTF8)
+  exit 1
+}} finally {{
+  Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+}}
 """
+    enc = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
     try:
-        proc = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=timeout, creationflags=0x08000000)
-        data = json.loads((proc.stdout or "").strip() or "{}")
-        return data.get("words") or []
-    except Exception:
+        proc = subprocess.run(["powershell.exe", "-NoProfile", "-EncodedCommand", enc], capture_output=True, text=True, timeout=timeout, creationflags=0x08000000)
+        raw_out = ""
+        if os.path.isfile(out_json):
+            with open(out_json, "r", encoding="utf-8-sig") as fh:
+                raw_out = fh.read().strip()
+        if not raw_out:
+            raw_out = (proc.stdout or "").strip()
+        if not raw_out:
+            _LAST_OCR_ERR = f"rc={proc.returncode} no_file_no_stdout stderr={(proc.stderr or '').strip()[:250]}"
+            return []
+        data = json.loads(raw_out)
+        if data.get("err"):
+            _LAST_OCR_ERR = f"ps_err={data.get('err')}"
+            return []
+        words = data.get("words") or []
+        if not words:
+            _LAST_OCR_ERR = f"rc={proc.returncode} zero_words out={raw_out[:120]}"
+        return words
+    except Exception as exc:
+        _LAST_OCR_ERR = f"exc={exc}"
         return []
+    finally:
+        try:
+            if os.path.isfile(out_json):
+                os.remove(out_json)
+        except Exception:
+            pass
+        try:
+            if os.path.isfile(tmp_png):
+                os.remove(tmp_png)
+        except Exception:
+            pass
 
 
 def _parse_map_banner(blob):
@@ -732,7 +807,8 @@ def _parse_map_banner(blob):
     mapped_v = None
     unmapped_v = None
     text = str(blob or "")
-    for m in re.finditer(r"mapped\s*[=:]\s*(\d+)", text, re.I):
+    # OCR often reads 'Mapped' as 'Mappecl'/'Mappea'; accept small variants.
+    for m in re.finditer(r"mapp[a-z]{0,4}\s*[=:]\s*(\d+)", text, re.I):
         pre = re.sub(r"[^a-z]", "", text[max(0, m.start() - 6):m.start()].lower())
         if pre.endswith("un"):
             unmapped_v = int(m.group(1))
@@ -758,7 +834,7 @@ def read_map_status(target_pid, map_win):
         kids = []
     for k in kids:
         txt = str(k.get("text") or "")
-        if "mapped" in txt.lower() and "=" in txt:
+        if "=" in txt and re.search(r"mapp[a-z]{0,4}\s*[=:]", txt, re.I):
             mv, uv = _parse_map_banner(txt)
             if mv is not None or uv is not None:
                 out.update({"mapped": mv, "unmapped": uv, "raw": txt.strip(), "source": "control"})
@@ -774,7 +850,7 @@ def read_map_status(target_pid, map_win):
     if not words:
         return out
     blob = " ".join(w["text"] for w in sorted(words, key=lambda x: (x["y"], x["x"])))
-    if "mapped" in blob.lower():
+    if re.search(r"mapp[a-z]{0,4}\s*[=:]", blob, re.I):
         mv, uv = _parse_map_banner(blob)
         if mv is not None or uv is not None:
             out.update({"mapped": mv, "unmapped": uv, "raw": blob.strip(), "source": "ocr"})
@@ -790,6 +866,74 @@ def _find_map_items(target_pid):
     return w
 
 
+MAP_PROMPT_TOKENS = ("map", "mapping", "item code", "unmapped", "un-mapped")
+
+
+def is_map_prompt(popup):
+    blob = (" ".join(popup.get("texts") or []) + " " + str(popup.get("title") or "")).lower()
+    return any(t in blob for t in MAP_PROMPT_TOKENS)
+
+
+def _accept_dialog_button(prompt_hwnd, aff):
+    """Dismiss a #32770 Map?/confirm dialog with several fallbacks.
+
+    Screen clicks fail when another app has focus, and BM_CLICK alone can be
+    ignored by VB6 dialogs. Try real click, BM_CLICK, WM_COMMAND IDYES/IDOK,
+    then Enter, and stop as soon as the dialog is gone.
+    """
+    label = (aff.get("text") or "").replace("&", "").strip().upper()
+    btn_hwnd = aff["hwnd"]
+    try:
+        ctrl_id = win32gui.GetDlgCtrlID(btn_hwnd)
+    except Exception:
+        ctrl_id = 0
+    ok_id = ctrl_id or (6 if label == "YES" else 1)  # IDYES / IDOK
+
+    def gone():
+        try:
+            return not (user32.IsWindow(prompt_hwnd) and user32.IsWindowVisible(prompt_hwnd))
+        except Exception:
+            return True
+
+    for _ in range(3):
+        if gone():
+            return True
+        bring_to_front(prompt_hwnd)
+        time.sleep(0.12)
+        try:
+            bl, bt, br, bb = win32gui.GetWindowRect(btn_hwnd)
+            _click_at((bl + br) // 2, (bt + bb) // 2)
+        except Exception:
+            pass
+        time.sleep(0.35)
+        if gone():
+            return True
+
+        post_click(btn_hwnd)
+        time.sleep(0.35)
+        if gone():
+            return True
+
+        try:
+            win32api.PostMessage(prompt_hwnd, win32con.WM_COMMAND, ok_id, btn_hwnd)
+        except Exception:
+            pass
+        time.sleep(0.35)
+        if gone():
+            return True
+
+        # Last fallback: focus the dialog and press Enter (default Yes/OK).
+        bring_to_front(prompt_hwnd)
+        time.sleep(0.1)
+        win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+        time.sleep(0.06)
+        win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.4)
+        if gone():
+            return True
+    return gone()
+
+
 def handle_map_prompt_popups(target_pid):
     """Click Yes/OK on the 'Map ? -> Proceed to Mapping of Item Codes ?' prompt.
 
@@ -797,14 +941,12 @@ def handle_map_prompt_popups(target_pid):
     never clicks No/Cancel/Abort — a prompt without an affirmative button is left
     alone and reported in `notes`.
     """
-    tokens = ("map", "mapping", "item code", "unmapped", "un-mapped")
     handled = 0
     notes = []
     for _ in range(4):
         prompt = None
         for p in get_popups(target_pid):
-            blob = (" ".join(p.get("texts") or []) + " " + str(p.get("title") or "")).lower()
-            if any(t in blob for t in tokens):
+            if is_map_prompt(p):
                 prompt = p
                 break
         if not prompt:
@@ -815,18 +957,16 @@ def handle_map_prompt_popups(target_pid):
             None,
         )
         if aff:
-            bring_to_front(prompt["hwnd"])
-            time.sleep(0.1)
-            try:
-                bl, bt, br, bb = win32gui.GetWindowRect(aff["hwnd"])
-                _click_at((bl + br) // 2, (bt + bb) // 2)
-            except Exception:
-                post_click(aff["hwnd"])
-            handled += 1
-            time.sleep(0.8)
-            if user32.IsWindow(prompt["hwnd"]) and user32.IsWindowVisible(prompt["hwnd"]):
-                post_click(aff["hwnd"])
-                time.sleep(0.5)
+            if _accept_dialog_button(prompt["hwnd"], aff):
+                handled += 1
+            else:
+                notes.append({
+                    "title": prompt.get("title"),
+                    "texts": prompt.get("texts"),
+                    "buttons": [b["text"] for b in (prompt.get("buttons") or [])],
+                    "note": "could not dismiss map prompt",
+                })
+            time.sleep(0.3)
         else:
             notes.append({
                 "title": prompt.get("title"),
@@ -851,12 +991,12 @@ def handle_map_prompt_popups(target_pid):
                 continue
             texts = [k["text"] for k in kids if k["cls"] in ("Static", "ThunderRT6Label", "ThunderRT6Static")]
             blob = (" ".join(texts) + " " + title).lower()
-            if not any(t in blob for t in tokens):
+            if not any(t in blob for t in MAP_PROMPT_TOKENS):
                 continue
             aff = next((b for b in btns if b["text"].replace("&", "").strip().upper() in ("YES", "OK")), None)
             if aff:
-                post_click(aff["hwnd"])
-                handled += 1
+                if _accept_dialog_button(w, aff):
+                    handled += 1
                 time.sleep(1.0)
         except Exception:
             continue
@@ -1002,42 +1142,51 @@ def _map_grid_layout(map_win, retries=3):
         if hits < 4:
             err = f"grid header sanity failed ({hits}/7 markers): {header_blob[:160]}"
             continue  # raise_mdi_child runs at top of next iteration
-        # group header words into cells by x gaps (header may wrap over 2 lines)
+        # Group header words into columns. Wrapped words inside one column are <=8px
+        # apart (e.g. "Supp"+"Item"+="Description"), while neighbouring columns have
+        # a larger gap. This keeps "Our Code" and "Our Item Description" separate.
         cells = []
         for w in sorted(header_words, key=lambda x: x["x"]):
-            if cells and w["x"] <= cells[-1]["right"] + 9:
-                cells[-1]["right"] = max(cells[-1]["right"], w["x"] + w["w"])
+            wl, wr = w["x"], w["x"] + w["w"]
+            if cells and wl <= cells[-1]["right"] + 8:
+                cells[-1]["right"] = max(cells[-1]["right"], wr)
                 cells[-1]["text"] += " " + w["text"]
             else:
-                cells.append({"left": w["x"], "right": w["x"] + w["w"], "text": w["text"]})
+                cells.append({"left": wl, "right": wr, "text": w["text"]})
+        cells.sort(key=lambda c: c["left"])
 
         def cell_span(*needles):
             for i, c in enumerate(cells):
                 norm = re.sub(r"[^a-z0-9]+", "", c["text"].lower())
                 if any(n in norm for n in needles):
-                    right = cells[i + 1]["left"] - 1 if i + 1 < len(cells) else dr
-                    return (c["left"], max(c["left"] + 30, right))
+                    right = cells[i + 1]["left"] - 2 if i + 1 < len(cells) else dr
+                    return (max(dl, c["left"] - 3), max(c["left"] + 30, right))
             return None
 
         cols = {
+            "supp_code": cell_span("suppcode"),
             "supp_desc": cell_span("suppitemdesc", "suppdesc"),
+            "supp_pack": cell_span("supppacking", "supppack"),
             "our_code": cell_span("ourcode"),
             "our_desc": cell_span("ouritemdesc", "ourdesc"),
-            "our_pack": cell_span("ourpack"),
+            "our_pack": cell_span("ourpacking", "ourpack"),
         }
-        # Fallback bands measured on the real PC (grid left=7, top=177, 1024x768).
-        # Old dl+65..dl+255 swallowed Supp Packl (220..260); dl+325..dl+435 missed
-        # x300..332 of Our Item Description and included Our Packl.
+        # Fallback bands measured on the real 1024x768 DataGrid (dl=7, dr=1016).
         fallback = {
-            "supp_desc": (dl + 88, dl + 213),
-            "our_code": (dl + 253, dl + 293),
-            "our_desc": (dl + 293, dl + 408),
-            "our_pack": (dl + 408, dl + 473),
+            "supp_code": (dl + 48, dl + 92),
+            "supp_desc": (dl + 88, dl + 215),
+            "supp_pack": (dl + 213, dl + 255),
+            "our_code": (dl + 250, dl + 294),
+            "our_desc": (dl + 291, dl + 416),
+            "our_pack": (dl + 414, dl + 476),
         }
-        header_found = bool(cols["supp_desc"] and cols["our_desc"])
+        header_found = bool(cols["supp_desc"] and cols["our_desc"] and cols["our_code"])
         for k, v in fallback.items():
             if not cols.get(k):
                 cols[k] = v
+        # "Our Packing" header is often not OCR'd; keep its band out of Our Description.
+        if cols.get("our_desc") and cols.get("our_pack") and cols["our_desc"][1] >= cols["our_pack"][0]:
+            cols["our_desc"] = (cols["our_desc"][0], max(cols["our_desc"][0] + 30, cols["our_pack"][0] - 2))
         # group data rows (first data row ~y207, 16px spacing)
         rows = []
         for w in sorted([x for x in words if x["y"] >= dt + 27], key=lambda x: (x["y"], x["x"])):
@@ -1061,16 +1210,22 @@ def _map_grid_layout(map_win, retries=3):
         out_rows = []
         for r in rows:
             supp = span_text(r, cols["supp_desc"])
+            supp_code = span_text(r, cols["supp_code"])
+            supp_pack = span_text(r, cols.get("supp_pack"))
             if not supp:
                 continue  # skip banner/summary lines above the grid body
             our_code = span_text(r, cols["our_code"])
             our_desc = span_text(r, cols["our_desc"])
             our_pack = span_text(r, cols["our_pack"])
-            unmapped = bool(supp) and our_code.strip() in ("", "0") and not our_desc
+            code_blank = bool(re.fullmatch(r"[0Oo]*", our_code.strip() or ""))
+            # Unmapped row = Our Code is 0/blank, Our Description empty, Our Packing empty.
+            unmapped = bool(supp) and code_blank and not our_desc.strip() and not our_pack.strip()
             out_rows.append({
                 "y": r["y"],
                 "click_y": r["y"] + 7,
+                "supp_code": supp_code,
                 "supp_desc": supp,
+                "supp_pack": supp_pack,
                 "our_code": our_code,
                 "our_desc": our_desc,
                 "our_pack": our_pack,
@@ -1106,6 +1261,15 @@ def find_manual_map_dialog(target_pid, map_win, before_wins, timeout=3.0):
             kids = enum_children(w)
             if any(k["cls"] in ("ThunderRT6CommandButton", "ListView20WndClass") for k in kids):
                 return w
+        # Manual Map can also open as an MDI child form inside the main window.
+        mdi = find_mdi(target_pid)
+        if mdi:
+            for c in enum_children(mdi):
+                if c["hwnd"] == map_win or c["cls"] not in ("ThunderRT6FormDC", "ThunderRT6Form"):
+                    continue
+                t = (c["text"] or "").lower()
+                if any(n in t for n in ("map item", "map ite", "select item", "item help")):
+                    return c["hwnd"]
         time.sleep(0.25)
     return 0
 
@@ -1170,23 +1334,180 @@ PICKER_TITLE = "Imported purchase data transaction - Help selection"
 def _click_at(x, y):
     """Real mouse click at absolute screen coords (post_click does NOT work on grid cells)."""
     win32api.SetCursorPos((int(x), int(y)))
+    time.sleep(0.12)
+    win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, 0, 0, 0, 0)
+    time.sleep(0.06)
     win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.08)
     win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
     time.sleep(0.15)
 
 
-def load_map_bill(target_pid, map_win, bill_no="", timeout=8.0):
-    """Click Map Items' &Find and drive the modal bill picker deterministically.
+def _real_click(hwnd):
+    """Real mouse click at the centre of a control (VB6 ignores BM_CLICK on some buttons)."""
+    try:
+        frame = win32gui.GetAncestor(hwnd, 2)
+        if frame:
+            bring_to_front(frame)
+            time.sleep(0.12)
+        l, t, r, b = win32gui.GetWindowRect(hwnd)
+        _click_at((l + r) // 2, (t + b) // 2)
+        return True
+    except Exception:
+        return False
 
-    Picker (verified live): title 'Imported purchase data transaction - Help selection',
-    rect [91,136,932,632]. &Find [831,166,81,25]; 'Select ' [115,174,89,85] disabled
-    until a grid row is clicked; option 'ALL' [596,216,130,20]; Bill No filter TextBox
-    abs [191,273,111]; DataGrid abs [98,298,828,324] (header y~309, first data row
-    y~333, 20px spacing). The list is sorted by serial ASCENDING, so without a bill
-    filter the freshly imported bill is NOT at the top — always pass bill_no when known.
-    Returns {find_clicked, grid_rows, loaded_bill, loaded_row, error, popups}.
+
+def _find_bill_picker(target_pid):
+    picker = find_window_matching(target_pid, PICKER_TITLE)
+    if picker:
+        return picker
+    for mf in find_modal_forms(target_pid):
+        if "imported purchase" in str(mf.get("title") or "").lower():
+            return mf["hwnd"]
+    return 0
+
+
+def _picker_rows(target_pid, picker):
+    """OCR the bill picker grid into grouped rows [{y, text}] plus the grid rect."""
+    pk = enum_children(picker)
+    grid = next((k for k in pk if k["cls"] == "DataGridWndClass"), None)
+    if not grid:
+        return [], 0, pk
+    gl, gt, gr, gb = win32gui.GetWindowRect(grid["hwnd"])
+    words = ocr_window_words(grid["hwnd"])
+    header_blob = " ".join(w["text"].lower() for w in words if w["y"] < gt + 24)
+    if not words or not any(m in header_blob for m in ("bill", "serial", "supplier", "amount")):
+        return [], grid["hwnd"], pk
+    rows = []
+    for w in sorted([x for x in words if x["y"] >= gt + 24], key=lambda x: (x["y"], x["x"])):
+        placed = False
+        r = None
+        for r in rows:
+            if abs(w["y"] - r["y"]) <= 7:
+                r["words"].append(w)
+                placed = True
+                break
+        if not placed:
+            rows.append({"y": w["y"], "words": [w]})
+    out = []
+    for r in rows:
+        txt = " ".join(w["text"] for w in sorted(r["words"], key=lambda x: x["x"]))
+        if txt.strip():
+            out.append({"y": r["y"], "text": txt})
+    return out, grid["hwnd"], pk
+
+
+def _norm_bill(s):
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+
+
+def _quit_map_items(target_pid, map_win):
+    """Close the current Map Items screen (Quit) and answer any save/confirm prompt with No/OK."""
+    kids = enum_children(map_win)
+    quit_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].replace("&", "").lower()), None)
+    if not quit_btn or not quit_btn["enabled"]:
+        return False
+    raise_mdi_child(map_win)
+    bring_to_front(map_win)
+    time.sleep(0.15)
+    _real_click(quit_btn["hwnd"])
+    time.sleep(0.8)
+    for _ in range(3):
+        pops = get_popups(target_pid)
+        if not pops:
+            # VB6 MsgBox may be a ThunderRT6 form with Yes/No buttons.
+            modal = next((mf for mf in find_modal_forms(target_pid) if mf.get("cls") != "#32770" and "map items" not in str(mf.get("title") or "").lower()), None)
+            if modal:
+                mk = enum_children(modal["hwnd"])
+                blob = " ".join(k["text"] for k in mk if k["text"]).lower()
+                btns = [k for k in mk if k["cls"] in ("ThunderRT6CommandButton", "Button")]
+                pick = next((b for b in btns if b["text"].replace("&", "").strip().upper() == ("NO" if "save" in blob else "YES")), None)
+                if not pick:
+                    pick = next((b for b in btns if b["text"].replace("&", "").strip().upper() in ("OK", "NO", "YES")), None)
+                if pick:
+                    _real_click(pick["hwnd"])
+                    time.sleep(0.6)
+                    continue
+            break
+        for p in pops:
+            blob = (" ".join(p.get("texts") or []) + " " + str(p.get("title") or "")).lower()
+            want = ("NO", "CANCEL") if "save" in blob else ("YES", "OK")
+            btn = next((b for b in p.get("buttons") or [] if b["text"].replace("&", "").strip().upper() in want), None)
+            if btn:
+                _real_click(btn["hwnd"])
+                time.sleep(0.5)
+        time.sleep(0.2)
+    return not bool(_find_map_items(target_pid))
+
+
+def _read_map_bill_box(map_win):
+    """Read Bill Number / Supplier textboxes directly via Win32 (instant, no OCR needed)."""
+    try:
+        kids = enum_children(map_win)
+    except Exception:
+        return {"bill_no": "", "supplier": ""}
+    # Top band textboxes on Map Items: y<=135. Bill Number is wider box at x ~ 180..380, y ~ 85..115.
+    top_boxes = [
+        k for k in kids
+        if k["cls"] == "ThunderRT6TextBox" and str(k.get("text") or "").strip()
+        and 75 <= int(k.get("top", 999)) <= 135
+    ]
+    bill_box = next(
+        (k for k in top_boxes if 170 <= int(k.get("left", 0)) <= 360 and int(k.get("top", 0)) <= 112),
+        None,
+    )
+    if not bill_box:
+        # Fallback: first non-numeric/slash textbox in the top row (not Serial No. digits)
+        bill_box = next(
+            (k for k in sorted(top_boxes, key=lambda x: (x.get("top", 0), x.get("left", 0)))
+             if int(k.get("left", 0)) >= 150 and not re.fullmatch(r"\d+", str(k.get("text") or "").strip())),
+            None,
+        )
+    return {
+        "bill_no": str(bill_box.get("text") or "").strip() if bill_box else "",
+        "texts": [str(k.get("text") or "").strip() for k in top_boxes],
+    }
+
+
+def load_map_bill(target_pid, map_win, bill_no=""):
+    """Load the requested bill in Map Items. Checks native Bill Number textbox first,
+    then closes/reopens & clicks &Find only if another bill (or empty) is loaded.
     """
     out = {"find_clicked": False, "grid_rows": 0, "loaded_bill": "", "loaded_row": "", "error": "", "popups": []}
+    bill_no = str(bill_no or "").strip()
+    want_norm = _norm_bill(bill_no)
+
+    # Fast path: wait briefly for native Win32 Bill Number textbox to populate after Map ? -> Yes.
+    if bill_no:
+        for _ in range(12):
+            bx = _read_map_bill_box(map_win)
+            if any(want_norm in _norm_bill(t) for t in bx.get("texts", [])):
+                out["loaded_bill"] = bill_no
+                out["already_loaded"] = True
+                out["map_win"] = int(map_win)
+                return out
+            if bx.get("bill_no"):
+                break  # a different bill is loaded cleanly
+            time.sleep(0.25)
+
+    # Check banner OCR once as secondary confirmation
+    st0 = read_map_status(target_pid, map_win)
+    raw0 = str(st0.get("raw") or "")
+    if bill_no and want_norm in _norm_bill(raw0):
+        out["loaded_bill"] = bill_no
+        out["already_loaded"] = True
+        out["map_win"] = int(map_win)
+        return out
+    bx_now = _read_map_bill_box(map_win)
+    has_other_bill = bool(bx_now.get("bill_no") or raw0)
+    if has_other_bill and bill_no and want_norm not in _norm_bill(raw0) and want_norm not in _norm_bill(bx_now.get("bill_no", "")):
+        if _quit_map_items(target_pid, map_win):
+            mdi = find_mdi(target_pid)
+            reopened, _err = open_map_items_with_retry(target_pid, mdi)
+            if reopened:
+                map_win = reopened
+                out["map_win"] = int(map_win)
+                time.sleep(0.4)
     kids = enum_children(map_win)
     find_btn = next(
         (k for k in kids if k["cls"] == "ThunderRT6CommandButton"
@@ -1196,162 +1517,145 @@ def load_map_bill(target_pid, map_win, bill_no="", timeout=8.0):
     if not find_btn or not find_btn["enabled"]:
         out["error"] = "&Find button missing/disabled on Map Items"
         return out
-    raise_mdi_child(map_win)
-    post_click(find_btn["hwnd"])
-    out["find_clicked"] = True
-
     picker = 0
-    deadline = time.time() + 4.0
-    while time.time() < deadline:
-        time.sleep(0.3)
-        picker = find_window_matching(target_pid, PICKER_TITLE)
+    for try_find in range(2):
+        dismiss_error_popups(target_pid)
+        mdi0 = find_mdi(target_pid)
+        if mdi0:
+            bring_to_front(mdi0)
+        raise_mdi_child(map_win)
+        time.sleep(0.2)
+        if try_find == 0:
+            _real_click(find_btn["hwnd"])
+        else:
+            post_click(find_btn["hwnd"])
+            time.sleep(0.2)
+            _real_click(find_btn["hwnd"])
+        out["find_clicked"] = True
+        deadline = time.time() + 3.5
+        while time.time() < deadline:
+            time.sleep(0.15)
+            picker = _find_bill_picker(target_pid)
+            if picker:
+                break
         if picker:
             break
     if not picker:
-        # No modal: the grid may already be populated (AUTO/Manual enabled) — not fatal.
-        mk = enum_children(map_win)
-        auto_on = any(k["enabled"] for k in mk if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].lower())
-        if not auto_on:
-            out["error"] = "bill picker modal did not open after &Find"
+        bx2 = _read_map_bill_box(map_win)
+        st = read_map_status(target_pid, map_win)
+        if bill_no and (want_norm in _norm_bill(bx2.get("bill_no", "")) or want_norm in _norm_bill(st.get("raw", ""))):
+            out["loaded_bill"] = bill_no
+            return out
+        out["error"] = "bill picker modal did not open after &Find"
         return out
 
-    pk = enum_children(picker)
-    opt_all = next((k for k in pk if k["cls"] == "ThunderRT6OptionButton" and k["text"].strip().upper() == "ALL"), None)
-    pfind = next(
-        (k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"),
-        None,
-    )
-    select_btn = next(
-        (k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower().rstrip() == "select"),
-        None,
-    )
-    quit_btn = next(
-        (k for k in pk if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()),
-        None,
-    )
-    if not pfind or not pfind["enabled"]:
-        if quit_btn:
-            post_click(quit_btn["hwnd"])
-        out["error"] = "picker &Find button missing/disabled"
-        out["popups"] = get_popups(target_pid)
-        return out
-
-    # --- deterministic path: filter by bill number ---
-    filtered = False
-    bill_no = str(bill_no or "").strip()
-    if bill_no:
-        boxes = [k for k in pk if k["cls"] == "ThunderRT6TextBox" and 170 <= k["left"] <= 330]
-        bill_box = boxes[0] if boxes else None
-        if bill_box:
-            bl, bt, br, bb = win32gui.GetWindowRect(bill_box["hwnd"])
-            bring_to_front(picker)
-            _click_at((bl + br) // 2, (bt + bb) // 2)
-            safe_set_text(bill_box["hwnd"], bill_no)
-            time.sleep(0.2)
-            if (safe_get_text(bill_box["hwnd"]) or "").strip() != bill_no:
-                # WM_SETTEXT didn't stick on the VB6 TextBox: type via WM_CHAR
-                for ch in bill_no:
-                    win32api.PostMessage(bill_box["hwnd"], win32con.WM_CHAR, ord(ch), 0)
-                    time.sleep(0.03)
-                time.sleep(0.2)
-            if (safe_get_text(bill_box["hwnd"]) or "").strip() == bill_no:
-                filtered = True
-    if not filtered:
-        # Fallback: ALL (may load an OLD bill — report it back so the gateway can log it)
-        if opt_all and opt_all["enabled"]:
-            ol, ot, orr, ob = win32gui.GetWindowRect(opt_all["hwnd"])
-            _click_at((ol + orr) // 2, (ot + ob) // 2)
-            time.sleep(0.5)
-    post_click(pfind["hwnd"])
-    time.sleep(1.8)
-
-    # --- OCR the picker grid and click the target row ---
-    pk = enum_children(picker)
-    grid = next((k for k in pk if k["cls"] == "DataGridWndClass"), None)
-    select_btn = next(
-        (k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower().rstrip() == "select"),
-        None,
-    )
-    if not grid:
-        if quit_btn:
-            post_click(quit_btn["hwnd"])
-        out["error"] = "picker DataGrid not found"
-        return out
-    gl, gt, gr, gb = win32gui.GetWindowRect(grid["hwnd"])
-    words = ocr_window_words(grid["hwnd"])
-    header_blob = " ".join(w["text"].lower() for w in words if w["y"] < gt + 20)
-    if not words or not any(m in header_blob for m in ("bill", "serial", "supplier", "amount")):
-        if quit_btn:
-            post_click(quit_btn["hwnd"])
-        out["error"] = f"picker grid OCR sanity failed: {header_blob[:120]}"
-        return out
-    rows = []
-    for w in sorted([x for x in words if x["y"] >= gt + 25], key=lambda x: (x["y"], x["x"])):
-        placed = False
-        for r in rows:
-            if abs(w["y"] - r["y"]) <= 7:
-                r["words"].append(w)
-                placed = True
-                break
-        if not placed:
-            rows.append({"y": w["y"], "words": [w]})
-    row_texts = [" ".join(w["text"] for w in sorted(r["words"], key=lambda x: x["x"])) for r in rows]
-    out["grid_rows"] = len(rows)
-    if not rows:
-        if quit_btn:
-            post_click(quit_btn["hwnd"])
-        out["error"] = "picker grid has no rows" + (" (bill filter found nothing)" if filtered else "")
-        return out
-
-    target_idx = 0
-    if filtered:
-        for i, t in enumerate(row_texts):
-            if bill_no.lower() in t.lower().replace(" ", "") or bill_no.lower() in t.lower():
-                target_idx = i
-                break
-    target = rows[target_idx]
-    out["loaded_row"] = row_texts[target_idx]
-    m = re.search(r"\b[A-Z]{2,4}\d{6,}\b", row_texts[target_idx])
-    out["loaded_bill"] = m.group(0) if m else (bill_no if filtered else "")
-
-    _click_at(gl + 45, target["y"] + 7)
+    bring_to_front(picker)
     time.sleep(0.3)
     pk = enum_children(picker)
-    select_btn = next(
-        (k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower().rstrip() == "select"),
-        None,
-    )
+    pfind = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+    opt_all = next((k for k in pk if k["cls"] == "ThunderRT6OptionButton" and k["text"].strip().upper() == "ALL"), None)
+    quit_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
+    bill_box = next((k for k in pk if k["cls"] == "ThunderRT6TextBox" and abs(k["top"] - 273) <= 8 and 175 <= k["left"] <= 205), None)
+    if not bill_box:
+        boxes = sorted([k for k in pk if k["cls"] == "ThunderRT6TextBox" and 170 <= k["left"] <= 330], key=lambda k: k["left"])
+        bill_box = boxes[0] if boxes else None
+
+    def picker_find():
+        pk2 = enum_children(picker)
+        pf = next((k for k in pk2 if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+        if pf and pf["enabled"]:
+            _real_click(pf["hwnd"])
+            time.sleep(1.8)
+        return _picker_rows(target_pid, picker)
+
+    def set_filter(value):
+        if not bill_box:
+            return False
+        bl, bt, br, bb = win32gui.GetWindowRect(bill_box["hwnd"])
+        _click_at((bl + br) // 2, (bt + bb) // 2)
+        safe_set_text(bill_box["hwnd"], value)
+        time.sleep(0.2)
+        got = (safe_get_text(bill_box["hwnd"]) or "").strip()
+        if got != value:
+            for ch in value:
+                win32api.PostMessage(bill_box["hwnd"], win32con.WM_CHAR, ord(ch), 0)
+                time.sleep(0.03)
+            time.sleep(0.2)
+        return (safe_get_text(bill_box["hwnd"]) or "").strip() == value
+
+    filtered = False
+    if bill_no and bill_box:
+        filtered = set_filter(bill_no)
+    if not filtered and opt_all and opt_all["enabled"]:
+        _real_click(opt_all["hwnd"])
+        time.sleep(0.5)
+    rows, grid_hwnd, pk = picker_find()
+
+    def find_target(rs):
+        want = _norm_bill(bill_no)
+        want_digits = re.sub(r"\D", "", bill_no)
+        for r in rs:
+            rn = _norm_bill(r["text"])
+            if bill_no and (want in rn or (len(want_digits) >= 4 and want_digits in re.sub(r"\D", "", r["text"]))):
+                return r
+        return None
+
+    target = find_target(rows) if bill_no else (rows[0] if rows else None)
+    if bill_no and not target and filtered:
+        # Filter returned no match (bill number may be stored without prefix/slash): retry with ALL.
+        set_filter("")
+        if opt_all and opt_all["enabled"]:
+            _real_click(opt_all["hwnd"])
+            time.sleep(0.5)
+        rows, grid_hwnd, pk = picker_find()
+        target = find_target(rows)
+    out["grid_rows"] = len(rows)
+    if not rows or (bill_no and not target):
+        if quit_btn:
+            _real_click(quit_btn["hwnd"])
+            time.sleep(0.4)
+        out["error"] = (f"bill {bill_no} not found in picker grid" if bill_no else "picker grid has no rows")
+        return out
+
+    out["loaded_row"] = target["text"]
+    out["loaded_bill"] = bill_no or target["text"]
+    if not grid_hwnd:
+        if quit_btn:
+            _real_click(quit_btn["hwnd"])
+            time.sleep(0.4)
+        out["error"] = "picker DataGrid not found"
+        return out
+    gl, gt, gr, gb = win32gui.GetWindowRect(grid_hwnd)
+    _click_at(gl + 45, target["y"] + 7)
+    time.sleep(0.35)
+    pk = enum_children(picker)
+    select_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower().rstrip() == "select"), None)
     if not select_btn or not select_btn["enabled"]:
-        # click a bit further right inside the row and retry once
         _click_at(gl + 160, target["y"] + 7)
-        time.sleep(0.3)
+        time.sleep(0.35)
         pk = enum_children(picker)
-        select_btn = next(
-            (k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower().rstrip() == "select"),
-            None,
-        )
+        select_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower().rstrip() == "select"), None)
     if not select_btn or not select_btn["enabled"]:
         if quit_btn:
-            post_click(quit_btn["hwnd"])
-            time.sleep(0.5)
+            _real_click(quit_btn["hwnd"])
+            time.sleep(0.4)
         out["error"] = "Select button did not enable after clicking a picker row"
         out["popups"] = get_popups(target_pid)
         return out
-    post_click(select_btn["hwnd"])
-    deadline = time.time() + 4.0
+    _real_click(select_btn["hwnd"])
+    deadline = time.time() + 5.0
     while time.time() < deadline:
         time.sleep(0.3)
-        if not find_window_matching(target_pid, PICKER_TITLE):
+        if not _find_bill_picker(target_pid):
             break
-    if find_window_matching(target_pid, PICKER_TITLE):
+    if _find_bill_picker(target_pid):
         if quit_btn:
-            post_click(quit_btn["hwnd"])
+            _real_click(quit_btn["hwnd"])
         out["error"] = "picker modal did not close after Select"
         out["popups"] = get_popups(target_pid)
         return out
 
-    # --- verify the Map Items grid actually populated ---
-    time.sleep(0.6)
+    time.sleep(0.7)
     mk = enum_children(map_win)
     enabled_map_btns = [
         k["text"] for k in mk
@@ -1363,76 +1667,572 @@ def load_map_bill(target_pid, map_win, bill_no="", timeout=8.0):
     return out
 
 
-def auto_manual_map_unmapped_rows(target_pid, map_win):
-    """Find unmapped rows in Map Items using _map_grid_layout and link exact matches in Manual Map."""
+def _pack_num_tokens(val):
+    return sorted(set(re.findall(r"\d+(?:\.\d+)?", str(val or ""))))
+
+
+def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_desc="", debug_rows=None, debug_raw=None):
+    """OCR an open Manual Map dialog and return (best_y, ml) using strict ranking."""
+    if not _dialog_still_open(0, dlg_map):
+        return None, 0
+    try:
+        ml, mt, mr, mb = win32gui.GetWindowRect(dlg_map)
+    except Exception:
+        return None, 0
+    cwords = ocr_window_words(dlg_map)
+    if debug_raw is not None:
+        debug_raw[:] = [(w.get("x"), w.get("y"), w.get("text")) for w in cwords[:25]]
+    crows = []
+    for w in sorted([x for x in cwords if x["y"] >= mt + 75], key=lambda x: (x["y"], x["x"])):
+        placed = False
+        for cr in crows:
+            if abs(w["y"] - cr["y"]) <= 7:
+                cr["words"].append(w)
+                placed = True
+                break
+        if not placed:
+            crows.append({"y": w["y"], "words": [w]})
+
+    # Derive header column splits if the header row is visible ("Item Description", "Packing", "M.R.P.")
+    code_end = ml + 102
+    desc_start, desc_end = ml + 85, ml + 245
+    pack_start, pack_end = ml + 245, ml + 325
+    hdr = next((cr for cr in crows[:3] if "description" in " ".join(w["text"].lower() for w in cr["words"])), None)
+    if hdr:
+        hw = sorted(hdr["words"], key=lambda x: x["x"])
+        item_w = next((w for w in hw if "item" in w["text"].lower() or "desc" in w["text"].lower()), None)
+        pack_w = next((w for w in hw if "pack" in w["text"].lower()), None)
+        mrp_w = next((w for w in hw if "m.r.p" in w["text"].lower() or "mrp" in w["text"].lower() or "comp" in w["text"].lower()), None)
+        if item_w:
+            code_end = max(ml + 85, item_w["x"] + 2)
+            desc_start = max(ml + 75, item_w["x"] - 4)
+        if pack_w:
+            desc_end = max(desc_start + 80, pack_w["x"] - 2)
+            pack_start = pack_w["x"] - 3
+        if mrp_w:
+            pack_end = max(pack_start + 35, mrp_w["x"] - 2)
+
+    tcode = str(target_code or "").strip().lstrip("0")
+    s_pack_nums = _pack_num_tokens(supp_pack)
+    best_score, best_y = -1, None
+    from difflib import SequenceMatcher
+    for cr in crows:
+        if cr is hdr:
+            continue
+        ws = sorted(cr["words"], key=lambda x: x["x"])
+        code_toks = [w["text"] for w in ws if ml + 20 <= w["x"] <= code_end and re.search(r"\d", w["text"])]
+        desc_toks = [w["text"] for w in ws if desc_start <= w["x"] <= desc_end and not w["text"].isdigit()]
+        pack_toks = [w["text"] for w in ws if pack_start <= w["x"] <= pack_end]
+        cand_code = re.sub(r"[^0-9]", "", "".join(code_toks)).lstrip("0")
+        cand_desc = " ".join(desc_toks).strip()
+        cand_pack = " ".join(pack_toks).strip()
+        if debug_rows is not None and len(debug_rows) < 10:
+            debug_rows.append({"y": cr["y"], "code": cand_code, "desc": cand_desc, "pack": cand_pack})
+
+        use_pack = supp_pack if cand_pack else ""
+        desc_matches = bool(cand_desc) and (
+            item_matches_strictly(supp_desc, use_pack, cand_desc, cand_pack)
+            or (bool(target_desc) and item_matches_strictly(target_desc, use_pack, cand_desc, cand_pack))
+        )
+        code_hit = bool(
+            tcode and cand_code and (
+                cand_code == tcode
+                or (len(tcode) >= 3 and cand_code.startswith(tcode))
+                or (len(cand_code) >= 3 and tcode.startswith(cand_code))
+            )
+        )
+        # Allow 1-char 8pt OCR lookalike (e.g. KETOROL OT vs KETOROL DT) ONLY when target_code matches/prefixes cleanly.
+        ocr_close = bool(
+            code_hit and cand_desc
+            and SequenceMatcher(None, re.sub(r"[^A-Z0-9]", "", supp_desc.upper()), re.sub(r"[^A-Z0-9]", "", cand_desc.upper())).ratio() >= 0.85
+        )
+        # Never pick a readable candidate whose brand/modifier/strength conflicts (e.g. KETOROL SP vs KETOROL DT).
+        readable_letters = len(re.sub(r"[^A-Za-z]", "", cand_desc)) >= 4
+        if readable_letters and not desc_matches and not ocr_close:
+            continue
+
+        score = 0
+        if code_hit:
+            if cand_code == tcode:
+                score += 120
+            elif cand_code.startswith(tcode):
+                score += 95
+            else:
+                score += 80
+        if desc_matches:
+            score += 80
+        elif ocr_close:
+            score += 65
+        if score <= 0:
+            continue
+        if s_pack_nums and cand_pack:
+            c_pack_nums = _pack_num_tokens(cand_pack)
+            if c_pack_nums:
+                score += 25 if c_pack_nums == s_pack_nums else -25
+        if score > best_score:
+            best_score = score
+            best_y = cr["y"] + 6
+    return best_y, ml
+
+
+def _row_needs_remap(row, plan_item):
+    """Return True if an already-mapped Map Items row clearly picked the wrong medicine."""
+    if not row or row.get("unmapped") or not plan_item:
+        return False
+    our_desc = str(row.get("our_desc") or "").strip()
+    if not our_desc:
+        return False
+    s_desc = str(plan_item.get("description") or "").strip()
+    s_pack = str(plan_item.get("packing") or "").strip()
+    o_pack = str(row.get("our_pack") or "").strip()
+    t_code = str(plan_item.get("samarth_code") or plan_item.get("cached_samarth_code") or "").strip().lstrip("0")
+    o_code = re.sub(r"[^0-9]", "", str(row.get("our_code") or "")).lstrip("0")
+    if t_code and o_code and t_code == o_code:
+        return False
+    use_pack = s_pack if o_pack else ""
+    if item_matches_strictly(s_desc, use_pack, our_desc, o_pack):
+        return False
+    a = _parse_med_strict(s_desc, use_pack)
+    b = _parse_med_strict(our_desc, o_pack)
+    if not a["words"] or not b["words"]:
+        return False
+    # Conflicting modifiers (KETOROL DT vs SP), conflicting strengths, or clearly different brand.
+    if a["mods"] != b["mods"] or a["strengths"] != b["strengths"]:
+        return True
+    from difflib import SequenceMatcher
+    return SequenceMatcher(None, a["words_ordered"][0], b["words_ordered"][0]).ratio() < 0.72
+
+
+def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None):
+    """Find ONLY unmapped rows (Our Code = 0) in Map Items and link strict matches via Enter."""
+    st_now = read_map_status(target_pid, map_win)
+    if st_now.get("unmapped") == 0 and (st_now.get("mapped") or 0) > 0:
+        if debug is not None:
+            debug["skipped"] = "already_fully_mapped"
+        return 0
     layout = _map_grid_layout(map_win)
+    if debug is not None:
+        debug["layout_err"] = layout.get("err", "")
     if layout.get("err"):
         return 0
-    unmapped_rows = [r for r in (layout.get("rows") or []) if r.get("unmapped")]
-    if not unmapped_rows:
+    plan_items = list((plan or {}).get("items") or [])
+    todo_rows = []
+    for r in (layout.get("rows") or []):
+        # Never re-map rows that are already mapped (Our Code != 0).
+        if not r.get("unmapped"):
+            continue
+        best, best_score = None, 0
+        for it in plan_items:
+            sc = _unmapped_row_match_score(it, r)
+            if sc > best_score:
+                best_score, best = sc, it
+        r["search_desc"] = r.get("supp_desc", "")
+        r["search_pack"] = r.get("supp_pack", "")
+        r["target_code"] = ""
+        r["target_desc"] = ""
+        if best is not None and best_score >= 55:
+            # Use the correct plan name, not OCR text with typos (AMOXYCL4V).
+            r["search_desc"] = str(best.get("description") or r["search_desc"])
+            r["search_pack"] = str(best.get("packing") or r["search_pack"])
+            r["target_code"] = str(best.get("samarth_code") or best.get("cached_samarth_code") or "")
+            r["target_desc"] = str(best.get("samarth_desc") or best.get("cached_samarth_desc") or "")
+        todo_rows.append(r)
+
+    if debug is not None:
+        debug["unmapped_rows"] = [(r.get("supp_desc"), r.get("click_y")) for r in todo_rows]
+    if not todo_rows:
         return 0
 
-    mk = enum_children(map_win)
-    manual_btn = next(
-        (k for k in mk if k["cls"] == "ThunderRT6CommandButton"
-         and "manual" in k["text"].replace("&", "").lower()
-         and "map" in k["text"].replace("&", "").lower()),
-        None,
-    )
-    if not manual_btn or not manual_btn["enabled"]:
-        return 0
+    def _close_dlg_hwnd(dlg_hwnd):
+        if not dlg_hwnd or dlg_hwnd == map_win:
+            return
+        if not _dialog_still_open(target_pid, dlg_hwnd):
+            return
+        try:
+            bring_to_front(dlg_hwnd)
+            time.sleep(0.08)
+            win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
+            time.sleep(0.05)
+            win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
+            time.sleep(0.35)
+            if _dialog_still_open(target_pid, dlg_hwnd):
+                win32api.PostMessage(dlg_hwnd, win32con.WM_SYSCOMMAND, win32con.SC_CLOSE, 0)
+                time.sleep(0.3)
+            if _dialog_still_open(target_pid, dlg_hwnd):
+                win32api.PostMessage(dlg_hwnd, win32con.WM_CLOSE, 0, 0)
+                time.sleep(0.35)
+            if _dialog_still_open(target_pid, dlg_hwnd):
+                dl0, dt0, dr0, db0 = win32gui.GetWindowRect(dlg_hwnd)
+                _click_at(dr0 - 16, dt0 + 14)
+                time.sleep(0.3)
+        except Exception:
+            pass
 
     dl = layout["dl"]
     mapped_count = 0
-    for ur in unmapped_rows[:15]:
-        bring_to_front(map_win)
+    attempts = []
+    if debug is not None:
+        debug["attempts"] = attempts
+    for ur in todo_rows[:15]:
+      for attempt_no in range(2):
+        # Clear any leftover info dialog or previous Map Item code dialog before pressing Enter on the row.
+        dismiss_error_popups(target_pid)
+        close_modal_form(target_pid, "Item Master - Help Selection")
+        _close_dlg_hwnd(find_window_matching(target_pid, "Map Item code"))
+        mdi0 = find_mdi(target_pid)
+        if mdi0:
+            bring_to_front(mdi0)
+        raise_mdi_child(map_win)
+        time.sleep(0.15)
         _click_at(dl + 120, ur["click_y"])
         time.sleep(0.15)
         before_wins = set(enum_all_top_windows(target_pid))
-        post_click(manual_btn["hwnd"])
+        # Press keyboard Enter on the selected row instead of clicking Manual Map.
+        win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+        time.sleep(0.05)
+        win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
         dlg_map = find_manual_map_dialog(target_pid, map_win, before_wins, timeout=3.0)
         if not dlg_map:
-            continue
+            # First click may only have activated Map Items MDI child; click row + Enter once more.
+            raise_mdi_child(map_win)
+            _click_at(dl + 120, ur["click_y"])
+            time.sleep(0.15)
+            before_wins = set(enum_all_top_windows(target_pid))
+            win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+            time.sleep(0.05)
+            win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+            dlg_map = find_manual_map_dialog(target_pid, map_win, before_wins, timeout=3.0)
+        att = {"row": ur.get("supp_desc"), "search_desc": ur.get("search_desc"), "target_code": ur.get("target_code"), "try": attempt_no + 1, "dialog": bool(dlg_map)}
+        attempts.append(att)
+        if not dlg_map:
+            att["new_windows"] = [f"{win32gui.GetClassName(w)}:{safe_get_text(w)}" for w in enum_all_top_windows(target_pid) if w not in before_wins][:8]
+            mdi0 = find_mdi(target_pid)
+            att["mdi_forms"] = [f"{k['cls']}:{k['text']}" for k in enum_children(mdi0) if "Form" in k["cls"] or "ListView" in k["cls"]] if mdi0 else []
+            att["popups"] = get_popups(target_pid)
+            break
+        att["title"] = safe_get_text(dlg_map)
+        att["classes"] = sorted(set(k["cls"] for k in enum_children(dlg_map)))
+        time.sleep(0.35)
 
-        ml, mt, mr, mb = win32gui.GetWindowRect(dlg_map)
-        cwords = ocr_window_words(dlg_map)
-        crows = []
-        for w in sorted([x for x in cwords if x["y"] >= mt + 95], key=lambda x: (x["y"], x["x"])):
-            placed = False
-            for cr in crows:
-                if abs(w["y"] - cr["y"]) <= 7:
-                    cr["words"].append(w)
-                    placed = True
-                    break
-            if not placed:
-                crows.append({"y": w["y"], "words": [w]})
-
-        best_y = None
-        for cr in crows:
-            desc_toks = [w["text"] for w in sorted(cr["words"], key=lambda x: x["x"]) if ml + 95 <= w["x"] <= ml + 295]
-            pack_toks = [w["text"] for w in sorted(cr["words"], key=lambda x: x["x"]) if ml + 296 <= w["x"] <= ml + 365]
-            cand_desc = " ".join(desc_toks).strip()
-            cand_pack = " ".join(pack_toks).strip()
-            if cand_desc and item_matches_strictly(ur["supp_desc"], "", cand_desc, cand_pack):
-                best_y = cr["y"] + 6
-                break
-
-        if best_y is not None:
-            bring_to_front(dlg_map)
-            _click_at(ml + 160, best_y)
-            time.sleep(0.1)
-            _click_at(ml + 160, best_y)
-            time.sleep(0.35)
-            if _dialog_still_open(target_pid, dlg_map):
-                lv = next((k for k in enum_children(dlg_map) if k["cls"] == "ListView20WndClass"), None)
-                _confirm_manual_map_selection(target_pid, dlg_map, lv=lv)
-            if not _dialog_still_open(target_pid, dlg_map):
-                mapped_count += 1
+        s_desc, s_pack = ur["search_desc"], ur["search_pack"]
+        t_code, t_desc = ur.get("target_code", ""), ur.get("target_desc", "")
+        ocr_rows = []
+        raw_words = []
+        best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, debug_rows=ocr_rows, debug_raw=raw_words)
+        if not ocr_rows and best_y is None and _dialog_still_open(target_pid, dlg_map):
+            time.sleep(0.6)
+            best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, debug_rows=ocr_rows, debug_raw=raw_words)
+        if not ocr_rows and _dialog_still_open(target_pid, dlg_map):
+            try:
+                att["dlg_rect"] = list(win32gui.GetWindowRect(dlg_map))
+                att["raw_words"] = raw_words
+                att["ocr_err"] = _LAST_OCR_ERR
+                att["dlg_children"] = [{"cls": k["cls"], "text": k["text"], "vis": bool(user32.IsWindowVisible(k["hwnd"]))} for k in enum_children(dlg_map)]
+            except Exception:
+                pass
+        att["ocr_rows"] = ocr_rows
+        if best_y is None:
+            # Type the correct plan name, press Enter to search, then use the first result if needed.
+            tb = next((k for k in enum_children(dlg_map) if k["cls"] == "ThunderRT6TextBox"), None)
+            if tb:
+                # Toggle F9 (CONTAINING) on Help Selection if present so % wildcards match.
+                f9_cb = next(
+                    (k for k in enum_children(dlg_map)
+                     if k["cls"] == "ThunderRT6CheckBox" and "containing" in (k["text"] or "").lower()),
+                    None,
+                )
+                if f9_cb and win32api.SendMessage(f9_cb["hwnd"], 0x00F0, 0, 0) == 0:
+                    bring_to_front(dlg_map)
+                    win32api.keybd_event(win32con.VK_F9, 0, 0, 0)
+                    time.sleep(0.05)
+                    win32api.keybd_event(win32con.VK_F9, 0, win32con.KEYEVENTF_KEYUP, 0)
+                    time.sleep(0.1)
+                for q in _map_dialog_queries(s_desc)[:4]:
+                    if not _dialog_still_open(target_pid, dlg_map) or not user32.IsWindow(tb["hwnd"]):
+                        break
+                    bring_to_front(dlg_map)
+                    l, t, r, b = win32gui.GetWindowRect(tb["hwnd"])
+                    _click_at((l + r) // 2, (t + b) // 2)
+                    safe_set_text(tb["hwnd"], q)
+                    time.sleep(0.1)
+                    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+                    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+                    time.sleep(0.65)
+                    if not _dialog_still_open(target_pid, dlg_map):
+                        break
+                    best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc)
+                    if best_y is not None:
+                        break
+                    lv0 = next((k for k in enum_children(dlg_map) if k["cls"] == "ListView20WndClass"), None)
+                    if lv0 and user32.IsWindow(lv0["hwnd"]):
+                        cnt0 = win32api.SendMessage(lv0["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+                        for idx in range(min(cnt0, 10)):
+                            c0 = lv_item_text(lv0["hwnd"], idx, 0)
+                            c1 = lv_item_text(lv0["hwnd"], idx, 1)
+                            c2 = lv_item_text(lv0["hwnd"], idx, 2)
+                            if item_matches_strictly(s_desc, s_pack if c2 else "", c1 or c0, c2):
+                                ll, lt, lr, lb = win32gui.GetWindowRect(lv0["hwnd"])
+                                _click_at(ll + 120, lt + 26 + idx * 18)
+                                time.sleep(0.12)
+                                win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+                                win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+                                time.sleep(0.45)
+                                break
+                        if not _dialog_still_open(target_pid, dlg_map):
+                            break
             else:
-                close_modal_form(target_pid, "Map Item")
+                # Plain Map Item code DataGrid with no search box: scroll PageDown up to 3 pages if needed.
+                for _pg in range(3):
+                    if not _dialog_still_open(target_pid, dlg_map):
+                        break
+                    bring_to_front(dlg_map)
+                    win32api.keybd_event(win32con.VK_NEXT, 0, 0, 0)
+                    time.sleep(0.05)
+                    win32api.keybd_event(win32con.VK_NEXT, 0, win32con.KEYEVENTF_KEYUP, 0)
+                    time.sleep(0.3)
+                    best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc)
+                    if best_y is not None:
+                        break
+
+        att["best_y"] = best_y
+        att["dialog_open_end"] = _dialog_still_open(target_pid, dlg_map)
+        if best_y is not None or not _dialog_still_open(target_pid, dlg_map):
+            if best_y is not None:
+                bring_to_front(dlg_map)
+                _click_at(ml + 160, best_y)
+                time.sleep(0.12)
+                _click_at(ml + 160, best_y)
+                time.sleep(0.12)
+                # Existing/new master row: Enter selects and applies it.
+                win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+                win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+                time.sleep(0.45)
+                # Accept any Yes/OK confirmation dialog triggered after selecting the item.
+                cpops = []
+                for _ in range(3):
+                    pops_now = get_popups(target_pid)
+                    if not pops_now:
+                        break
+                    for pp in pops_now:
+                        cpops.append({"title": pp.get("title"), "texts": pp.get("texts")})
+                        aff_b = next((b for b in (pp.get("buttons") or []) if b["text"].replace("&", "").strip().upper() in ("YES", "OK")), None)
+                        if aff_b:
+                            _accept_dialog_button(pp["hwnd"], aff_b)
+                    time.sleep(0.3)
+                if cpops:
+                    att["confirm_popups"] = cpops
+                if _dialog_still_open(target_pid, dlg_map):
+                    _click_at(ml + 160, best_y)
+                    time.sleep(0.1)
+                    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+                    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+                    time.sleep(0.4)
+                if _dialog_still_open(target_pid, dlg_map):
+                    lv = next((k for k in enum_children(dlg_map) if k["cls"] == "ListView20WndClass"), None)
+                    _confirm_manual_map_selection(target_pid, dlg_map, lv=lv)
+                for pp in get_popups(target_pid):
+                    aff_b = next((b for b in (pp.get("buttons") or []) if b["text"].replace("&", "").strip().upper() in ("YES", "OK")), None)
+                    if aff_b:
+                        _accept_dialog_button(pp["hwnd"], aff_b)
+            att["dialog_open_after"] = _dialog_still_open(target_pid, dlg_map)
+            if not _dialog_still_open(target_pid, dlg_map):
+                # Post-choice verification: check the row in Map Items; if Samarth picked wrong, retry once.
+                ver = _map_grid_layout(map_win, retries=1)
+                row_now = next((r2 for r2 in (ver.get("rows") or []) if abs(r2["click_y"] - ur["click_y"]) <= 8), None) if not ver.get("err") else None
+                chose_wrong = bool(row_now and (row_now.get("unmapped") or _row_needs_remap(row_now, {"description": s_desc, "packing": s_pack, "samarth_code": t_code})))
+                att["verified_our_desc"] = row_now.get("our_desc") if row_now else None
+                att["chose_wrong"] = chose_wrong
+                if not chose_wrong:
+                    mapped_count += 1
+                    break
+                if attempt_no == 0:
+                    continue
+            else:
+                _close_dlg_hwnd(dlg_map)
+                if attempt_no == 0:
+                    continue
         else:
-            close_modal_form(target_pid, "Map Item")
+            _close_dlg_hwnd(dlg_map)
+            break
     return mapped_count
+
+
+def click_auto_map(target_pid, map_win):
+    """Click AUTO Map and answer the 'Continue to Map Item Codes automatically ?' prompt + completion OK."""
+    mk = enum_children(map_win)
+    auto_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
+    if not auto_btn or not auto_btn["enabled"]:
+        return False
+    raise_mdi_child(map_win)
+    bring_to_front(map_win)
+    time.sleep(0.15)
+    _real_click(auto_btn["hwnd"])
+    saw_prompt = False
+    quiet_ticks = 0
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        time.sleep(0.25)
+        popups = get_popups(target_pid)
+        if popups:
+            quiet_ticks = 0
+            saw_prompt = True
+            if any(_is_fatal_popup(p) for p in popups):
+                break
+            handle_map_prompt_popups(target_pid)
+            dismiss_error_popups(target_pid)
+            continue
+        quiet_ticks += 1
+        # Wait at least 1.5s if we haven't seen a prompt yet; once prompt is handled, 3 quiet ticks (0.75s) is enough.
+        if saw_prompt and quiet_ticks >= 3:
+            break
+        if not saw_prompt and quiet_ticks >= 8:
+            break
+    return True
+
+
+def _norm_grid_key(value):
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+def _unmapped_row_match_score(it, row):
+    """Score how well a plan item matches one unmapped grid row (OCR-tolerant)."""
+    from difflib import SequenceMatcher
+    d = str(it.get("description") or "").strip()
+    pk = str(it.get("packing") or "").strip()
+    ud = str(row.get("supp_desc") or "").strip()
+    upk = str(row.get("supp_pack") or "").strip()
+    dn, udn = _norm_grid_key(d), _norm_grid_key(ud)
+    pkn, upkn = _norm_grid_key(pk), _norm_grid_key(upk)
+    sc = _norm_grid_key(it.get("supplier_item_code"))
+    rc = _norm_grid_key(row.get("supp_code"))
+    score = 0
+    # 1) Supplier item code is exact and fastest.
+    if sc and rc and (sc == rc or sc.lstrip("0") == rc.lstrip("0")):
+        score = 100
+    elif ud and item_matches_strictly(ud, "", d, pk):
+        score = 90
+    elif dn and udn and dn[:6] == udn[:6]:
+        score = 75
+    elif dn and udn and dn[:5] == udn[:5]:
+        score = 60
+    elif dn and udn:
+        ratio = SequenceMatcher(None, udn[:28], dn[:28]).ratio()
+        if ratio >= 0.72:
+            score = int(ratio * 60)
+    # Packing breaks ties between similar strengths/packs.
+    if score > 0 and pkn and upkn and (pkn == upkn or pkn in upkn or upkn in pkn):
+        score += 10
+    return score
+
+
+def _plan_item_matches_unmapped(it, unmapped_rows):
+    for row in (unmapped_rows or []):
+        if isinstance(row, dict) and _unmapped_row_match_score(it, row) >= 55:
+            return True
+    return False
+
+
+def ensure_masters_for_unmapped_rows(target_pid, plan, map_win):
+    """Create Item/Company Masters for unmapped Map Items rows, then run AUTO Map again to link them."""
+    zero = {"ok": True, "action": "ensure-masters", "companies_created": 0, "items_created": 0, "companies": [], "items": [], "warnings": [], "popups": []}
+    if not plan:
+        return {**zero, "ok": False, "error": "No master plan was supplied for the import."}
+    layout = _map_grid_layout(map_win)
+    unmapped_rows = []
+    if not layout.get("err"):
+        rows = layout.get("rows") or []
+        unmapped_rows = [r for r in rows if r.get("unmapped") and r.get("supp_desc")]
+        if not unmapped_rows:
+            # OCR may read the Our Code "0" as a letter; rows with empty Our Desc/Packing are also unmapped.
+            unmapped_rows = [
+                r for r in rows
+                if r.get("supp_desc")
+                and not str(r.get("our_desc") or "").strip()
+                and not str(r.get("our_pack") or "").strip()
+            ]
+    st = read_map_status(target_pid, map_win)
+    banner_unmapped = st.get("unmapped")
+    if not unmapped_rows:
+        if not layout.get("err") or banner_unmapped == 0:
+            return {**zero, "unmapped_remaining": 0}
+        if banner_unmapped is None:
+            return {**zero, "ok": False, "error": f"Could not read unmapped rows from Map Items grid: {layout.get('err')}", "unmapped_remaining": None}
+        return {**zero, "ok": False, "error": "Map Items shows unmapped rows, but the grid columns could not be read.", "unmapped_remaining": banner_unmapped}
+
+    # Check ONLY plan items that match an unmapped row, and skip items already verified in cache.
+    plan_items = list(plan.get("items") or [])
+    needed_items = []
+    cached_items = []
+    unresolved = []
+    for row in unmapped_rows:
+        best = None
+        best_score = 0
+        for it in plan_items:
+            sc = _unmapped_row_match_score(it, row)
+            if sc > best_score:
+                best_score = sc
+                best = it
+        if best is not None and best_score >= 55:
+            c_code = str(best.get("cached_samarth_code") or "").strip()
+            c_desc = str(best.get("cached_samarth_desc") or "").strip()
+            if c_code and c_desc and item_matches_strictly(best.get("description"), "", c_desc, ""):
+                best["samarth_code"] = c_code
+                best["samarth_desc"] = c_desc
+                if all(_norm_grid_key(best.get("description")) != _norm_grid_key(x.get("description")) for x in cached_items):
+                    cached_items.append({"description": best.get("description"), "status": "cached", "samarth_code": c_code, "samarth_desc": c_desc})
+            elif all(_norm_grid_key(best.get("description")) != _norm_grid_key(x.get("description")) for x in needed_items):
+                needed_items.append(best)
+        else:
+            unresolved.append(f"{row.get('supp_code')} / {row.get('supp_desc')}")
+    if (not needed_items and not cached_items) or unresolved:
+        return {
+            **zero,
+            "ok": False,
+            "error": "Unmapped row(s) found but no matching plan item: " + ("; ".join(unresolved[:5]) or "; ".join(
+                (f"{r.get('supp_code')} / {r.get('supp_desc')}" for r in unmapped_rows[:5])
+            )),
+            "unmapped_remaining": banner_unmapped if banner_unmapped is not None else len(unmapped_rows),
+            "unmapped_rows": [
+                {k: r.get(k) for k in ("supp_code", "supp_desc", "supp_pack", "our_code", "our_desc", "our_pack")}
+                for r in unmapped_rows[:10]
+            ],
+        }
+    if not needed_items:
+        return {**zero, "items": cached_items, "cached_skipped": len(cached_items)}
+    needed_cos = {str(it.get("company_name") or "").strip().upper() for it in needed_items}
+    sub_plan = {
+        **plan,
+        "companies": [c for c in (plan.get("companies") or []) if str(c.get("name") or "").strip().upper() in needed_cos],
+        "items": needed_items,
+    }
+    res = handle_ensure_masters(target_pid, sub_plan, commit=True)
+    if cached_items:
+        res["items"] = cached_items + list(res.get("items") or [])
+        res["cached_skipped"] = len(cached_items)
+    # Propagate resolved Samarth codes/descriptions onto plan items for downstream manual mapping.
+    by_desc = {
+        _norm_grid_key(ri.get("description")): ri
+        for ri in (res.get("items") or [])
+        if ri.get("samarth_code")
+    }
+    for it in plan_items:
+        ri = by_desc.get(_norm_grid_key(it.get("description")))
+        if ri:
+            it["samarth_code"] = str(ri.get("samarth_code") or "")
+            it["samarth_desc"] = str(ri.get("samarth_desc") or "")
+
+    # Re-focus Map Items and run AUTO Map again so newly created items are linked.
+    newer = _find_map_items(target_pid)
+    if newer:
+        map_win = newer
+    else:
+        reopened, _ = open_map_items_with_retry(target_pid, find_mdi(target_pid))
+        if reopened:
+            map_win = reopened
+    if map_win and res.get("items_created", 0) > 0:
+        time.sleep(0.5)
+        click_auto_map(target_pid, map_win)
+    return res
 
 
 def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False, plan=None):
@@ -1440,7 +2240,9 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     if not csv_path or not os.path.isfile(csv_path):
         raise RuntimeError(f"CSV file not found: {csv_path}")
     dismiss_error_popups(target_pid)
-    # Dismiss any leftover non-fatal Yes/No prompt (e.g. stale "Map ?" from a previous run) before starting fresh.
+    # A stale "Map ?" prompt from a previous run should go to Map Items (Yes), not be discarded.
+    handle_map_prompt_popups(target_pid)
+    # Dismiss any leftover non-fatal non-map Yes/No prompt before starting fresh.
     for p in get_popups(target_pid):
         txt = " ".join(p.get("texts") or []).lower()
         if any(tok in txt for tok in ("type mismatch", "run-time error", "runtime error", "modal", "overflow", "subscript", "object variable")):
@@ -1458,20 +2260,30 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         raise RuntimeError("Close open Samarth modal/popup dialog before importing.")
     close_modal_form(target_pid, "Item Master")
     close_modal_form(target_pid, "Company Master")
+    # Close any stale Map Items screen cleanly via Quit -> No so the new import opens on the new bill.
+    if commit:
+        old_map = _find_map_items(target_pid)
+        if old_map:
+            _quit_map_items(target_pid, old_map)
+            time.sleep(0.3)
+        if _find_map_items(target_pid):
+            close_modal_form(target_pid, "Map Items")
+            time.sleep(0.3)
     mdi = find_mdi(target_pid)
-    if mdi:
+    if mdi and user32.IsWindow(mdi):
         bring_to_front(mdi)
     dlg = find_window_matching(target_pid, "Import purchase data")
     if not dlg:
-        if not mdi:
-            raise RuntimeError("Samarth main window not found.")
+        mdi = find_mdi(target_pid)
+        if not mdi or not user32.IsWindow(mdi):
+            raise RuntimeError("Samarth main window not found (ensure company is logged in).")
         post_menu(mdi, MENU_IDS["import"])
-        for attempt in range(24):
-            time.sleep(0.5)
+        for attempt in range(60):
+            time.sleep(0.2)
             dlg = find_window_matching(target_pid, "Import purchase data")
             if dlg:
                 break
-            if attempt == 8:
+            if attempt == 20:
                 bring_to_front(mdi)
                 post_menu(mdi, MENU_IDS["import"])
     if not dlg:
@@ -1496,7 +2308,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         time.sleep(0.25)
         win32api.keybd_event(win32con.VK_TAB, 0, 0, 0)
         win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
-        time.sleep(0.5)
+        time.sleep(0.3)
         ui_check = get_import_fields(dlg)
         if not ui_check.get("fields", {}).get("supplier_name", {}).get("text", "").strip() and supplier_name_hint:
             select_supplier_via_f1(target_pid, sup_hwnd, supplier_name_hint)
@@ -1541,41 +2353,72 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     if not check_btn:
         raise RuntimeError("Check file button not found.")
     post_click(check_btn["hwnd"])
-    time.sleep(1.8)
-
-    popups = get_popups(target_pid)
+    # Wait only until the file is parsed and Import Purchase becomes enabled.
+    deadline = time.time() + 4.0
     after = get_import_fields(dlg)
     af = after.get("fields", {})
     import_btn = next((b for b in after["buttons"] if "import purchase" in (b["text"] or "").lower()), None)
+    while time.time() < deadline:
+        if (import_btn and import_btn["enabled"]
+                and str(af.get("bill_number", {}).get("text", "")).strip()):
+            break
+        time.sleep(0.15)
+        after = get_import_fields(dlg)
+        af = after.get("fields", {})
+        import_btn = next((b for b in after["buttons"] if "import purchase" in (b["text"] or "").lower()), None)
+    time.sleep(0.15)
+
+    popups = get_popups(target_pid)
+    checked_fields = dict(af)
+    checked_bill_no = str(checked_fields.get("bill_number", {}).get("text", "") or (plan or {}).get("bill_no") or "").strip()
 
     import_clicked = False
     map_screen_opened = False
     map_find_clicked = False
     auto_mapped = False
     masters_result = None
+    manual_mapped = 0
+    unmapped_remaining = None
+    map_status_before = None
+    map_status_after = None
+    map_error = ""
+    manual_debug = {}
     if commit and not popups and import_btn and import_btn["enabled"]:
         post_click(import_btn["hwnd"])
         import_clicked = True
         popups = []
-        for _ in range(12):
-            time.sleep(0.5)
+        # Import can take 20s+ on a busy PC; dismiss harmless OK dialogs AND Map ? prompts as they appear.
+        for _ in range(240):
+            time.sleep(0.25)
             popups = get_popups(target_pid)
-            if popups or find_window_matching(target_pid, "Map Items"):
+            if popups:
+                if any(_is_fatal_popup(p) for p in popups):
+                    break
+                handle_map_prompt_popups(target_pid)
+                dismiss_error_popups(target_pid)
+                popups = get_popups(target_pid)
+                if popups and any(_is_fatal_popup(p) for p in popups):
+                    break
+            if _find_map_items(target_pid) and not get_popups(target_pid):
                 break
         after = get_import_fields(dlg)
         af = after.get("fields", {})
-        has_error_popup = any(
-            any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "not found", "invalid", "fail", "cannot", "already"))
-            for p in popups
-        )
+        if not af.get("bill_number", {}).get("text", "").strip():
+            # Import dialog closes once Map Items opens; preserve the pre-import checked fields.
+            af = checked_fields
+        has_error_popup = any(_is_fatal_popup(p) for p in popups)
         # Auto-click Yes/OK on "Map ? -> Proceed to Mapping of Item Codes ?" (handles both #32770 and VB6 MsgBox)
         handle_map_prompt_popups(target_pid)
         map_win = 0
-        for _ in range(6):
+        for _ in range(80):
             map_win = _find_map_items(target_pid)
             if map_win:
                 break
-            time.sleep(0.45)
+            if get_popups(target_pid):
+                handle_map_prompt_popups(target_pid)
+            time.sleep(0.25)
+        handle_map_prompt_popups(target_pid)
+        map_win = _find_map_items(target_pid) or map_win
         popups = get_popups(target_pid)
         # Auto-click harmless confirmation/info OK popups (e.g. "Imported successfully")
         if popups and not has_error_popup:
@@ -1588,55 +2431,37 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                 map_win, _map_err = open_map_items_with_retry(target_pid, mdi)
             popups = get_popups(target_pid)
             map_screen_opened = bool(map_win)
+            bill_no_now = af.get("bill_number", {}).get("text", "").strip() or checked_bill_no
+            map_error = _map_err or ""
             if map_win:
-                mk = enum_children(map_win)
-                auto_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
-                find_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
-                if (not auto_btn or not auto_btn["enabled"]) and find_btn and find_btn["enabled"]:
-                    post_click(find_btn["hwnd"])
-                    map_find_clicked = True
-                    time.sleep(1.0)
-                    p_find = get_popups(target_pid)
-                    if p_find and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_find):
-                        dismiss_error_popups(target_pid)
-                        time.sleep(0.3)
-                mk2 = enum_children(map_win)
-                auto_btn = next((k for k in mk2 if k["cls"] == "ThunderRT6CommandButton" and "auto" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
-                if auto_btn and auto_btn["enabled"]:
-                    post_click(auto_btn["hwnd"])
-                    auto_mapped = True
-                    time.sleep(0.8)
-                    # Samarth asks "Continue to Map Item Codes automatically ?" (Yes/No) when AUTO Map is clicked!
-                    handle_map_prompt_popups(target_pid)
-                    time.sleep(1.5)
-                    p_auto = get_popups(target_pid)
-                    if p_auto and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_auto):
-                        dismiss_error_popups(target_pid)
-                        time.sleep(0.3)
-                    if plan:
-                        layout = _map_grid_layout(map_win)
-                        unmapped_descs = [r.get("supp_desc", "") for r in (layout.get("rows") or []) if r.get("unmapped") and r.get("supp_desc")]
-                        if unmapped_descs:
-                            needed_items = []
-                            for it in (plan.get("items") or []):
-                                d = str(it.get("description") or "").strip()
-                                pk = str(it.get("packing") or "").strip()
-                                if any(item_matches_strictly(ud, "", d, pk) or (d and ud and d.split()[0].upper() == ud.split()[0].upper()) for ud in unmapped_descs):
-                                    needed_items.append(it)
-                            if needed_items:
-                                needed_cos = {str(it.get("company_name") or "").strip().upper() for it in needed_items}
-                                sub_plan = {
-                                    **plan,
-                                    "companies": [c for c in (plan.get("companies") or []) if str(c.get("name") or "").strip().upper() in needed_cos],
-                                    "items": needed_items,
-                                }
-                                masters_result = handle_ensure_masters(target_pid, sub_plan, commit=True)
-                                reopened_win, _ = open_map_items_with_retry(target_pid, mdi)
-                                map_win = reopened_win or map_win
-                        else:
-                            masters_result = {"ok": True, "action": "ensure-masters", "companies_created": 0, "items_created": 0, "companies": [], "items": [], "warnings": [], "popups": []}
-                    if map_win:
-                        auto_manual_map_unmapped_rows(target_pid, map_win)
+                map_status_before = read_map_status(target_pid, map_win)
+                # Ensure the freshly imported bill is loaded (load_map_bill skips Find when already loaded).
+                if bill_no_now:
+                    load_out = load_map_bill(target_pid, map_win, bill_no_now)
+                    if load_out.get("map_win"):
+                        map_win = load_out["map_win"]
+                    map_find_clicked = bool(load_out.get("find_clicked"))
+                    if load_out.get("error"):
+                        map_error = load_out["error"]
+                    time.sleep(0.25)
+                auto_mapped = click_auto_map(target_pid, map_win)
+                if auto_mapped and plan:
+                    masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
+                    newer = _find_map_items(target_pid)
+                    if newer:
+                        map_win = newer
+                if map_win:
+                    raise_mdi_child(map_win)
+                    manual_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+                    map_status_after = read_map_status(target_pid, map_win)
+                    unmapped_remaining = map_status_after.get("unmapped")
+                    if unmapped_remaining is None:
+                        # Banner unreadable/unparsed: fall back to OCR grid row count.
+                        lay = _map_grid_layout(map_win)
+                        if not lay.get("err"):
+                            unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
+                popups = get_popups(target_pid)
+            else:
                 popups = get_popups(target_pid)
 
     return {
@@ -1655,8 +2480,73 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         "map_screen_opened": map_screen_opened,
         "map_find_clicked": map_find_clicked,
         "auto_mapped": auto_mapped,
+        "manual_mapped": manual_mapped,
+        "unmapped_remaining": unmapped_remaining,
+        "map_status_before": map_status_before,
+        "map_status_after": map_status_after,
+        "map_error": map_error,
         "masters": masters_result,
+        "manual_debug": manual_debug,
         "popups": popups,
+    }
+
+
+def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True):
+    """Re-run Find -> AUTO Map -> create missing masters -> AUTO Map again -> manual map for an imported bill."""
+    dismiss_error_popups(target_pid)
+    handle_map_prompt_popups(target_pid)
+    if not ensure_no_modal_open(target_pid):
+        return {"ok": False, "error": "Close the open Samarth dialog first.", "popups": get_popups(target_pid)}
+    mdi = find_mdi(target_pid)
+    if not mdi:
+        return {"ok": False, "error": "Samarth main window not found."}
+    map_win, open_err = open_map_items_with_retry(target_pid, mdi)
+    if not map_win:
+        return {"ok": False, "error": open_err or "Could not open Map Items screen.", "popups": get_popups(target_pid)}
+    st_before = read_map_status(target_pid, map_win)
+    map_find_clicked = False
+    map_error = ""
+    if str(bill_no or "").strip():
+        load_out = load_map_bill(target_pid, map_win, str(bill_no).strip())
+        if load_out.get("map_win"):
+            map_win = load_out["map_win"]
+        map_find_clicked = bool(load_out.get("find_clicked"))
+        if load_out.get("error"):
+            map_error = load_out["error"]
+        time.sleep(0.4)
+    auto_mapped = click_auto_map(target_pid, map_win)
+    masters_result = None
+    if plan:
+        masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
+        newer = _find_map_items(target_pid)
+        if newer:
+            map_win = newer
+    manual_mapped = 0
+    manual_debug = {}
+    if map_win:
+        raise_mdi_child(map_win)
+        manual_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+    st_after = read_map_status(target_pid, map_win)
+    unmapped_remaining = st_after.get("unmapped")
+    if unmapped_remaining is None:
+        lay = _map_grid_layout(map_win)
+        if not lay.get("err"):
+            unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
+    return {
+        "ok": True,
+        "action": "map-unmapped",
+        "bill_no": str(bill_no or ""),
+        "map_screen_opened": True,
+        "map_find_clicked": map_find_clicked,
+        "auto_mapped": auto_mapped,
+        "manual_mapped": manual_mapped,
+        "unmapped_remaining": unmapped_remaining,
+        "map_status_before": st_before,
+        "map_status_after": st_after,
+        "map_error": map_error,
+        "masters": masters_result,
+        "manual_debug": manual_debug,
+        "popups": get_popups(target_pid),
     }
 
 
@@ -2459,9 +3349,11 @@ def inspect_find_dialog(target_pid, form_title, menu_key):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item", "lookup-supplier", "inspect-find", "ensure-masters"])
+    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item", "lookup-supplier", "inspect-find", "ensure-masters", "map-unmapped"])
     parser.add_argument("--screen", choices=list(MENU_IDS.keys()), default="import")
     parser.add_argument("--csv", default="")
+    parser.add_argument("--bill-no", default="")
+    parser.add_argument("--out", default="")
     parser.add_argument("--format", choices=list(FORMAT_LABELS.keys()), default="Samarth")
     parser.add_argument("--supplier-code", default="")
     parser.add_argument("--supplier-name", default="")
@@ -2504,11 +3396,26 @@ def main():
             with open(args.plan_file, "r", encoding="utf-8") as fh:
                 plan_data = json.load(fh)
             result = handle_ensure_masters(pid, plan_data, commit=args.commit)
+        elif args.action == "map-unmapped":
+            plan_data = None
+            if args.plan_file:
+                with open(args.plan_file, "r", encoding="utf-8") as fh:
+                    plan_data = json.load(fh)
+            result = handle_map_unmapped(pid, args.bill_no, plan=plan_data, commit=True)
         else:
             raise RuntimeError(f"Unsupported action: {args.action}")
+        if args.out:
+            try:
+                with open(args.out, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(result, default=str))
+            except Exception:
+                pass
         print(json.dumps(result), flush=True)
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
+        import traceback
+        tb = traceback.format_exc().strip().splitlines()
+        short_tb = " | ".join(line.strip() for line in tb[-4:])
+        print(json.dumps({"ok": False, "error": f"{exc} [{short_tb}]"}), flush=True)
         sys.exit(1)
 
 

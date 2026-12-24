@@ -15,3 +15,5 @@ legacy-demo-backup/
 *.webp
 *.gif
 .DS_Store
+medical_vps
+medical_vps.pub
