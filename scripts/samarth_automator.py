@@ -1265,13 +1265,17 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
             time.sleep(0.45)
             ll, lt, lr, lb = win32gui.GetWindowRect(lv2["hwnd"])
         bring_to_front(sel)
-        win32api.SetCursorPos((ll + 80, lt + 26 + row_idx * 18))
+        win32api.SetCursorPos((ll + 80, lt + 30 + row_idx * 18))
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        time.sleep(0.15)
-        win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
-        win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
-        time.sleep(0.55)
+        time.sleep(0.1)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.35)
+        if find_window_matching(target_pid, "Item Master - Help Selection"):
+            win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+            win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+            time.sleep(0.4)
         if find_window_matching(target_pid, "Item Master - Help Selection"):
             close_modal_form(target_pid, "Item Master - Help Selection")
         form_boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
