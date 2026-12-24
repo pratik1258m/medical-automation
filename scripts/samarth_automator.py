@@ -1178,16 +1178,20 @@ def handle_ensure_masters(target_pid, plan, commit=False):
         return {"ok": False, "error": "Close open Samarth modal dialog before checking masters.", "popups": get_popups(target_pid)}
     missing_items = []
     seen_missing = set()
+    checked_cache = {}
     for it in (plan.get("items") or []):
         desc = str(it.get("description") or "").strip()
         packing = str(it.get("packing") or "").strip()
+        cache_key = (desc.upper(), packing.upper())
+        if cache_key in checked_cache:
+            continue
         found = find_item_in_samarth(target_pid, desc, packing)
+        checked_cache[cache_key] = found
         if found["exists"]:
             items_checked.append({"description": desc, "status": "exists", "samarth_code": found["code"], "samarth_desc": found["matched_desc"]})
         else:
-            key = (desc.upper(), packing.upper())
-            if key not in seen_missing:
-                seen_missing.add(key)
+            if cache_key not in seen_missing:
+                seen_missing.add(cache_key)
                 missing_items.append(it)
     close_modal_form(target_pid, "Item Master")
     if not ensure_no_modal_open(target_pid):
