@@ -1431,6 +1431,16 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     if not csv_path or not os.path.isfile(csv_path):
         raise RuntimeError(f"CSV file not found: {csv_path}")
     dismiss_error_popups(target_pid)
+    # Dismiss any leftover non-fatal Yes/No prompt (e.g. stale "Map ?" from a previous run) before starting fresh.
+    for p in get_popups(target_pid):
+        txt = " ".join(p.get("texts") or []).lower()
+        if any(tok in txt for tok in ("type mismatch", "run-time error", "runtime error", "modal", "overflow", "subscript", "object variable")):
+            continue
+        no_btn = next((b for b in p.get("buttons") or [] if b["text"].replace("&", "").strip().upper() in ("NO", "CANCEL")), None)
+        if no_btn:
+            post_click(no_btn["hwnd"])
+            time.sleep(0.25)
+    dismiss_error_popups(target_pid)
     # Close any leftover Help/modal dialogs before opening Import Purchase Data (prevents VB6 Error 401).
     for needle in ("Company Master - Help", "Supplier Master - Help", "Item Master - Help Selection"):
         if find_window_matching(target_pid, needle):
