@@ -1549,34 +1549,17 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
             any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "not found", "invalid", "fail", "cannot", "already"))
             for p in popups
         )
-        # Auto-click "Yes" on "Map ? -> Proceed to Mapping of Item Codes ?"
-        map_prompt = next(
-            (p for p in popups if "proceed to mapping" in " ".join(p.get("texts") or []).lower() or "map" in (p.get("title") or "").lower()),
-            None,
-        )
-        if map_prompt:
-            yes_btn = next((b for b in map_prompt.get("buttons") or [] if b["text"].replace("&", "").strip().upper() == "YES"), None)
-            if yes_btn:
-                post_click(yes_btn["hwnd"])
-                time.sleep(1.5)
-                popups = get_popups(target_pid)
+        # Auto-click Yes/OK on "Map ? -> Proceed to Mapping of Item Codes ?" (handles both #32770 and VB6 MsgBox)
+        handle_map_prompt_popups(target_pid)
+        popups = get_popups(target_pid)
         # Auto-click harmless confirmation/info OK popups (e.g. "Imported successfully")
         if popups and not has_error_popup:
             dismiss_error_popups(target_pid)
             time.sleep(0.3)
             popups = get_popups(target_pid)
         if not popups and not has_error_popup and mdi:
-            map_win = find_window_matching(target_pid, "Map Items")
-            if not map_win:
-                # Close modal "Import purchase data" FIRST so VB6 never throws Error 401:
-                # "Can't show non-modal form when modal form is displayed".
-                if close_modal_form(target_pid, "Import purchase data") and not get_popups(target_pid):
-                    bring_to_front(mdi)
-                    post_menu(mdi, MENU_IDS["map-items"])
-                    time.sleep(1.5)
-                    map_win = find_window_matching(target_pid, "Map Items")
-                else:
-                    popups = get_popups(target_pid)
+            map_win, _map_err = open_map_items_with_retry(target_pid, mdi)
+            popups = get_popups(target_pid)
             map_screen_opened = bool(map_win)
             if map_win:
                 mk = enum_children(map_win)
@@ -1618,7 +1601,8 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                                     "items": needed_items,
                                 }
                                 masters_result = handle_ensure_masters(target_pid, sub_plan, commit=True)
-                                map_win = open_map_items_with_retry(target_pid, mdi) or map_win
+                                reopened_win, _ = open_map_items_with_retry(target_pid, mdi)
+                                map_win = reopened_win or map_win
                         else:
                             masters_result = {"ok": True, "action": "ensure-masters", "companies_created": 0, "items_created": 0, "companies": [], "items": [], "warnings": [], "popups": []}
                     if map_win:
