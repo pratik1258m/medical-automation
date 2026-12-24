@@ -407,19 +407,17 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
 
     popup = find_window_matching(target_pid, "Supplier Master - Help")
     if not popup:
-        l, t, r, b = win32gui.GetWindowRect(sup_code_hwnd)
-        try:
-            win32gui.SetForegroundWindow(win32gui.GetParent(sup_code_hwnd) or sup_code_hwnd)
-        except Exception:
-            pass
+        dlg_parent = win32gui.GetParent(sup_code_hwnd) or sup_code_hwnd
+        bring_to_front(dlg_parent)
         time.sleep(0.15)
+        l, t, r, b = win32gui.GetWindowRect(sup_code_hwnd)
         win32api.SetCursorPos(((l + r) // 2, (t + b) // 2))
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         time.sleep(0.2)
         win32api.keybd_event(win32con.VK_F1, 0, 0, 0)
         win32api.keybd_event(win32con.VK_F1, 0, win32con.KEYEVENTF_KEYUP, 0)
-        for _ in range(8):
+        for _ in range(10):
             time.sleep(0.25)
             popup = find_window_matching(target_pid, "Supplier Master - Help")
             if popup:
@@ -437,21 +435,36 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
     # Leftmost textbox is Supp Name on Supplier Master - Help Selection
     search_box = boxes[0]
     for query in queries:
+        bring_to_front(popup)
+        sl, st, sr, sb = win32gui.GetWindowRect(search_box["hwnd"])
+        win32api.SetCursorPos(((sl + sr) // 2, (st + sb) // 2))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.08)
         safe_set_text(search_box["hwnd"], query)
         win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
         win32api.PostMessage(search_box["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
         time.sleep(0.6)
         cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-        if cnt > 0:
-            ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
-            bring_to_front(popup)
-            win32api.SetCursorPos((ll + 80, lt + 26))
-            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-            time.sleep(0.15)
+        if cnt <= 0:
             win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
             win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
             time.sleep(0.5)
+            cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+        if cnt > 0:
+            ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
+            bring_to_front(popup)
+            win32api.SetCursorPos((ll + 80, lt + 30))
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            time.sleep(0.1)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            time.sleep(0.25)
+            if find_window_matching(target_pid, "Supplier Master - Help"):
+                win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+                win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+                time.sleep(0.4)
             if find_window_matching(target_pid, "Supplier Master - Help"):
                 close_modal_form(target_pid, "Supplier Master - Help")
             return True
