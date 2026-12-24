@@ -869,13 +869,45 @@ async function callSamarthAgent(agentPath, { method = 'POST', body = null, timeo
   }
 }
 
-async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {}) {
+async function notifyOwnerOfNewMasters(openwa, plan, out) {
+  if (!out || !out.ok) return { sent: false };
+  const coList = (out.companies || []).filter((c) => c.status === 'created');
+  const itList = (out.items || []).filter((i) => i.status === 'created');
+  if (!coList.length && !itList.length) return { sent: false };
+  if (!openwa || !openwa.isLive()) return { sent: false, reason: 'WhatsApp offline' };
+  const profile = getProfile(true);
+  const ownerWa = normalizePhone(profile.owner_whatsapp || '');
+  if (!ownerWa) return { sent: false, reason: 'No owner_whatsapp' };
+
+  const lines = [
+    `*New Samarth Master(s) Created*`,
+    `Bill: *${plan.bill_no}* (${plan.supplier_name})`,
+  ];
+  if (coList.length) {
+    lines.push('', `*Company Master (${coList.length}):*`);
+    for (const c of coList.slice(0, 10)) lines.push(`• ${c.name} (${c.code})`);
+  }
+  if (itList.length) {
+    lines.push('', `*Item Master (${itList.length}):*`);
+    for (const i of itList.slice(0, 15)) lines.push(`• ${i.description}${i.company_code ? ` [${i.company_code}]` : ''}`);
+  }
+  try {
+    await openwa.sendText(toChatId(ownerWa), lines.join('\n'));
+    return { sent: true };
+  } catch (err) {
+    logActivity('OpenWA', 'warn', `Failed to send new master alert for ${plan.bill_no}: ${err.message}`);
+    return { sent: false, error: err.message };
+  }
+}
+
+async function ensureSamarthMastersForInvoice(invoiceId, { commit = true, openwa = null } = {}) {
   const plan = buildSamarthMasterPlan(invoiceId);
   const agent = getSamarthAgentConfig();
   if (agent.url) {
     const out = await callSamarthAgent('/samarth/ensure-masters', { body: { plan, commit }, timeoutMs: 300000 });
     if (out.ok) {
       logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)`);
+      if (commit) await notifyOwnerOfNewMasters(openwa, plan, out);
     }
     return out;
   }
@@ -903,6 +935,7 @@ async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {})
     });
     if (out.ok) {
       logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)`);
+      if (commit) await notifyOwnerOfNewMasters(openwa, plan, out);
     }
     return out;
   } finally {
@@ -910,7 +943,7 @@ async function ensureSamarthMastersForInvoice(invoiceId, { commit = true } = {})
   }
 }
 
-async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPathOverride = '' } = {}) {
+async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPathOverride = '', openwa = null } = {}) {
   const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
   if (!row) throw new GatewayError('Invoice not found', 404, 'NOT_FOUND');
   const agent = getSamarthAgentConfig();
@@ -930,7 +963,7 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   let mastersResult = null;
   if (commit) {
     try {
-      mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true });
+      mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true, openwa });
     } catch (err) {
       mastersResult = { ok: false, error: err?.message || 'Could not auto-create Samarth masters' };
     }
@@ -1096,7 +1129,7 @@ async function approveAndExportInvoice(invoiceId, { by = 'Admin Panel', force = 
   // Automatically create missing masters, import into GST Retail Chemist, and open Map Items (Find → AUTO Map).
   let samarthUi = { triggered: false };
   if ((process.platform === 'win32' && writtenToSamarthDir) || agentCfg.url) {
-    samarthUi = await runSamarthAutomatorForInvoice(invoiceId, { commit: true, csvPathOverride: finalExportPath });
+    samarthUi = await runSamarthAutomatorForInvoice(invoiceId, { commit: true, csvPathOverride: finalExportPath, openwa });
     if (agentCfg.url && samarthUi.exported_csv_path) {
       finalExportPath = samarthUi.exported_csv_path;
       writtenToSamarthDir = true;

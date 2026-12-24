@@ -988,12 +988,66 @@ def item_matches_strictly(csv_desc, csv_packing, samarth_desc, samarth_packing="
     return False
 
 
-def find_company_in_samarth(target_pid, company_name):
+_CORP_STOPWORDS = {
+    "PVT", "LTD", "PRIVATE", "LIMITED", "INDIA", "PHARMA", "PHARMACEUTICAL",
+    "PHARMACEUTICALS", "PHARMACEUTICS", "REMEDIES", "LABS", "LABORATORY",
+    "LABORATORIES", "HEALTHCARE", "LIFESCIENCES", "LIFESCIENCE", "BIOTECH",
+    "MEDITECH", "ENTERPRISE", "ENTERPRISES", "AGENCIES", "AGENCY", "CO", "INC",
+    "LLP", "P", "LT", "S",
+}
+
+
+def _norm_company_tokens(name):
     import re
-    words = [w for w in re.split(r"[^A-Za-z0-9]+", str(company_name or "").upper()) if len(w) >= 3 and w not in ("PVT", "LTD", "PRIVATE", "LIMITED", "INDIA", "PHARMA", "PHARMACEUTICALS", "LIFESCIENCES", "HEALTHCARE")]
-    query = words[0] if words else str(company_name or "").strip()[:12]
-    if not query:
+    raw_words = [w for w in re.split(r"[^A-Za-z0-9]+", str(name or "").upper()) if w]
+    filtered = [w for w in raw_words if w not in _CORP_STOPWORDS]
+    return filtered or raw_words
+
+
+def _collapse_doubles(s):
+    import re
+    return re.sub(r"([A-Z0-9])\1+", r"\1", str(s or "").upper())
+
+
+def _company_matches_smart(target_name, samarth_name):
+    t_toks = _norm_company_tokens(target_name)
+    s_toks = _norm_company_tokens(samarth_name)
+    if not t_toks or not s_toks:
+        return False
+    t0, s0 = t_toks[0], s_toks[0]
+    tc, sc = _collapse_doubles(t0), _collapse_doubles(s0)
+    if t0 == s0 or tc == sc:
+        return True
+    if len(t0) >= 4 and len(s0) >= 4 and (t0.startswith(s0) or s0.startswith(t0)):
+        return True
+    if len(tc) >= 3 and len(sc) >= 3 and (tc.startswith(sc) or sc.startswith(tc)):
+        return True
+    # Also match joined tokens (e.g. "DR. JAIN'S" -> "DRJAIN" vs "DR JAIN")
+    t_join = _collapse_doubles("".join(t_toks[:2]))
+    s_join = _collapse_doubles("".join(s_toks[:2]))
+    if len(t_join) >= 4 and len(s_join) >= 4 and (t_join.startswith(s_join[:4]) or s_join.startswith(t_join[:4])):
+        return True
+    return False
+
+
+def find_company_in_samarth(target_pid, company_name):
+    words = _norm_company_tokens(company_name)
+    lead = words[0] if words else str(company_name or "").strip().upper()[:12]
+    if not lead:
         return {"exists": False, "code": "", "name": ""}
+
+    queries = [lead]
+    if len(lead) >= 5:
+        queries.append(lead[:5])
+        queries.append(lead[:4])
+    if len(lead) <= 5 and len(lead) >= 3:
+        # e.g. ABOT -> ABB (finds ABBOTT), CIPHL -> CIP (finds CIPLA)
+        if len(lead) >= 2:
+            queries.append(lead[:2] + lead[1])
+        queries.append(lead[:3])
+    # Deduplicate while preserving order
+    seen_q = set()
+    queries = [q for q in queries if q and not (q in seen_q or seen_q.add(q))]
 
     if not ensure_no_modal_open(target_pid):
         return {"exists": False, "code": "", "name": ""}
@@ -1009,44 +1063,46 @@ def find_company_in_samarth(target_pid, company_name):
     if not form:
         return {"exists": False, "code": "", "name": ""}
 
-    kids = enum_children(form)
-    find_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
-    if not find_btn:
-        return {"exists": False, "code": "", "name": ""}
-    post_click(find_btn["hwnd"])
-    time.sleep(0.8)
-    popup = find_window_matching(target_pid, "Company Master - Help")
-    if not popup:
-        return {"exists": False, "code": "", "name": ""}
+    for query in queries:
+        kids = enum_children(form)
+        find_btn = next((k for k in kids if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+        if not find_btn:
+            return {"exists": False, "code": "", "name": ""}
+        post_click(find_btn["hwnd"])
+        time.sleep(0.75)
+        popup = find_window_matching(target_pid, "Company Master - Help")
+        if not popup:
+            return {"exists": False, "code": "", "name": ""}
 
-    pk = enum_children(popup)
-    sbox = next((k for k in pk if k["cls"] == "ThunderRT6TextBox"), None)
-    fbtn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
-    qbtn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
-    if not sbox or not fbtn:
-        if qbtn:
-            post_click(qbtn["hwnd"])
-        return {"exists": False, "code": "", "name": ""}
+        pk = enum_children(popup)
+        sbox = next((k for k in pk if k["cls"] == "ThunderRT6TextBox"), None)
+        fbtn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
+        qbtn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
+        if not sbox or not fbtn:
+            if qbtn:
+                post_click(qbtn["hwnd"])
+            return {"exists": False, "code": "", "name": ""}
 
-    safe_set_text(sbox["hwnd"], query)
-    time.sleep(0.2)
-    post_click(fbtn["hwnd"])
-    time.sleep(0.7)
+        safe_set_text(sbox["hwnd"], query)
+        time.sleep(0.2)
+        post_click(fbtn["hwnd"])
+        time.sleep(0.65)
 
-    pk2 = enum_children(popup)
-    sel_btn = next((k for k in pk2 if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
-    if sel_btn and sel_btn["enabled"]:
-        post_click(sel_btn["hwnd"])
-        time.sleep(0.5)
-        boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
-        ex_code = boxes[0]["text"].strip() if len(boxes) >= 1 else ""
-        ex_name = boxes[1]["text"].strip() if len(boxes) >= 2 else ""
-        if ex_code:
-            return {"exists": True, "code": ex_code, "name": ex_name}
+        pk2 = enum_children(popup)
+        sel_btn = next((k for k in pk2 if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "select"), None)
+        if sel_btn and sel_btn["enabled"]:
+            post_click(sel_btn["hwnd"])
+            time.sleep(0.45)
+            boxes = [k for k in enum_children(form) if k["cls"] == "ThunderRT6TextBox"]
+            ex_code = boxes[0]["text"].strip() if len(boxes) >= 1 else ""
+            ex_name = boxes[1]["text"].strip() if len(boxes) >= 2 else ""
+            if ex_code and _company_matches_smart(company_name, ex_name):
+                return {"exists": True, "code": ex_code, "name": ex_name}
+        else:
+            if qbtn:
+                post_click(qbtn["hwnd"])
+                time.sleep(0.25)
 
-    if qbtn:
-        post_click(qbtn["hwnd"])
-        time.sleep(0.3)
     return {"exists": False, "code": "", "name": ""}
 
 

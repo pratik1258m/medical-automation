@@ -549,7 +549,7 @@ function createRequestHandler({ openwa }) {
       if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/ensure-masters')) {
         const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/ensure-masters'.length));
         const b = await readJsonBody(req);
-        const out = await ensureSamarthMastersForInvoice(invoiceId, { commit: Boolean(b.commit) });
+        const out = await ensureSamarthMastersForInvoice(invoiceId, { commit: Boolean(b.commit), openwa });
         const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
         return sendJson(res, status, out);
       }
@@ -560,7 +560,7 @@ function createRequestHandler({ openwa }) {
         if (b.commit !== true) {
           return sendJson(res, 400, { ok: false, error: 'Set commit: true to click Import Purchase in GST Retail Chemist.' });
         }
-        const out = await runSamarthAutomatorForInvoice(invoiceId, { commit: true });
+        const out = await runSamarthAutomatorForInvoice(invoiceId, { commit: true, openwa });
         const freshRow = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
         const errMsg = out.error || out.masters?.error || '';
         const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(errMsg)) ? 409 : 500);
