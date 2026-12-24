@@ -1551,14 +1551,22 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         )
         # Auto-click Yes/OK on "Map ? -> Proceed to Mapping of Item Codes ?" (handles both #32770 and VB6 MsgBox)
         handle_map_prompt_popups(target_pid)
+        map_win = 0
+        for _ in range(6):
+            map_win = _find_map_items(target_pid)
+            if map_win:
+                break
+            time.sleep(0.45)
         popups = get_popups(target_pid)
         # Auto-click harmless confirmation/info OK popups (e.g. "Imported successfully")
         if popups and not has_error_popup:
             dismiss_error_popups(target_pid)
             time.sleep(0.3)
             popups = get_popups(target_pid)
-        if not popups and not has_error_popup and mdi:
-            map_win, _map_err = open_map_items_with_retry(target_pid, mdi)
+        _map_err = ""
+        if (map_win or (not popups and not has_error_popup)) and mdi:
+            if not map_win:
+                map_win, _map_err = open_map_items_with_retry(target_pid, mdi)
             popups = get_popups(target_pid)
             map_screen_opened = bool(map_win)
             if map_win:
