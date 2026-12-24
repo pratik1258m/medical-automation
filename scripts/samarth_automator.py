@@ -1195,33 +1195,46 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
         return {"exists": False, "matched_desc": "", "code": ""}
 
     name_box = boxes[1]["hwnd"]
-    safe_set_text(name_box, query)
-    win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-    win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-    time.sleep(0.6)
-    cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-    if cnt <= 0 and parsed["words_ordered"]:
-        # Fallback 1: search first word only
-        lead = parsed["words_ordered"][0].upper()
-        safe_set_text(name_box, lead)
+    words_ord = [w.upper() for w in parsed["words_ordered"]]
+    candidates = []
+    if words_ord and parsed["strengths"]:
+        s_tok = f"{parsed['strengths'][0]:g}"
+        candidates.append(f"{words_ord[0][:5]}%{s_tok}")
+    candidates.append(query)
+    if len(words_ord) >= 2:
+        candidates.append(f"{words_ord[0][:4]}%{words_ord[1][:4]}")
+        candidates.append(f"{words_ord[0][:3]}%{words_ord[-1][:4]}")
+    if words_ord:
+        lead = words_ord[0]
+        candidates.append(lead)
+        if len(lead) >= 6:
+            candidates.append(f"{lead[:3]}%{lead[-3:]}")
+    seen_c = set()
+    candidates = [c for c in candidates if c and not (c in seen_c or seen_c.add(c))]
+
+    cnt = 0
+    for cand_q in candidates:
+        safe_set_text(name_box, cand_q)
+        win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+        win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+        time.sleep(0.55)
+        cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+        if cnt > 0:
+            query = cand_q
+            break
+
+    if cnt <= 0 and words_ord and len(words_ord[0]) >= 5:
+        # Final fallback: toggle F9 (CONTAINING) and search root stem
+        win32api.keybd_event(win32con.VK_F9, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_F9, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.2)
+        stem = words_ord[0][:5] if len(words_ord[0]) >= 6 else words_ord[0][:4]
+        safe_set_text(name_box, stem)
         win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
         win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
         time.sleep(0.6)
         cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-        if cnt <= 0 and len(lead) >= 5:
-            # Fallback 2: toggle F9 (CONTAINING) and search root stem (e.g. JAMBAVA / ROGAN / PHOND)
-            win32api.keybd_event(win32con.VK_F9, 0, 0, 0)
-            win32api.keybd_event(win32con.VK_F9, 0, win32con.KEYEVENTF_KEYUP, 0)
-            time.sleep(0.2)
-            stem = lead[:5] if len(lead) >= 6 else lead[:4]
-            safe_set_text(name_box, stem)
-            win32api.PostMessage(name_box, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-            win32api.PostMessage(name_box, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-            time.sleep(0.6)
-            cnt = win32api.SendMessage(lv["hwnd"], LVM_GETITEMCOUNT, 0, 0)
-            query = stem
-        else:
-            query = lead
+        query = stem
 
     if cnt <= 0:
         close_modal_form(target_pid, "Item Master - Help Selection")
