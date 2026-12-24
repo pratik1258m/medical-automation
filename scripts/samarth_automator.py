@@ -393,15 +393,18 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
     if not words:
         return False
     queries = []
-    if len(words) >= 2:
+    if len(words[0]) <= 3 and len(words) >= 2:
         queries.append(f"{words[0]}%{words[1]}")
         queries.append(f"{words[0]}%{words[1][:4]}")
         queries.append(" ".join(words[:2]))
+    else:
+        queries.append(words[0])
+        if len(words) >= 2:
+            queries.append(f"{words[0][:5]}%{words[1][:4]}")
     sig_words = [w for w in words if len(w) >= 3]
     if sig_words:
         queries.append(f"%{sig_words[0]}")
         queries.append(sig_words[0])
-    queries.append(words[0])
     seen_q = set()
     queries = [q for q in queries if q and not (q in seen_q or seen_q.add(q))]
 
@@ -489,7 +492,8 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
         if select_btn and select_btn["enabled"]:
             post_click(select_btn["hwnd"])
             time.sleep(0.5)
-            return True
+            if safe_get_text(sup_code_hwnd).strip():
+                return True
 
         pl, pt, pr, pb = win32gui.GetWindowRect(popup)
         win32api.SetCursorPos((pl + 180, pt + 220))
@@ -501,7 +505,8 @@ def select_supplier_via_f1(target_pid, sup_code_hwnd, name_hint):
         if select_btn2 and select_btn2["enabled"]:
             post_click(select_btn2["hwnd"])
             time.sleep(0.5)
-            return True
+            if safe_get_text(sup_code_hwnd).strip():
+                return True
 
     if quit_btn:
         post_click(quit_btn["hwnd"])
@@ -755,7 +760,19 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     map_screen_opened = False
     map_find_clicked = False
     auto_mapped = False
+    sup_filled = bool(af.get("supplier_code", {}).get("text", "").strip())
     if commit and not popups and import_btn and import_btn["enabled"]:
+        if not sup_filled:
+            return {
+                "ok": False,
+                "action": "import-file",
+                "error": f"Could not select supplier '{supplier_name_hint or supplier_code}' in Import Purchase Data.",
+                "format": label,
+                "csv_path": csv_path,
+                "import_enabled": True,
+                "import_clicked": False,
+                "popups": popups,
+            }
         post_click(import_btn["hwnd"])
         import_clicked = True
         popups = []
