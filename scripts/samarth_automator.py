@@ -941,7 +941,7 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
 
 LVM_GETITEMCOUNT = 0x1004
 NON_STRENGTH_MODIFIERS = {"cv", "pm", "ds", "sr", "xr", "er", "cr", "mr", "dt", "md", "od", "bd", "forte", "plus", "extra", "max", "ls", "am", "mf", "dp", "h", "a", "m", "d", "o"}
-DOSAGE_WORDS = {"tab", "tabs", "tablet", "tablets", "cap", "caps", "capsule", "capsules", "syp", "syrup", "susp", "suspension", "gel", "cream", "oint", "ointment", "drop", "drops", "inj", "injection", "spray", "lotion", "powder", "sachet", "soln", "solution", "respule", "respules", "inhaler", "rotacap", "rotacaps", "mg", "mcg", "ug", "gm", "g", "ml", "iu", "l", "ip", "bp", "usp", "c", "s"}
+DOSAGE_WORDS = {"tab", "tabs", "tablet", "tablets", "cap", "caps", "capsule", "capsules", "syp", "syrup", "susp", "suspension", "gel", "cream", "oint", "ointment", "drop", "drops", "inj", "injection", "spray", "lotion", "powder", "sachet", "sol", "soln", "solution", "respule", "respules", "inhaler", "rotacap", "rotacaps", "mg", "mcg", "ug", "gm", "g", "ml", "iu", "l", "ip", "bp", "usp", "c", "s"}
 NOISE_WORDS = {"big", "small", "no", "repl", "new", "pack", "mrp", "only"}
 
 
@@ -1227,9 +1227,9 @@ def find_item_in_samarth(target_pid, item_desc, packing=""):
         close_modal_form(target_pid, "Item Master - Help Selection")
         return {"exists": False, "matched_desc": "", "code": ""}
 
-    # Check up to 5 candidate rows in ListView so a variant (e.g. CETCIP D) doesn't hide an exact match (CETCIP TAB).
+    # Check up to 10 candidate rows in ListView so a variant (e.g. GLYCO 6 / CETCIP D) doesn't hide an exact match.
     ll, lt, lr, lb = win32gui.GetWindowRect(lv["hwnd"])
-    max_rows = min(cnt, 5)
+    max_rows = min(cnt, 10)
     for row_idx in range(max_rows):
         if row_idx > 0:
             # Re-open Help Selection for the next row
