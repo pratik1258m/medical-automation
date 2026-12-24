@@ -180,6 +180,17 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 401, { ok: false, error: 'Unauthorized agent request' });
     }
 
+    if (req.method === 'GET' && p === '/samarth/db-check') {
+      const conn = process.env.SAMARTH_SQL_CONN || 'Server=USER2-PC\\SQLEXPRESS,1433;Integrated Security=True;Connection Timeout=5';
+      const ps = `$c = New-Object System.Data.SqlClient.SqlConnection("${conn.replace(/"/g, '')}"); try { $c.Open(); $cmd = $c.CreateCommand(); $cmd.CommandText = "SELECT name FROM sys.databases"; $r = $cmd.ExecuteReader(); $dbs = @(); while($r.Read()){ $dbs += $r[0] }; $c.Close(); @{ok=$true;dbs=$dbs}|ConvertTo-Json -Compress } catch { @{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress }`;
+      const out = await new Promise((resolve) => {
+        execFile('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+          try { resolve(JSON.parse(String(stdout || '').trim())); } catch { resolve({ ok: false, error: String(stderr || err?.message || stdout || 'No output') }); }
+        });
+      });
+      return sendJson(res, out.ok ? 200 : 409, out);
+    }
+
     if (req.method === 'GET' && p === '/samarth/ui/inspect') {
       const out = await runPython(['inspect'], 30000);
       return sendJson(res, out.ok ? 200 : 409, out);
