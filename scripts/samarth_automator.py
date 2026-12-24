@@ -815,9 +815,18 @@ def handle_map_prompt_popups(target_pid):
             None,
         )
         if aff:
-            post_click(aff["hwnd"])
+            bring_to_front(prompt["hwnd"])
+            time.sleep(0.1)
+            try:
+                bl, bt, br, bb = win32gui.GetWindowRect(aff["hwnd"])
+                _click_at((bl + br) // 2, (bt + bb) // 2)
+            except Exception:
+                post_click(aff["hwnd"])
             handled += 1
-            time.sleep(1.0)
+            time.sleep(0.8)
+            if user32.IsWindow(prompt["hwnd"]) and user32.IsWindowVisible(prompt["hwnd"]):
+                post_click(aff["hwnd"])
+                time.sleep(0.5)
         else:
             notes.append({
                 "title": prompt.get("title"),
