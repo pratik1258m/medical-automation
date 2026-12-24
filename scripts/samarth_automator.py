@@ -524,6 +524,140 @@ def dismiss_error_popups(target_pid):
     return closed
 
 
+def ocr_window_words(hwnd):
+    """Capture a window rect and return OCR words [{text, x, y, w, h}] using built-in Windows.Media.Ocr."""
+    import subprocess, os
+    l, t, r, b = win32gui.GetWindowRect(hwnd)
+    w, h = max(10, r - l), max(10, b - t)
+    ps = f"""
+Add-Type -AssemblyName System.Drawing,System.Runtime.WindowsRuntime
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+$tmp = [System.IO.Path]::Combine($env:TEMP, "samarth_ocr_{os.getpid()}.png")
+$bmp = New-Object System.Drawing.Bitmap({w}, {h})
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen({l}, {t}, 0, 0, $bmp.Size)
+$bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
+function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); $tk.Wait(); $tk.Result }}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$sbmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("en-US"))
+$res = Await ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+$words = $res.Lines | ForEach-Object {{ $_.Words }} | ForEach-Object {{ @{{ text=$_.Text; x=[int]($_.BoundingRect.X)+{l}; y=[int]($_.BoundingRect.Y)+{t}; w=[int]$_.BoundingRect.Width; h=[int]$_.BoundingRect.Height }} }}
+@{{ words=@($words) }} | ConvertTo-Json -Depth 3 -Compress
+"""
+    try:
+        proc = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=15, creationflags=0x08000000)
+        data = json.loads((proc.stdout or "").strip() or "{}")
+        return data.get("words") or []
+    except Exception:
+        return []
+
+
+def auto_manual_map_unmapped_rows(target_pid, map_win):
+    """Detect unmapped (Our Code = 0) rows in Map Items via OCR and link matching items in Manual Map."""
+    mk = enum_children(map_win)
+    dg = next((k for k in mk if k["cls"] == "DataGridWndClass"), None)
+    manual_btn = next((k for k in mk if k["cls"] == "ThunderRT6CommandButton" and "manual" in k["text"].replace("&", "").lower() and "map" in k["text"].replace("&", "").lower()), None)
+    if not dg or not manual_btn or not manual_btn["enabled"]:
+        return 0
+
+    bring_to_front(map_win)
+    time.sleep(0.25)
+    dl, dt, dr, db = win32gui.GetWindowRect(dg["hwnd"])
+    words = ocr_window_words(dg["hwnd"])
+    if not words:
+        return 0
+
+    # Group OCR words into visual rows (skip column header in top 24px)
+    rows = []
+    for w in sorted([x for x in words if x["y"] >= dt + 22], key=lambda x: (x["y"], x["x"])):
+        placed = False
+        for r in rows:
+            if abs(w["y"] - r["y"]) <= 7:
+                r["words"].append(w)
+                placed = True
+                break
+        if not placed:
+            rows.append({"y": w["y"], "words": [w]})
+
+    # Find unmapped rows: have Supp Description (x in [dl+60..dl+260]) and NO Our Item Description (x in [dl+325..dl+435])
+    unmapped_rows = []
+    for r in rows:
+        supp_words = [w["text"] for w in sorted(r["words"], key=lambda x: x["x"]) if dl + 65 <= w["x"] <= dl + 255]
+        our_desc_words = [w["text"] for w in r["words"] if dl + 325 <= w["x"] <= dl + 435]
+        if supp_words and not our_desc_words:
+            unmapped_rows.append({"y": r["y"] + 6, "supp_desc": " ".join(supp_words)})
+
+    mapped_count = 0
+    for ur in unmapped_rows[:15]:
+        bring_to_front(map_win)
+        win32api.SetCursorPos((dl + 120, ur["y"]))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.15)
+        post_click(manual_btn["hwnd"])
+        dlg_map = 0
+        for _ in range(8):
+            time.sleep(0.25)
+            dlg_map = find_window_matching(target_pid, "Map Item code")
+            if dlg_map:
+                break
+        if not dlg_map:
+            continue
+
+        ml, mt, mr, mb = win32gui.GetWindowRect(dlg_map)
+        cwords = ocr_window_words(dlg_map)
+        # Candidate rows sit below y = mt + 95
+        crows = []
+        for w in sorted([x for x in cwords if x["y"] >= mt + 95], key=lambda x: (x["y"], x["x"])):
+            placed = False
+            for cr in crows:
+                if abs(w["y"] - cr["y"]) <= 7:
+                    cr["words"].append(w)
+                    placed = True
+                    break
+            if not placed:
+                crows.append({"y": w["y"], "words": [w]})
+
+        best_y = None
+        for cr in crows:
+            desc_toks = [w["text"] for w in sorted(cr["words"], key=lambda x: x["x"]) if ml + 95 <= w["x"] <= ml + 295]
+            pack_toks = [w["text"] for w in sorted(cr["words"], key=lambda x: x["x"]) if ml + 296 <= w["x"] <= ml + 365]
+            cand_desc = " ".join(desc_toks).strip()
+            cand_pack = " ".join(pack_toks).strip()
+            if cand_desc and item_matches_strictly(ur["supp_desc"], "", cand_desc, cand_pack):
+                best_y = cr["y"] + 6
+                break
+
+        if best_y is not None:
+            bring_to_front(dlg_map)
+            win32api.SetCursorPos((ml + 160, best_y))
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            time.sleep(0.1)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            time.sleep(0.35)
+            if find_window_matching(target_pid, "Map Item code"):
+                win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+                win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+                time.sleep(0.3)
+            if not find_window_matching(target_pid, "Map Item code"):
+                mapped_count += 1
+            else:
+                close_modal_form(target_pid, "Map Item code")
+        else:
+            close_modal_form(target_pid, "Map Item code")
+    return mapped_count
+
+
 def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False):
     import os
     if not csv_path or not os.path.isfile(csv_path):
@@ -687,6 +821,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                     if p_auto and not any(any(tok in " ".join(p.get("texts") or []).lower() for tok in ("error", "runtime", "run-time", "mismatch")) for p in p_auto):
                         dismiss_error_popups(target_pid)
                         time.sleep(0.3)
+                    auto_manual_map_unmapped_rows(target_pid, map_win)
                 popups = get_popups(target_pid)
 
     return {

@@ -180,6 +180,40 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 401, { ok: false, error: 'Unauthorized agent request' });
     }
 
+    if (req.method === 'GET' && p === '/samarth/ui/ocr') {
+      const ps = `
+Add-Type -AssemblyName System.Drawing
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+$tmp = [System.IO.Path]::Combine($env:TEMP, "samarth_ocr.png")
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+$bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+function Await($op, $t) { $m = $asTask.MakeGenericMethod($t); $task = $m.Invoke($null, @($op)); $task.Wait(); $task.Result }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$sbmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("en-US"))
+$res = Await ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+$lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].BoundingRect.Y); x=[int]($_.Words[0].BoundingRect.X) } }
+@{ ok=$true; lines=$lines } | ConvertTo-Json -Depth 4 -Compress
+`;
+      const out = await new Promise((resolve) => {
+        execFile('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms; ${ps}`], { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
+          try { resolve(JSON.parse(String(stdout || '').trim())); } catch { resolve({ ok: false, error: String(stderr || err?.message || stdout || 'No output') }); }
+        });
+      });
+      return sendJson(res, out.ok ? 200 : 500, out);
+    }
+
     if (req.method === 'GET' && p === '/samarth/db-check') {
       const conn = process.env.SAMARTH_SQL_CONN || 'Server=USER2-PC\\SQLEXPRESS,1433;Integrated Security=True;Connection Timeout=5';
       const ps = `$c = New-Object System.Data.SqlClient.SqlConnection("${conn.replace(/"/g, '')}"); try { $c.Open(); $cmd = $c.CreateCommand(); $cmd.CommandText = "SELECT name FROM sys.databases"; $r = $cmd.ExecuteReader(); $dbs = @(); while($r.Read()){ $dbs += $r[0] }; $c.Close(); @{ok=$true;dbs=$dbs}|ConvertTo-Json -Compress } catch { @{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress }`;
