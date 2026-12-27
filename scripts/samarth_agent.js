@@ -45,7 +45,7 @@ const PY_BIN = ['C:\\Python312\\python.exe', 'C:\\Program Files\\Python312\\pyth
 
 const DIAG_PATH = path.join(ROOT_DIR, 'scripts', 'samarth_diag.py');
 const MODALS_PATH = path.join(ROOT_DIR, 'scripts', 'samarth_modals.py');
-const DIAG_SCRIPTS = { map: DIAG_PATH, grid: DIAG_PATH, windows: DIAG_PATH, modals: MODALS_PATH, cleanup: DIAG_PATH, app: DIAG_PATH, mdi: DIAG_PATH, bills: DIAG_PATH, banner: DIAG_PATH, layout: DIAG_PATH };
+const DIAG_SCRIPTS = { map: DIAG_PATH, grid: DIAG_PATH, windows: DIAG_PATH, modals: MODALS_PATH, cleanup: DIAG_PATH, app: DIAG_PATH, mdi: DIAG_PATH, bills: DIAG_PATH, banner: DIAG_PATH, layout: DIAG_PATH, finditem: DIAG_PATH, prompt: DIAG_PATH, probe: DIAG_PATH };
 
 function runPythonFile(scriptPath, args, timeout = 60000, missingMsg = 'Python script not found on client PC.') {
   return new Promise((resolve) => {
@@ -120,6 +120,57 @@ function sendJson(res, status, data) {
 function checkAuth(req) {
   if (!AGENT_SECRET) return true;
   return String(req.headers['x-gateway-secret'] || '').trim() === AGENT_SECRET;
+}
+
+// One Samarth UI action at a time. Two python runs driving the same VB6 windows at
+// once steal focus and clicks from each other, which makes "Proceed to Mapping"
+// succeed instantly one time and do nothing the next. Mutating actions fail fast
+// with 409 SAMARTH_BUSY; read-only inspect waits up to `waitMs`.
+let samarthBusyLabel = '';
+const samarthWaiters = [];
+
+function samarthAcquire(label, waitMs) {
+  if (!samarthBusyLabel) {
+    samarthBusyLabel = label;
+    return Promise.resolve(true);
+  }
+  if (waitMs <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const entry = { label, resolve, timer: null };
+    entry.timer = setTimeout(() => {
+      const i = samarthWaiters.indexOf(entry);
+      if (i >= 0) samarthWaiters.splice(i, 1);
+      resolve(false);
+    }, waitMs);
+    samarthWaiters.push(entry);
+  });
+}
+
+function samarthRelease() {
+  const next = samarthWaiters.shift();
+  if (next) {
+    clearTimeout(next.timer);
+    samarthBusyLabel = next.label;
+    next.resolve(true);
+  } else {
+    samarthBusyLabel = '';
+  }
+}
+
+async function runLocked(res, label, waitMs, fn) {
+  const got = await samarthAcquire(label, waitMs);
+  if (!got) {
+    return sendJson(res, 409, {
+      ok: false,
+      code: 'SAMARTH_BUSY',
+      error: `Samarth is busy: ${samarthBusyLabel || 'another automation'} is running. Wait for it to finish, then retry.`,
+    });
+  }
+  try {
+    await fn();
+  } finally {
+    samarthRelease();
+  }
 }
 
 function writeImportCsv(filename, csvText) {
@@ -201,6 +252,7 @@ const server = http.createServer(async (req, res) => {
         export_dir: SAMARTH_EXPORT_DIR,
         import_dir: SAMARTH_IMPORT_DIR,
         python_ok: Boolean(PY_BIN && fs.existsSync(PY_PATH)),
+        samarth_busy: samarthBusyLabel || null,
       });
     }
 
@@ -254,28 +306,35 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
     }
 
     if (req.method === 'GET' && p === '/samarth/ui/inspect') {
-      const out = await runPython(['inspect'], 30000);
-      return sendJson(res, out.ok ? 200 : 409, out);
+      return runLocked(res, 'inspect', 15000, async () => {
+        const out = await runPython(['inspect'], 30000);
+        sendJson(res, out.ok ? 200 : 409, out);
+      });
     }
 
     if (req.method === 'GET' && p === '/samarth/ui/inspect-find') {
       const screen = String(u.searchParams.get('screen') || 'item-master');
-      const out = await runPython(['inspect-find', '--screen', screen], 35000);
-      return sendJson(res, out.ok ? 200 : 409, out);
+      return runLocked(res, 'inspect-find', 15000, async () => {
+        const out = await runPython(['inspect-find', '--screen', screen], 35000);
+        sendJson(res, out.ok ? 200 : 409, out);
+      });
     }
 
     const b = req.method === 'POST' ? await readJsonBody(req) : {};
 
     if (req.method === 'POST' && p === '/samarth/ui/diag') {
+      return runLocked(res, 'diag', 0, async () => {
       const action = String(b.action || 'map').trim();
       const script = DIAG_SCRIPTS[action];
       if (!script) {
         return sendJson(res, 400, { ok: false, error: `Invalid diag action (use ${Object.keys(DIAG_SCRIPTS).join(', ')}).` });
       }
-      // Optional extra positional args, e.g. ["start"] for action "app".
+      // Optional extra positional args, e.g. ["start"] for action "app" or
+      // ["SZETALO PLUS 10TAB~15 TAB"] for action "finditem". execFile passes argv
+      // directly with no shell, so spaces are safe.
       const extraArgs = (Array.isArray(b.args) ? b.args : [])
         .map((a) => String(a))
-        .filter((a) => /^[A-Za-z0-9_.:/%-]{1,40}$/.test(a));
+        .filter((a) => a.length <= 90 && !/[\r\n\0]/.test(a));
       // OCR dumps can be large; have the script write the JSON to a file and read that
       // back instead of relying on stdout, which execFile may truncate.
       const outFile = path.join(ROOT_DIR, 'data', `.diag-${action}-${process.pid}-${Date.now()}.json`);
@@ -287,16 +346,21 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
         }
       } catch { /* keep stdout-parsed result */ }
       try { fs.unlinkSync(outFile); } catch { /* ignore */ }
-      return sendJson(res, out.ok ? 200 : 409, out);
+      sendJson(res, out.ok ? 200 : 409, out);
+      });
     }
 
     if (req.method === 'POST' && p === '/samarth/ui/open') {
       const screen = String(b.screen || 'import').toLowerCase();
-      const out = await runPython(['open', '--screen', screen], 30000);
-      return sendJson(res, out.ok ? 200 : 409, out);
+      return runLocked(res, 'open-screen', 0, async () => {
+        const out = await runPython(['open', '--screen', screen], 30000);
+        sendJson(res, out.ok ? 200 : 409, out);
+      });
     }
 
     if (req.method === 'POST' && (p === '/samarth/export-and-check' || p === '/samarth/import-file')) {
+      const importLabel = p === '/samarth/import-file' ? 'import-file' : 'check-file';
+      return runLocked(res, importLabel, 0, async () => {
       const isImport = p === '/samarth/import-file';
       const targetPath = b.csv_text
         ? writeImportCsv(b.filename || 'invoice.csv', b.csv_text)
@@ -316,54 +380,64 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
       try {
         const out = await runPython(pyArgs, isImport && tmpPlan ? 300000 : 60000);
         const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
-        return sendJson(res, status, { triggered: true, exported_csv_path: targetPath, format: fmt, ...out });
+        sendJson(res, status, { triggered: true, exported_csv_path: targetPath, format: fmt, ...out });
       } finally {
         if (tmpPlan) { try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ } }
       }
+      });
     }
 
     if (req.method === 'POST' && p === '/samarth/ui/lookup-supplier') {
-      const out = await runPython(['lookup-supplier', '--supplier-name', String(b.supplier_name || '')], 30000);
-      return sendJson(res, out.ok ? 200 : 409, out);
+      return runLocked(res, 'lookup-supplier', 0, async () => {
+        const out = await runPython(['lookup-supplier', '--supplier-name', String(b.supplier_name || '')], 30000);
+        sendJson(res, out.ok ? 200 : 409, out);
+      });
     }
 
     if (req.method === 'POST' && p === '/samarth/ui/create-company') {
-      const pyArgs = ['create-company', '--company-name', String(b.name || '').trim()];
-      if (b.code) pyArgs.push('--company-code', String(b.code).trim());
-      if (b.commit === true) pyArgs.push('--commit');
-      const out = await runPython(pyArgs, 35000);
-      return sendJson(res, out.ok ? 200 : 409, out);
+      return runLocked(res, 'create-company', 0, async () => {
+        const pyArgs = ['create-company', '--company-name', String(b.name || '').trim()];
+        if (b.code) pyArgs.push('--company-code', String(b.code).trim());
+        if (b.commit === true) pyArgs.push('--commit');
+        const out = await runPython(pyArgs, 35000);
+        sendJson(res, out.ok ? 200 : 409, out);
+      });
     }
 
     if (req.method === 'POST' && p === '/samarth/ui/create-item') {
-      const pyArgs = ['create-item', '--item-desc', String(b.description || '').trim()];
-      if (b.item_type) pyArgs.push('--item-type', String(b.item_type));
-      if (b.category) pyArgs.push('--category', String(b.category));
-      if (b.manufacturer) pyArgs.push('--manufacturer', String(b.manufacturer));
-      if (b.company_code) pyArgs.push('--company-code', String(b.company_code));
-      if (b.packing) pyArgs.push('--packing', String(b.packing));
-      if (b.commit === true) pyArgs.push('--commit');
-      const out = await runPython(pyArgs, 35000);
-      return sendJson(res, out.ok ? 200 : 409, out);
+      return runLocked(res, 'create-item', 0, async () => {
+        const pyArgs = ['create-item', '--item-desc', String(b.description || '').trim()];
+        if (b.item_type) pyArgs.push('--item-type', String(b.item_type));
+        if (b.category) pyArgs.push('--category', String(b.category));
+        if (b.manufacturer) pyArgs.push('--manufacturer', String(b.manufacturer));
+        if (b.company_code) pyArgs.push('--company-code', String(b.company_code));
+        if (b.packing) pyArgs.push('--packing', String(b.packing));
+        if (b.commit === true) pyArgs.push('--commit');
+        const out = await runPython(pyArgs, 35000);
+        sendJson(res, out.ok ? 200 : 409, out);
+      });
     }
 
     if (req.method === 'POST' && p === '/samarth/ensure-masters') {
-      const tmpPlan = path.join(ROOT_DIR, 'data', `.agent-plan-${process.pid}-${Date.now()}.json`);
-      fs.writeFileSync(tmpPlan, JSON.stringify(b.plan || {}), 'utf8');
-      try {
-        const pyArgs = ['ensure-masters', '--plan-file', tmpPlan];
-        if (b.commit === true) pyArgs.push('--commit');
-        const out = await runPython(pyArgs, 300000);
-        return sendJson(res, out.ok ? 200 : 409, out);
-      } finally {
-        try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ }
-      }
+      return runLocked(res, 'ensure-masters', 0, async () => {
+        const tmpPlan = path.join(ROOT_DIR, 'data', `.agent-plan-${process.pid}-${Date.now()}.json`);
+        fs.writeFileSync(tmpPlan, JSON.stringify(b.plan || {}), 'utf8');
+        try {
+          const pyArgs = ['ensure-masters', '--plan-file', tmpPlan];
+          if (b.commit === true) pyArgs.push('--commit');
+          const out = await runPython(pyArgs, 300000);
+          sendJson(res, out.ok ? 200 : 409, out);
+        } finally {
+          try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ }
+        }
+      });
     }
 
     if (req.method === 'POST' && p === '/samarth/ui/map-unmapped') {
       // Re-run ONLY the item-mapping step for a bill that is already imported into
       // Samarth. The Python side opens Map Items, loads the bill, runs AUTO Map,
       // creates missing masters, runs AUTO Map again, then manually maps what is left.
+      return runLocked(res, 'map-unmapped', 0, async () => {
       const pyArgs = ['map-unmapped'];
       if (String(b.bill_no || '').trim()) pyArgs.push('--bill-no', String(b.bill_no).trim());
       if (b.commit === true) pyArgs.push('--commit');
@@ -384,17 +458,29 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
           }
         } catch { /* keep stdout-parsed result */ }
         const status = out.ok ? 200 : (/not running|open|dialog/i.test(String(out.error || '')) ? 409 : 500);
-        return sendJson(res, status, { triggered: true, ...out });
+        sendJson(res, status, { triggered: true, ...out });
       } finally {
         if (tmpPlan) { try { fs.unlinkSync(tmpPlan); } catch { /* ignore */ } }
         try { fs.unlinkSync(outFile); } catch { /* ignore */ }
       }
+      });
     }
 
     return sendJson(res, 404, { ok: false, error: 'Unknown agent route' });
   } catch (err) {
     return sendJson(res, 500, { ok: false, error: err.message });
   }
+});
+
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    // A second agent instance (e.g. a duplicate run-agent.cmd loop) exits cleanly
+    // instead of crashing with a stack trace every few seconds.
+    console.log(`[SamarthAgent] Port ${AGENT_PORT} is already served by another agent instance. Duplicate exits.`);
+    process.exit(0);
+  }
+  console.error('[SamarthAgent] Server error:', err && err.message ? err.message : err);
+  process.exit(1);
 });
 
 server.listen(AGENT_PORT, '127.0.0.1', () => {

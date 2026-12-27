@@ -17,6 +17,7 @@ const {
   toChatId,
 } = require('./config');
 const { db, logActivity, getProfile } = require('./db');
+const pharmarack = require('./pharmarack');
 const {
   round2,
   toNum,
@@ -865,7 +866,13 @@ async function callSamarthAgent(agentPath, { method = 'POST', body = null, timeo
       return { ok: false, error: txt || `Agent HTTP ${resp.status}` };
     }
   } catch (err) {
-    return { ok: false, error: `Client PC Samarth agent unreachable (${err.message}). Check the SamarthVpsTunnel SSH tunnel and SamarthClientAgent service on the client PC.` };
+    const isTimeout = /timeout|abort/i.test(String(err?.message || ''));
+    return {
+      ok: false,
+      error: isTimeout
+        ? `Samarth automation timed out after ${Math.round(timeoutMs / 1000)}s on the client PC (large bill or Samarth dialog waiting).`
+        : `Client PC Samarth agent unreachable (${err.message}). Check the SamarthVpsTunnel SSH tunnel and SamarthClientAgent service on the client PC.`,
+    };
   }
 }
 
@@ -981,7 +988,17 @@ async function notifyOwnerOfNewMasters(openwa, plan, out) {
   if (!out || !out.ok) return { sent: false };
   const coList = (out.companies || []).filter((c) => c.status === 'created');
   const itList = (out.items || []).filter((i) => i.status === 'created');
-  if (!coList.length && !itList.length) return { sent: false };
+  const skippedList = (out.items || []).filter((i) => i.status === 'skipped_no_company');
+  if (skippedList.length) {
+    const names = skippedList.map((i) => i.description).join(', ');
+    logActivity(
+      'SamarthUI',
+      'warn',
+      `Bill ${plan.bill_no}: Could not add ${skippedList.length} item(s) because the company name is missing or unclear (${names}). Please add them manually in Samarth.`,
+      { bill_no: plan.bill_no, skipped_items: skippedList.map((i) => i.description) },
+    );
+  }
+  if (!coList.length && !itList.length && !skippedList.length) return { sent: false };
   if (!openwa || !openwa.isLive()) return { sent: false, reason: 'WhatsApp offline' };
   const profile = getProfile(true);
   const recipients = Array.from(new Set([
@@ -990,17 +1007,30 @@ async function notifyOwnerOfNewMasters(openwa, plan, out) {
   ].filter(Boolean)));
   if (!recipients.length) return { sent: false, reason: 'No recipients' };
 
+  const header = (coList.length || itList.length)
+    ? `*New Items Added in Samarth*`
+    : `*Action Needed — Item(s) Skipped*`;
   const lines = [
-    `*New Samarth Master(s) Created*`,
+    header,
     `Bill: *${plan.bill_no}* (${plan.supplier_name})`,
   ];
   if (coList.length) {
-    lines.push('', `*Company Master (${coList.length}):*`);
+    lines.push('', `*New Companies (${coList.length}):*`);
     for (const c of coList.slice(0, 10)) lines.push(`• ${c.name} (${c.code})`);
   }
   if (itList.length) {
-    lines.push('', `*Item Master (${itList.length}):*`);
-    for (const i of itList.slice(0, 15)) lines.push(`• ${i.description}${i.company_code ? ` [${i.company_code}]` : ''}`);
+    lines.push('', `*New Items (${itList.length}):*`);
+    for (const i of itList.slice(0, 15)) {
+      const codePart = i.samarth_code ? ` — Code: *${i.samarth_code}*` : '';
+      const compPart = i.company_code ? ` (${i.company_code})` : '';
+      lines.push(`• ${i.description}${codePart}${compPart}`);
+    }
+  }
+  if (skippedList.length) {
+    lines.push('', `*⚠️ Please Add Manually (${skippedList.length}):*`);
+    for (const i of skippedList.slice(0, 15)) {
+      lines.push(`• ${i.description} — company name missing, please add in Samarth.`);
+    }
   }
   const body = lines.join('\n');
   let sentCount = 0;
@@ -1065,9 +1095,10 @@ async function ensureSamarthMastersForInvoice(invoiceId, { commit = true, openwa
       items: uncached,
     };
   }
+  await enrichSamarthMasterPlanWithPharmarack(plan);
   const agent = getSamarthAgentConfig();
   if (agent.url) {
-    const out = await callSamarthAgent('/samarth/ensure-masters', { body: { plan, commit }, timeoutMs: 300000 });
+    const out = await callSamarthAgent('/samarth/ensure-masters', { body: { plan, commit }, timeoutMs: 600000 });
     if (out.ok) {
       saveSamarthItemCache(out.items, plan.items);
       logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)${cachedCount ? ` (${cachedCount} cached)` : ''}`);
@@ -1098,6 +1129,7 @@ async function ensureSamarthMastersForInvoice(invoiceId, { commit = true, openwa
       });
     });
     if (out.ok) {
+      saveSamarthItemCache(out.items, plan.items);
       logActivity('SamarthUI', 'success', `Masters check for ${plan.bill_no}: created ${out.companies_created || 0} company, ${out.items_created || 0} item master(s)`);
       if (commit) await notifyOwnerOfNewMasters(openwa, plan, out);
     }
@@ -1126,6 +1158,7 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
   const resolvedDistId = row.distributor_id || matchedDist?.distributor_id || '';
   let mastersResult = null;
   const masterPlan = commit ? buildSamarthMasterPlan(invoiceId) : null;
+  if (masterPlan) await enrichSamarthMasterPlanWithPharmarack(masterPlan);
   if (commit && !agent.url) {
     try {
       mastersResult = await ensureSamarthMastersForInvoice(invoiceId, { commit: true, openwa });
@@ -1162,7 +1195,7 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
         commit,
         ...(masterPlan ? { plan: masterPlan } : {}),
       },
-      timeoutMs: masterPlan ? 300000 : 65000,
+      timeoutMs: masterPlan ? 600000 : 65000,
     });
     if (samarthUi && !('triggered' in samarthUi)) samarthUi.triggered = true;
     if (commit && samarthUi?.masters) {
@@ -1712,6 +1745,62 @@ function buildSamarthMasterPlan(invoiceId) {
   };
 }
 
+async function enrichSamarthMasterPlanWithPharmarack(plan) {
+  if (!plan || !Array.isArray(plan.items) || !plan.items.length) return plan;
+  let prRes;
+  try {
+    prRes = await pharmarack.lookupMedicineMetadata(plan.items);
+  } catch {
+    return plan;
+  }
+  if (!prRes?.ok || !prRes.matches) return plan;
+
+  const usedCodes = new Set();
+  const companyMap = new Map();
+  let enrichedCount = 0;
+
+  for (const it of plan.items) {
+    const key = samarthCacheKey(it.description, it.packing);
+    const hit = prRes.matches[key];
+    if (hit) {
+      it.pharmarack_company = hit.company_name || '';
+      it.pharmarack_mrp = round2(hit.mrp || 0);
+      it.pharmarack_packing = hit.packing || '';
+      if (hit.generic_group) {
+        it.generic_group = hit.generic_group;
+      }
+      it.metadata_source = 'pharmarack';
+      // Prefer authoritative Pharmarack company name over CSV abbreviations / supplier fallbacks.
+      if (hit.company_name) {
+        it.company_name = hit.company_name;
+        it.manufacturer = hit.manufacturer || hit.company_name.slice(0, 12);
+      }
+      // Fill MRP from Pharmarack whenever missing/0 on the invoice CSV.
+      if (Number(it.mrp || 0) <= 0 && Number(hit.mrp || 0) > 0) {
+        it.mrp = round2(hit.mrp);
+      }
+      enrichedCount += 1;
+    }
+    const companyName = String(it.company_name || 'GENERAL').trim().toUpperCase();
+    const companyKey = companyName.replace(/\s+/g, ' ');
+    if (!companyMap.has(companyKey)) {
+      companyMap.set(companyKey, {
+        code: generateUniqueCompanyCode(companyName, usedCodes),
+        name: companyName,
+        manufacturer: String(it.manufacturer || '').trim().toUpperCase(),
+      });
+    }
+    it.company_code = companyMap.get(companyKey).code;
+  }
+
+  plan.companies = Array.from(companyMap.values());
+  plan.pharmarack_enriched_count = enrichedCount;
+  if (enrichedCount > 0) {
+    logActivity('Pharmarack', 'info', `Enriched ${enrichedCount}/${plan.items.length} item(s) with Pharmarack company/MRP for ${plan.bill_no}`);
+  }
+  return plan;
+}
+
 module.exports = {
   EBILL_CANONICAL_COLUMNS,
   INVOICE_HEADER_ALIASES,
@@ -1721,6 +1810,7 @@ module.exports = {
   inferSamarthItemType,
   generateUniqueCompanyCode,
   buildSamarthMasterPlan,
+  enrichSamarthMasterPlanWithPharmarack,
   formatInvoiceRowForApi,
   formatOwnerInvoiceWhatsAppAlert,
   ingestInvoiceSpreadsheet,

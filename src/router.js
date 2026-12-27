@@ -32,6 +32,7 @@ const {
   ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
+  enrichSamarthMasterPlanWithPharmarack,
   testGmailConnection,
   syncGmailInvoices,
   handleOwnerInvoiceCommand,
@@ -607,6 +608,7 @@ function createRequestHandler({ openwa }) {
         }
         logActivity('SamarthUI', 'info', `Re-run Samarth mapping requested for ${row.bill_no} (${row.supplier_name}) from the admin panel`);
         const rerunPlan = buildSamarthMasterPlan(invoiceId);
+        await enrichSamarthMasterPlanWithPharmarack(rerunPlan);
         const mapOut = await callSamarthAgent('/samarth/ui/map-unmapped', {
           body: {
             invoice_id: invoiceId,
@@ -616,7 +618,7 @@ function createRequestHandler({ openwa }) {
             commit: true,
           },
           // Mapping can OCR the grid, create missing masters, and drive Manual Map.
-          timeoutMs: 300000,
+          timeoutMs: 600000,
         });
         const routeMissing = Boolean(mapOut && mapOut.ok === false && /unknown.*(route|path)|no such route|not (yet )?(implemented|supported)/i.test(String(mapOut.error || '')));
         const freshRow = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);

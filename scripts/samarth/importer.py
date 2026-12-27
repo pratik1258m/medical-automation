@@ -1,0 +1,415 @@
+"""High-level Samarth import and unmapped-row mapping workflows."""
+import json
+import os
+import re
+import time
+
+from .overlay import set_overlay_status
+from .win32_ui import (
+    FORMAT_LABELS,
+    MENU_IDS,
+    _is_fatal_popup,
+    bring_to_front,
+    close_modal_form,
+    dismiss_error_popups,
+    ensure_no_modal_open,
+    find_mdi,
+    find_modal_forms,
+    find_window_matching,
+    get_import_fields,
+    get_popups,
+    handle_map_prompt_popups,
+    post_click,
+    post_menu,
+    raise_mdi_child,
+    safe_set_text,
+    user32,
+    win32api,
+    win32con,
+    win32gui,
+)
+from .masters import select_supplier_via_f1
+from .mapping import (
+    _find_map_items,
+    _map_grid_layout,
+    _quit_map_items,
+    auto_manual_map_unmapped_rows,
+    click_auto_map,
+    ensure_masters_for_unmapped_rows,
+    load_map_bill,
+    open_map_items_with_retry,
+    read_map_status,
+    resolve_map_window,
+)
+
+def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False, plan=None):
+    import os
+    if not csv_path or not os.path.isfile(csv_path):
+        raise RuntimeError(f"CSV file not found: {csv_path}")
+    dismiss_error_popups(target_pid)
+    # A stale "Map ?" prompt from a previous run should go to Map Items (Yes), not be discarded.
+    handle_map_prompt_popups(target_pid)
+    # Dismiss any leftover non-fatal non-map Yes/No prompt before starting fresh.
+    for p in get_popups(target_pid):
+        txt = " ".join(p.get("texts") or []).lower()
+        if any(tok in txt for tok in ("type mismatch", "run-time error", "runtime error", "modal", "overflow", "subscript", "object variable")):
+            continue
+        no_btn = next((b for b in p.get("buttons") or [] if b["text"].replace("&", "").strip().upper() in ("NO", "CANCEL")), None)
+        if no_btn:
+            post_click(no_btn["hwnd"])
+            time.sleep(0.25)
+    dismiss_error_popups(target_pid)
+    # Close any leftover Help/modal dialogs before opening Import Purchase Data (prevents VB6 Error 401).
+    for needle in ("Map Item code", "Company Master - Help", "Supplier Master - Help", "Item Master - Help Selection"):
+        if find_window_matching(target_pid, needle):
+            close_modal_form(target_pid, needle)
+    if get_popups(target_pid) or any(find_window_matching(target_pid, n) for n in ("Map Item code", "Company Master - Help", "Supplier Master - Help", "Item Master - Help Selection")):
+        raise RuntimeError("Close open Samarth modal/popup dialog before importing.")
+    close_modal_form(target_pid, "Item Master")
+    close_modal_form(target_pid, "Company Master")
+    # Close any stale Map Items screen cleanly via Quit -> No so the new import opens on the new bill.
+    if commit:
+        old_map = _find_map_items(target_pid)
+        if old_map:
+            _quit_map_items(target_pid, old_map)
+            time.sleep(0.3)
+        if _find_map_items(target_pid):
+            close_modal_form(target_pid, "Map Items")
+            time.sleep(0.3)
+    mdi = find_mdi(target_pid)
+    if mdi and user32.IsWindow(mdi):
+        bring_to_front(mdi)
+    dlg = find_window_matching(target_pid, "Import purchase data")
+    if not dlg:
+        mdi = find_mdi(target_pid)
+        if not mdi or not user32.IsWindow(mdi):
+            raise RuntimeError("Samarth main window not found (ensure company is logged in).")
+        post_menu(mdi, MENU_IDS["import"])
+        for attempt in range(60):
+            time.sleep(0.2)
+            dlg = find_window_matching(target_pid, "Import purchase data")
+            if dlg:
+                break
+            if attempt == 20:
+                bring_to_front(mdi)
+                post_menu(mdi, MENU_IDS["import"])
+    if not dlg:
+        raise RuntimeError("Could not open Import purchase data dialog.")
+    bring_to_front(dlg)
+
+    ui = get_import_fields(dlg)
+    if len(ui["boxes"]) < 6:
+        raise RuntimeError(f"Unexpected Import purchase data layout: {len(ui['boxes'])} textboxes.")
+
+    # 1. Select Supplier FIRST (so VB6 doesn't reset the radio button after F1)
+    set_overlay_status("Selecting supplier in Samarth…")
+    if supplier_code:
+        sup_hwnd = ui["fields"]["supplier_code"]["hwnd"]
+        sl, st, sr, sb = win32gui.GetWindowRect(sup_hwnd)
+        win32api.SetCursorPos(((sl + sr) // 2, (st + sb) // 2))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.1)
+        safe_set_text(sup_hwnd, supplier_code)
+        win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.25)
+        win32api.keybd_event(win32con.VK_TAB, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.3)
+        ui_check = get_import_fields(dlg)
+        if not ui_check.get("fields", {}).get("supplier_name", {}).get("text", "").strip() and supplier_name_hint:
+            select_supplier_via_f1(target_pid, sup_hwnd, supplier_name_hint)
+            time.sleep(0.35)
+    elif supplier_name_hint or "Samarth_Purchase_" in csv_path:
+        inferred = supplier_name_hint
+        if not inferred:
+            import os, re
+            base = os.path.splitext(os.path.basename(csv_path))[0]
+            inferred = re.sub(r"^Samarth_Purchase_[^_]+_", "", base).replace("_", " ").strip()
+        select_supplier_via_f1(target_pid, ui["fields"]["supplier_code"]["hwnd"], inferred)
+        time.sleep(0.35)
+
+    # 2. Re-read dialog & select format radio button with a real click + BM_GETCHECK verify
+    bring_to_front(dlg)
+    time.sleep(0.15)
+    ui = get_import_fields(dlg)
+    label = FORMAT_LABELS[fmt]
+    radio = next((r for r in ui["radios"] if r["text"] == label), None)
+    if not radio:
+        raise RuntimeError(f"Format radio not found: {label}")
+    BM_GETCHECK = 0x00F0
+    BM_CLICK = 0x00F5
+    for _ in range(3):
+        rl, rt, rr, rb = win32gui.GetWindowRect(radio["hwnd"])
+        win32api.SetCursorPos((rl + 15, (rt + rb) // 2))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.2)
+        if win32api.SendMessage(radio["hwnd"], BM_GETCHECK, 0, 0) == 1:
+            break
+        win32api.PostMessage(radio["hwnd"], BM_CLICK, 0, 0)
+        time.sleep(0.2)
+        if win32api.SendMessage(radio["hwnd"], BM_GETCHECK, 0, 0) == 1:
+            break
+    # 3. Clear any popup triggered by prior state before filling path & clicking Check file
+    set_overlay_status("Checking CSV file in Samarth…")
+    dismiss_error_popups(target_pid)
+    safe_set_text(ui["fields"]["file_name"]["hwnd"], csv_path)
+    time.sleep(0.2)
+
+    check_btn = next((b for b in ui["buttons"] if "check file" in (b["text"] or "").lower()), None)
+    if not check_btn:
+        raise RuntimeError("Check file button not found.")
+    post_click(check_btn["hwnd"])
+    # Wait only until the file is parsed and Import Purchase becomes enabled.
+    deadline = time.time() + 4.0
+    after = get_import_fields(dlg)
+    af = after.get("fields", {})
+    import_btn = next((b for b in after["buttons"] if "import purchase" in (b["text"] or "").lower()), None)
+    while time.time() < deadline:
+        if (import_btn and import_btn["enabled"]
+                and str(af.get("bill_number", {}).get("text", "")).strip()):
+            break
+        time.sleep(0.15)
+        after = get_import_fields(dlg)
+        af = after.get("fields", {})
+        import_btn = next((b for b in after["buttons"] if "import purchase" in (b["text"] or "").lower()), None)
+    time.sleep(0.15)
+
+    popups = get_popups(target_pid)
+    checked_fields = dict(af)
+    checked_bill_no = str(checked_fields.get("bill_number", {}).get("text", "") or (plan or {}).get("bill_no") or "").strip()
+
+    import_clicked = False
+    map_screen_opened = False
+    map_find_clicked = False
+    auto_mapped = False
+    masters_result = None
+    manual_mapped = 0
+    unmapped_remaining = None
+    map_status_before = None
+    map_status_after = None
+    map_error = ""
+    manual_debug = {}
+    prompt_debug = []
+    timings = {}
+    if commit and not popups and import_btn and import_btn["enabled"]:
+        set_overlay_status("Importing bill into Samarth…")
+        t_import = time.time()
+        post_click(import_btn["hwnd"])
+        import_clicked = True
+        popups = []
+        # Import can take 20s+ on a busy PC. Wait for the Map Items screen and answer the
+        # "Proceed to Mapping" prompt the moment it appears — it may be a #32770 dialog OR
+        # a VB6 modal form, so every tick checks both (no fixed 60 s stall, no missed prompt).
+        import_deadline = time.time() + 60.0
+        saw_fatal = False
+        while time.time() < import_deadline:
+            if _find_map_items(target_pid) and not get_popups(target_pid) and not find_modal_forms(target_pid):
+                break
+            pr = handle_map_prompt_popups(target_pid, rounds=1)
+            if pr.get("kinds"):
+                prompt_debug.extend(pr["kinds"])
+                set_overlay_status("Proceeding to Map Items…")
+            popups = get_popups(target_pid)
+            if any(_is_fatal_popup(p) for p in popups):
+                saw_fatal = True
+                break
+            if popups:
+                dismiss_error_popups(target_pid)
+            time.sleep(0.08)
+        timings["import_to_map_screen_sec"] = round(time.time() - t_import, 2)
+        after = get_import_fields(dlg)
+        af = after.get("fields", {})
+        if not af.get("bill_number", {}).get("text", "").strip():
+            # Import dialog closes once Map Items opens; preserve the pre-import checked fields.
+            af = checked_fields
+        has_error_popup = saw_fatal or any(_is_fatal_popup(p) for p in popups)
+        # Wait for Map Items if it is not open yet (usually it appears within ~100 ms).
+        map_win = 0
+        t_map_wait = time.time()
+        set_overlay_status("Waiting for Map Items screen…")
+        map_deadline = time.time() + 20.0
+        while time.time() < map_deadline:
+            map_win = _find_map_items(target_pid)
+            if map_win:
+                break
+            pr = handle_map_prompt_popups(target_pid, rounds=1)
+            if pr.get("kinds"):
+                prompt_debug.extend(pr["kinds"])
+                set_overlay_status("Proceeding to Map Items…")
+            popups = get_popups(target_pid)
+            if any(_is_fatal_popup(p) for p in popups):
+                break
+            if popups:
+                dismiss_error_popups(target_pid)
+            time.sleep(0.08)
+        timings["map_screen_wait_sec"] = round(time.time() - t_map_wait, 2)
+        map_win = _find_map_items(target_pid) or map_win
+        popups = get_popups(target_pid)
+        # Auto-click harmless confirmation/info OK popups (e.g. "Imported successfully")
+        if popups and not has_error_popup:
+            dismiss_error_popups(target_pid)
+            time.sleep(0.15)
+            popups = get_popups(target_pid)
+        _map_err = ""
+        if (map_win or (not popups and not has_error_popup)) and mdi:
+            # One bad window handle must never lose the fact that the bill WAS imported:
+            # every mapping sub-step is guarded and reported in map_error.
+            try:
+                if not map_win:
+                    map_win, _map_err = open_map_items_with_retry(target_pid, mdi)
+                map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                popups = get_popups(target_pid)
+                map_screen_opened = bool(map_win)
+                bill_no_now = af.get("bill_number", {}).get("text", "").strip() or checked_bill_no
+                map_error = _map_err or ""
+                if map_win:
+                    map_status_before = read_map_status(target_pid, map_win)
+                    # Ensure the freshly imported bill is loaded (load_map_bill skips Find when already loaded).
+                    if bill_no_now:
+                        set_overlay_status(f"Loading bill {bill_no_now}…")
+                        load_out = load_map_bill(target_pid, map_win, bill_no_now)
+                        if load_out.get("map_win"):
+                            map_win = load_out["map_win"]
+                        map_find_clicked = bool(load_out.get("find_clicked"))
+                        if load_out.get("error"):
+                            map_error = load_out["error"]
+                        time.sleep(0.1)
+                    map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                    if map_win:
+                        set_overlay_status("Running AUTO Map…")
+                        auto_mapped = click_auto_map(target_pid, map_win)
+                    if auto_mapped and plan:
+                        set_overlay_status("Checking unmapped masters…")
+                        map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                        masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
+                        newer = _find_map_items(target_pid)
+                        if newer:
+                            map_win = newer
+                    if map_win:
+                        set_overlay_status("Manual mapping unmapped rows…")
+                        raise_mdi_child(map_win)
+                        manual_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+                        if manual_debug:
+                            try:
+                                import os as _os
+                                dbg_dir = r"C:\medical-automation\data" if _os.path.isdir(r"C:\medical-automation\data") else _os.path.dirname(csv_path)
+                                with open(_os.path.join(dbg_dir, "last_manual_debug.json"), "w", encoding="utf-8") as _fh:
+                                    json.dump({"bill_no": bill_no_now, "manual_mapped": manual_mapped, "debug": manual_debug}, _fh, default=str, indent=2)
+                            except Exception:
+                                pass
+                        map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                        if map_win:
+                            map_status_after = read_map_status(target_pid, map_win)
+                            unmapped_remaining = map_status_after.get("unmapped")
+                            if unmapped_remaining is None:
+                                # Banner unreadable/unparsed: fall back to OCR grid row count.
+                                lay = _map_grid_layout(map_win)
+                                if not lay.get("err"):
+                                    unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
+                    popups = get_popups(target_pid)
+                else:
+                    popups = get_popups(target_pid)
+            except Exception as exc:
+                map_error = (f"{map_error}; " if map_error else "") + f"{type(exc).__name__}: {exc}"
+                map_win = _find_map_items(target_pid) or map_win
+                popups = get_popups(target_pid)
+
+    return {
+        "ok": True,
+        "action": "import-file" if commit else "check-file",
+        "format": label,
+        "csv_path": csv_path,
+        "supplier_code": af.get("supplier_code", {}).get("text", ""),
+        "supplier_name": af.get("supplier_name", {}).get("text", ""),
+        "file_name": af.get("file_name", {}).get("text", ""),
+        "bill_number": af.get("bill_number", {}).get("text", ""),
+        "bill_date": af.get("bill_date", {}).get("text", ""),
+        "recd_date": af.get("recd_date", {}).get("text", ""),
+        "import_enabled": bool(import_btn and import_btn["enabled"]),
+        "import_clicked": import_clicked,
+        "map_screen_opened": map_screen_opened,
+        "map_find_clicked": map_find_clicked,
+        "auto_mapped": auto_mapped,
+        "manual_mapped": manual_mapped,
+        "unmapped_remaining": unmapped_remaining,
+        "map_status_before": map_status_before,
+        "map_status_after": map_status_after,
+        "map_error": map_error,
+        "masters": masters_result,
+        "manual_debug": manual_debug,
+        "prompt_debug": prompt_debug,
+        "timings": timings,
+        "popups": popups,
+    }
+
+def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True):
+    """Re-run Find -> AUTO Map -> create missing masters -> AUTO Map again -> manual map for an imported bill."""
+    dismiss_error_popups(target_pid)
+    handle_map_prompt_popups(target_pid)
+    if not ensure_no_modal_open(target_pid):
+        return {"ok": False, "error": "Close the open Samarth dialog first.", "popups": get_popups(target_pid)}
+    mdi = find_mdi(target_pid)
+    if not mdi:
+        return {"ok": False, "error": "Samarth main window not found."}
+    map_win, open_err = open_map_items_with_retry(target_pid, mdi)
+    if not map_win:
+        return {"ok": False, "error": open_err or "Could not open Map Items screen.", "popups": get_popups(target_pid)}
+    st_before = read_map_status(target_pid, map_win)
+    map_find_clicked = False
+    map_error = ""
+    auto_mapped = False
+    masters_result = None
+    manual_mapped = 0
+    manual_debug = {}
+    try:
+        if str(bill_no or "").strip():
+            load_out = load_map_bill(target_pid, map_win, str(bill_no).strip())
+            if load_out.get("map_win"):
+                map_win = load_out["map_win"]
+            map_find_clicked = bool(load_out.get("find_clicked"))
+            if load_out.get("error"):
+                map_error = load_out["error"]
+            time.sleep(0.1)
+        map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+        if map_win:
+            set_overlay_status("Running AUTO Map…")
+            auto_mapped = click_auto_map(target_pid, map_win)
+        if plan:
+            set_overlay_status("Checking unmapped masters…")
+            map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+            masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
+            newer = _find_map_items(target_pid)
+            if newer:
+                map_win = newer
+        if map_win:
+            set_overlay_status("Manual mapping unmapped rows…")
+            raise_mdi_child(map_win)
+            manual_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+    except Exception as exc:
+        map_error = (f"{map_error}; " if map_error else "") + f"{type(exc).__name__}: {exc}"
+    map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+    st_after = read_map_status(target_pid, map_win) if map_win else {"mapped": None, "unmapped": None, "raw": "", "source": ""}
+    unmapped_remaining = st_after.get("unmapped")
+    if unmapped_remaining is None and map_win:
+        lay = _map_grid_layout(map_win)
+        if not lay.get("err"):
+            unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
+    return {
+        "ok": True,
+        "action": "map-unmapped",
+        "bill_no": str(bill_no or ""),
+        "map_screen_opened": True,
+        "map_find_clicked": map_find_clicked,
+        "auto_mapped": auto_mapped,
+        "manual_mapped": manual_mapped,
+        "unmapped_remaining": unmapped_remaining,
+        "map_status_before": st_before,
+        "map_status_after": st_after,
+        "map_error": map_error,
+        "masters": masters_result,
+        "manual_debug": manual_debug,
+        "popups": get_popups(target_pid),
+    }

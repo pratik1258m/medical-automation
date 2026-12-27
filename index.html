@@ -1109,6 +1109,7 @@
         route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false, logFilter: 'all', modalOpener: null,
         fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '', nowMs: Date.now(), uiVersion: '',
         busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invActionId: '' },
+        loading: { active: false, title: '', subtitle: '', elapsed: 0, _timer: null },
         extReady: false,
         prStatus: {},
         invFilter: 'Pending',
@@ -1631,7 +1632,10 @@
         },
         async approveInvoice(id, force = false) {
           if (this.busy.invActionId) { this.say('Another Samarth action is already running — please wait.', 'info'); return; }
+          const invObj = (this.invoices || []).find((x) => x.invoice_id === id);
+          const billLabel = invObj ? invObj.bill_no : id;
           this.busy.invActionId = id;
+          this.startLoading(`Importing ${billLabel} into Samarth…`, 'Enriching with Pharmarack, checking masters & mapping items. Please do not click inside Samarth.');
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: JSON.stringify({ force }) });
             const ui = r.samarth_ui || {};
@@ -1662,12 +1666,13 @@
             }
             if (r.folder_note) this.say(r.folder_note, 'warn');
             await this.loadInvoices(); await this.loadHealth();
-          } finally { this.busy.invActionId = ''; }
+          } finally { this.stopLoading(); this.busy.invActionId = ''; }
         },
         async importIntoSamarth(inv) {
           if (this.busy.invActionId) { this.say('Another Samarth action is already running — please wait.', 'info'); return; }
           if (!window.confirm(`Click "Import Purchase" in GST Retail Chemist for Bill ${inv.bill_no} (${inv.supplier_name}) and open Map Items?`)) return;
           this.busy.invActionId = inv.invoice_id;
+          this.startLoading(`Importing ${inv.bill_no} into Samarth…`, 'Clicking Import Purchase, creating missing masters & mapping items.');
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-import', { method: 'POST', body: JSON.stringify({ commit: true }) });
             const ui = r.samarth_ui || {};
@@ -1691,16 +1696,17 @@
               this.say('Import Purchase button was not ready. Check supplier code and CSV in GST Retail Chemist.' + mNote, 'warn');
             }
             await this.loadInvoices(); await this.loadHealth();
-          } finally { this.busy.invActionId = ''; }
+          } finally { this.stopLoading(); this.busy.invActionId = ''; }
         },
         async ensureAllMasters(inv) {
           if (this.busy.invActionId) { this.say('Another Samarth action is already running — please wait.', 'info'); return; }
           if (!window.confirm(`Check GST Retail Chemist and auto-create any missing Company & Item Masters for Bill ${inv.bill_no}?`)) return;
           this.busy.invActionId = inv.invoice_id;
+          this.startLoading(`Checking masters for ${inv.bill_no}…`, 'Enriching with Pharmarack and creating missing Company/Item Masters in Samarth.');
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/ensure-masters', { method: 'POST', body: JSON.stringify({ commit: true }) });
             this.say(`Samarth masters checked: created ${r.companies_created || 0} company, ${r.items_created || 0} item master(s).`, 'success');
-          } finally { this.busy.invActionId = ''; }
+          } finally { this.stopLoading(); this.busy.invActionId = ''; }
         },
         async openSamarthMapItems(id) {
           if (this.busy.invActionId) return; this.busy.invActionId = id;
@@ -1739,6 +1745,7 @@
           if (this.busy.invActionId) { this.say('Another Samarth action is already running — please wait.', 'info'); return; }
           if (!window.confirm(`Re-run item mapping for Bill ${inv.bill_no} on the Samarth Map Items screen?`)) return;
           this.busy.invActionId = inv.invoice_id;
+          this.startLoading(`Mapping ${inv.bill_no} in Samarth…`, 'Running AUTO Map, checking unmapped masters & linking items.');
           try {
             const r = await this.api('/api/invoices/' + encodeURIComponent(inv.invoice_id) + '/samarth-map', { method: 'POST', body: JSON.stringify({}) });
             if (!r.partial) this.recordMapStatus(inv.invoice_id, r.mapping || r.samarth_ui || {});
@@ -1750,7 +1757,7 @@
               this.say(r.next_step || 'Item mapping finished in Samarth.', 'success');
             }
             await this.loadInvoices();
-          } finally { this.busy.invActionId = ''; }
+          } finally { this.stopLoading(); this.busy.invActionId = ''; }
         },
         async toggleMasterPlan(inv) {
           if (this.masterPlans[inv.invoice_id]) {
@@ -1798,10 +1805,35 @@
           try { this.confirmId = null; await this.api('/api/invoices/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Invoice removed'); await this.loadInvoices(); await this.loadHealth(); }
           finally { this.busy.invActionId = ''; }
         },
+        startLoading(title, subtitle = '') {
+          if (this.loading._timer) clearInterval(this.loading._timer);
+          this.loading.title = title;
+          this.loading.subtitle = subtitle;
+          this.loading.elapsed = 0;
+          this.loading.active = true;
+          this.loading._timer = setInterval(() => { this.loading.elapsed += 1; }, 1000);
+        },
+        stopLoading() {
+          if (this.loading._timer) { clearInterval(this.loading._timer); this.loading._timer = null; }
+          this.loading.active = false;
+        },
         async delMapping(id) { if (this.busy.mutate) return; this.busy.mutate = true; try { this.confirmId = null; await this.api('/api/mappings/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Mapping removed'); await this.loadMappings(); } finally { this.busy.mutate = false; } },
       };
     }
   </script>
+
+  <div x-show="loading.active" x-cloak
+       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm">
+    <div class="mx-4 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl">
+      <div class="mx-auto mb-4 h-12 w-12 animate-spin rounded-full border-4 border-emerald-200 border-t-emerald-600"></div>
+      <h3 class="text-base font-semibold text-slate-900" x-text="loading.title || 'Working…'"></h3>
+      <p class="mt-2 text-sm text-slate-600" x-text="loading.subtitle || 'Please wait while automation finishes.'"></p>
+      <div class="mt-4 inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+        <span>Elapsed</span>
+        <span class="tabular-nums font-semibold" x-text="loading.elapsed + 's'"></span>
+      </div>
+    </div>
+  </div>
 </body>
 
 </html>

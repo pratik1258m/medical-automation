@@ -511,6 +511,13 @@ async function searchQuotes(keywords = [], opts = {}) {
         DiscountPercentScheme: Number(r.DiscountPercentScheme || 0),
         StoreProductGST: Number(r.StoreProductGST || 0),
         MdmProductName: String(r.MdmProductName || r.MDMProductName || '').trim(),
+        Company: String(r.Company || '').trim(),
+        CompanyName: String(r.CompanyName || '').trim(),
+        CompanyCode: String(r.CompanyCode || '').trim(),
+        ManufactureName: String(r.ManufactureName || '').trim(),
+        BrandName: String(r.BrandName || '').trim(),
+        SubGroupName: String(r.SubGroupName || '').trim(),
+        SuperGroupName: String(r.SuperGroupName || '').trim(),
         Stock: availQty,
         in_stock: inStock ? 1 : 0,
         _priority: Number(r._priority || r.StorePriority || 0),
@@ -852,6 +859,107 @@ async function addToCart(items = [], opts = {}) {
   return { ok: errors.length === 0, added, skipped, errors };
 }
 
+/**
+ * Look up authoritative company name, manufacturer, packing, and MRP from Pharmarack
+ * for a list of medicine descriptions (used when creating Samarth Item/Company Masters).
+ * Never throws when Pharmarack is disconnected or a single item fails.
+ */
+async function lookupMedicineMetadata(items = []) {
+  const status = getStatus();
+  if (!status.connected) return { ok: false, reason: status.auth_status || 'NOT_CONNECTED', matches: {} };
+  const list = (Array.isArray(items) ? items : [])
+    .map((it) => ({
+      description: String(it?.description || it?.item_description || it || '').trim(),
+      packing: String(it?.packing || '').trim(),
+    }))
+    .filter((it) => it.description);
+  if (!list.length) return { ok: true, matches: {} };
+
+  const normWords = (s) => String(s || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9.\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w && !['TAB', 'TABS', 'TABLET', 'TABLETS', 'CAP', 'CAPS', 'CAPSULE', 'SYP', 'SYRUP', 'MG', 'ML', 'GM', 'G'].includes(w));
+  const extractNums = (s) => Array.from(new Set((String(s || '').match(/\d+(?:\.\d+)?/g) || []).map((n) => String(Number(n))))).sort();
+
+  const matches = {};
+  const uniqueItems = [];
+  const seenKeys = new Set();
+  for (const it of list) {
+    const key = `${it.description.toUpperCase()}||${it.packing.toUpperCase()}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    uniqueItems.push({ ...it, key });
+  }
+
+  const processOne = async (it) => {
+    const kw = simplifySearchKeyword(it.description) || it.description;
+    let res;
+    try {
+      res = await searchQuotes([kw], { count: 25 });
+    } catch {
+      return;
+    }
+    const targetWords = normWords(it.description);
+    const targetLead = targetWords[0] || '';
+    const targetNums = extractNums(it.description);
+    const targetPackNums = extractNums(it.packing);
+
+    let best = null;
+    let bestScore = -1;
+    for (const o of res.offers || []) {
+      const oName = String(o.ProductName || '').trim();
+      const oWords = normWords(oName);
+      if (!oWords.length) continue;
+      if (targetLead && oWords[0] !== targetLead && !oWords[0].startsWith(targetLead) && !targetLead.startsWith(oWords[0])) {
+        continue;
+      }
+      const oNums = extractNums(oName);
+      const oPackNums = extractNums(o.Packing || '');
+      let score = 0;
+      if (targetWords[0] && oWords[0] === targetWords[0]) score += 40;
+      else score += 20;
+      // Reward matching strengths/numbers and penalize conflicting strengths
+      const sharedNums = targetNums.filter((n) => oNums.includes(n) || oPackNums.includes(n)).length;
+      if (targetNums.length > 0 && sharedNums === 0) continue;
+      score += sharedNums * 20;
+      if (targetPackNums.length > 0 && oPackNums.some((n) => targetPackNums.includes(n))) score += 15;
+      // Reward exact secondary words (e.g. DT, DSR, LC, ADVANCE)
+      const sharedWords = targetWords.slice(1).filter((w) => oWords.includes(w)).length;
+      score += sharedWords * 15;
+      const realCo = String(o.CompanyName || o.ManufactureName || o.Company || '').trim();
+      if (realCo) score += 10;
+      if (Number(o.MRP || 0) > 0) score += 5;
+      if (score > bestScore) {
+        bestScore = score;
+        best = o;
+      }
+    }
+    if (!best || bestScore < 35) return;
+    const companyName = String(best.CompanyName || best.ManufactureName || best.Company || '').trim().toUpperCase();
+    const manufacturer = String(best.ManufactureName || best.Company || companyName).trim().toUpperCase();
+    matches[it.key] = {
+      product_name: String(best.ProductName || '').trim(),
+      packing: String(best.Packing || '').trim().toUpperCase(),
+      mrp: Number(best.MRP || 0),
+      ptr: Number(best.PTR || 0),
+      company_name: companyName,
+      manufacturer,
+      company_code: String(best.CompanyCode || '').trim(),
+      generic_group: String(best.SubGroupName || '').trim().toUpperCase(),
+      gst_per: Number(best.StoreProductGST || 0),
+      score: bestScore,
+    };
+  };
+
+  // Run up to 3 Pharmarack lookups concurrently for faster enrichment on larger bills.
+  const CONCURRENCY = 3;
+  for (let i = 0; i < uniqueItems.length; i += CONCURRENCY) {
+    await Promise.all(uniqueItems.slice(i, i + CONCURRENCY).map(processOne));
+  }
+  return { ok: true, matches };
+}
+
 ensureSession();
 
 module.exports = {
@@ -866,6 +974,7 @@ module.exports = {
   markError,
   syncMappedStores,
   searchQuotes,
+  lookupMedicineMetadata,
   simplifySearchKeyword,
   findHistoricalProductMatches,
   getCartItems,
