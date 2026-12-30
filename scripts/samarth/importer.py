@@ -359,19 +359,32 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                         if newer:
                             map_win = newer
                     if map_win:
-                        set_overlay_status("Manual mapping unmapped rows…")
-                        raise_mdi_child(map_win)
-                        manual_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
-                        if manual_debug:
-                            try:
-                                import os as _os
-                                dbg_dir = r"C:\medical-automation\data" if _os.path.isdir(r"C:\medical-automation\data") else _os.path.dirname(csv_path)
-                                with open(_os.path.join(dbg_dir, "last_manual_debug.json"), "w", encoding="utf-8") as _fh:
-                                    json.dump({"bill_no": bill_no_now, "manual_mapped": manual_mapped, "debug": manual_debug}, _fh, default=str, indent=2)
-                            except Exception:
-                                pass
-                        map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
-                        if map_win:
+                        prev_unmapped = None
+                        for map_pass in range(1, 6):
+                            if map_pass == 1:
+                                set_overlay_status("Manual mapping unmapped rows…")
+                            else:
+                                set_overlay_status(f"Re-checking & mapping remaining ({unmapped_remaining})… [pass {map_pass}]")
+                                if plan:
+                                    map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                                    masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
+                                    newer = _find_map_items(target_pid)
+                                    if newer:
+                                        map_win = newer
+                            raise_mdi_child(map_win)
+                            pass_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+                            manual_mapped += pass_mapped
+                            if manual_debug:
+                                try:
+                                    import os as _os
+                                    dbg_dir = r"C:\medical-automation\data" if _os.path.isdir(r"C:\medical-automation\data") else _os.path.dirname(csv_path)
+                                    with open(_os.path.join(dbg_dir, "last_manual_debug.json"), "w", encoding="utf-8") as _fh:
+                                        json.dump({"bill_no": bill_no_now, "manual_mapped": manual_mapped, "map_pass": map_pass, "debug": manual_debug}, _fh, default=str, indent=2)
+                                except Exception:
+                                    pass
+                            map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                            if not map_win:
+                                break
                             map_status_after = read_map_status(target_pid, map_win)
                             unmapped_remaining = map_status_after.get("unmapped")
                             if unmapped_remaining is None:
@@ -379,6 +392,13 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                                 lay = _map_grid_layout(map_win)
                                 if not lay.get("err"):
                                     unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
+                            if unmapped_remaining == 0:
+                                break
+                            if prev_unmapped is not None and unmapped_remaining is not None and unmapped_remaining >= prev_unmapped and pass_mapped == 0:
+                                # No progress made on this retry pass — stop retrying instead of looping forever.
+                                break
+                            prev_unmapped = unmapped_remaining
+                            time.sleep(0.3)
                     popups = get_popups(target_pid)
                 else:
                     popups = get_popups(target_pid)
@@ -500,9 +520,36 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
             if newer:
                 map_win = newer
         if map_win:
-            set_overlay_status("Manual mapping unmapped rows…")
-            raise_mdi_child(map_win)
-            manual_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+            prev_unmapped = None
+            for map_pass in range(1, 6):
+                if map_pass == 1:
+                    set_overlay_status("Manual mapping unmapped rows…")
+                else:
+                    set_overlay_status(f"Re-checking & mapping remaining ({unmapped_remaining})… [pass {map_pass}]")
+                    if plan:
+                        map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                        masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
+                        newer = _find_map_items(target_pid)
+                        if newer:
+                            map_win = newer
+                raise_mdi_child(map_win)
+                pass_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+                manual_mapped += pass_mapped
+                map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
+                if not map_win:
+                    break
+                st_check = read_map_status(target_pid, map_win)
+                unmapped_remaining = st_check.get("unmapped")
+                if unmapped_remaining is None:
+                    lay = _map_grid_layout(map_win)
+                    if not lay.get("err"):
+                        unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
+                if unmapped_remaining == 0:
+                    break
+                if prev_unmapped is not None and unmapped_remaining is not None and unmapped_remaining >= prev_unmapped and pass_mapped == 0:
+                    break
+                prev_unmapped = unmapped_remaining
+                time.sleep(0.3)
     except Exception as exc:
         map_error = (f"{map_error}; " if map_error else "") + f"{type(exc).__name__}: {exc}"
     map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win

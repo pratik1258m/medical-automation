@@ -735,6 +735,7 @@ def _ocr_skeleton(text):
     'SZETALO PLUS 10TAB' -> '5ZETA10P1U5'.
     """
     s = str(text or "").upper()
+    s = re.sub(r"\s*[\[(]\s*F\s*[\])]\s*$", "", s)
     s = re.sub(r"\(\s*\d{1,2}\s*(?:TABS?|CAPS?|TABLETS?|CAPSULES?|T|C|S)?\s*\)", " ", s)
     s = re.sub(r"\b\d{1,2}(?:TABLETS?|TABS?|CAPSULES?|CAPS?|T|C|S)\b", " ", s)
     s = re.sub(r"[^A-Z0-9]+", "", s)
@@ -747,8 +748,13 @@ def _ocr_row_matches(supp_desc, supp_pack, cand_desc, cand_pack):
         return False
     a_sk = _ocr_skeleton(supp_desc)
     b_sk = _ocr_skeleton(cand_desc)
-    if len(a_sk) < 4 or len(b_sk) < 4 or a_sk != b_sk:
+    if len(a_sk) < 4 or len(b_sk) < 4:
         return False
+    # Exact match, or singular/plural 'S' ('5' in skeleton) on long brand names only (e.g. EZORB JOINTS vs EZORB JOINT).
+    if a_sk != b_sk:
+        shorter, longer = (a_sk, b_sk) if len(a_sk) < len(b_sk) else (b_sk, a_sk)
+        if not (len(shorter) >= 8 and longer == shorter + "5"):
+            return False
     a_p = _parse_med_strict(supp_desc, supp_pack)
     b_p = _parse_med_strict(cand_desc, cand_pack)
     if not _forms_compatible(a_p.get("form", ""), b_p.get("form", "")):

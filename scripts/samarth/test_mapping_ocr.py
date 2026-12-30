@@ -39,8 +39,12 @@ def test_grid_scan_stops_when_page_repeats():
     assert not _should_continue_grid_scan(remaining=1, page_moved=True, page_sig=page, seen_sigs={page})
 
 
+def test_ezorb_joints_tab_f_matches_ezorb_joint():
+    assert _ocr_row_matches("EZORB JOINTS TAB[F]", "10 Tab", "EZORB JOINT", "IOT")
+
+
 if __name__ == "__main__":
-    for test in (test_dolo_highlight_ocr_survives_lookalike, test_prince_volume_mismatch_is_rejected, test_ketorol_dt_is_not_ketorol_ot, test_grid_scan_continues_past_old_page_limit, test_grid_scan_stops_when_scroll_does_not_move, test_grid_scan_stops_when_page_repeats):
+    for test in (test_dolo_highlight_ocr_survives_lookalike, test_prince_volume_mismatch_is_rejected, test_ketorol_dt_is_not_ketorol_ot, test_grid_scan_continues_past_old_page_limit, test_grid_scan_stops_when_scroll_does_not_move, test_grid_scan_stops_when_page_repeats, test_ezorb_joints_tab_f_matches_ezorb_joint):
         test()
         print(f"PASS {test.__name__}")
-    print("ALL 6 CLIENT MAPPING CHECKS PASSED")
+    print("ALL 7 CLIENT MAPPING CHECKS PASSED")
