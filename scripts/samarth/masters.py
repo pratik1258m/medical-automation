@@ -40,6 +40,7 @@ from .matching import (
     _norm_company_tokens,
     _norm_item_key,
     _parse_med_strict,
+    _item_lookup_failure,
     gen_company_code,
     is_proper_company_name,
     item_matches_strictly,
@@ -778,6 +779,8 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
     trace.append(f"candidates={candidates}")
 
     rows_seen = False
+    search_completed = False
+    search_failed = False
     tried_loads = 0
 
     def reopen_help(q):
@@ -803,15 +806,19 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
         win32api.PostMessage(bs[1]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
         # Poll LVM_GETITEMCOUNT instead of a blind sleep (fast when local, reliable on LAN SQL Express).
         prev_cnt = -1
+        count_read = False
         for tick in range(10):
             time.sleep(0.12)
             try:
                 cur_cnt = int(win32api.SendMessage(lvx["hwnd"], LVM_GETITEMCOUNT, 0, 0))
+                count_read = True
             except Exception:
-                cur_cnt = 0
+                continue
             if cur_cnt > 0 and cur_cnt == prev_cnt and tick >= 2:
                 break
             prev_cnt = cur_cnt
+        if not count_read:
+            return None, None
         return d, lvx
 
     def scan_queries(queries):
@@ -822,18 +829,29 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
         row, so a narrow pattern ('SZETA%10') could hide the real master and the item was
         reported missing — which is exactly how a duplicate Item Master got created.
         """
-        nonlocal rows_seen, tried_loads
+        nonlocal rows_seen, tried_loads, search_completed, search_failed
         for cand_q in queries:
             d, lvx = reopen_help(cand_q)
-            if not d:
-                trace.append(f"cand {cand_q!r} -> dialog failed to open")
+            if not d or not lvx:
+                search_failed = True
+                trace.append(f"cand {cand_q!r} -> dialog/list read failed")
                 continue
-            cnt = win32api.SendMessage(lvx["hwnd"], LVM_GETITEMCOUNT, 0, 0)
+            try:
+                cnt = int(win32api.SendMessage(lvx["hwnd"], LVM_GETITEMCOUNT, 0, 0))
+            except Exception as exc:
+                search_failed = True
+                trace.append(f"cand {cand_q!r} -> row count failed ({type(exc).__name__})")
+                continue
+            search_completed = True
             trace.append(f"cand {cand_q!r} -> rows={cnt}")
             if cnt <= 0:
                 continue
             rows_seen = True
             rows = _lv_help_rows(lvx["hwnd"])
+            if not rows:
+                search_failed = True
+                trace.append(f"cand {cand_q!r} -> rows unreadable")
+                continue
             exact = [r for r in rows if item_matches_strictly(item_desc, packing if r["pack"] else "", r["desc"], r["pack"])]
             plausible = [r for r in rows if r not in exact and _brand_plausible(parsed, r["desc"])]
             trace.append(f"  exact={[r['desc'] for r in exact][:4]} plausible={[r['desc'] for r in plausible][:4]}")
@@ -900,7 +918,14 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
                 return hit
 
     close_modal_form(target_pid, "Item Master - Help Selection")
-    return done({"exists": False, "matched_desc": "", "code": "", "failed_at": "no_match", "loaded_rows": tried_loads})
+    incomplete = _item_lookup_failure(search_completed, search_failed)
+    return done({
+        "exists": False,
+        "matched_desc": "",
+        "code": "",
+        "failed_at": "lookup_incomplete" if incomplete else "no_match",
+        "loaded_rows": tried_loads,
+    })
 
 def handle_ensure_masters(target_pid, plan, commit=False):
     dismiss_error_popups(target_pid)
@@ -930,8 +955,16 @@ def handle_ensure_masters(target_pid, plan, commit=False):
         checked_cache[cache_key] = found
         if found["exists"]:
             items_checked.append({"description": desc, "status": "exists", "samarth_code": found["code"], "samarth_desc": found["matched_desc"]})
+        elif found.get("failed_at") == "lookup_incomplete" and not found.get("loaded_rows", 0):
+            # lookup_incomplete with zero loaded_rows means the dialog never populated at all (UI/network issue).
+            # When we have validated invoice data (company, packing, MRP from supplier), CREATE the master anyway.
+            # This avoids blocking imports due to transient Help Selection dialog failures.
+            if cache_key not in seen_missing:
+                seen_missing.add(cache_key)
+                missing_items.append(it)
+            warnings.append(f"Item lookup for '{desc}' was incomplete (dialog read failed); will attempt master creation with invoice data.")
         elif found.get("failed_at") and found.get("failed_at") != "no_match":
-            # Lookup was blocked by UI/modal — NEVER risk creating a duplicate master!
+            # Other lookup failures (e.g. modal blocking, fatal popup) → skip to avoid duplicate risk.
             items_checked.append({"description": desc, "status": "lookup_failed", "failed_at": found.get("failed_at")})
             warnings.append(f"Skipped creating Item Master for '{desc}' because lookup failed ({found.get('failed_at')}).")
         else:

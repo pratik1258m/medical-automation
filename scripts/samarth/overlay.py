@@ -2,7 +2,7 @@
 
 Uses native Win32 GDI via ctypes (zero PowerShell startup, zero tkinter needed):
 - Appears in < 20 ms (vs ~2.8 s PowerShell cold start).
-- Positioned gently at top-center above the Map Items grid (never covers OCR pixels).
+- Positioned at the bottom-right footer edge, below the Map Items grid and its OCR region.
 - Uses WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST (never steals focus/Enter).
 - Lives in a daemon thread inside the Python process, so it is IMPOSSIBLE to stay
   orphaned on the desktop after execution stops or finishes.
@@ -177,10 +177,10 @@ if sys.platform == "win32":
                 pass
             _CLASS_REGISTERED = True
 
-        # Top-center of primary screen working area (above Map Items grid).
+        # Bottom-right footer edge, below Map Items grid rows and toolbar controls.
         wa = win32api.GetMonitorInfo(win32api.MonitorFromPoint((0, 0))).get("Work", (0, 0, 1280, 720))
-        x = int(wa[0] + (wa[2] - wa[0] - _W) / 2)
-        y = int(wa[1] + 10)
+        x = int(wa[2] - _W - 10)
+        y = int(wa[3] - _H - 10)
         ex_style = 0x08000000 | 0x00000080 | 0x00000008  # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         hwnd = win32gui.CreateWindowEx(
             ex_style, _CLASS_NAME, "", win32con.WS_POPUP | win32con.WS_VISIBLE,
@@ -194,7 +194,7 @@ if sys.platform == "win32":
 
 
 def start_overlay(title="Working on your bill…", step="Getting things ready…", samarth_pid=0):
-    """Start the instant native Win32 top-center card (<20ms startup, auto-closes on exit)."""
+    """Start the instant native Win32 footer card (<20ms startup, auto-closes on exit)."""
     if sys.platform != "win32":
         return
     try:

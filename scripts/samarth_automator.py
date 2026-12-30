@@ -28,7 +28,7 @@ from samarth.overlay import start_overlay, set_overlay_status, stop_overlay  # n
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item", "lookup-supplier", "inspect-find", "ensure-masters", "map-unmapped"])
+    parser.add_argument("action", choices=["inspect", "open", "check-file", "import-file", "create-company", "create-item", "lookup-supplier", "inspect-find", "ensure-masters", "map-unmapped", "confirm-update-inward"])
     parser.add_argument("--screen", choices=list(MENU_IDS.keys()), default="import")
     parser.add_argument("--csv", default="")
     parser.add_argument("--bill-no", default="")
@@ -45,6 +45,8 @@ def main():
     parser.add_argument("--packing", default="")
     parser.add_argument("--plan-file", default="")
     parser.add_argument("--commit", action="store_true")
+    parser.add_argument("--post-update-inward", action="store_true")
+    parser.add_argument("--reconciled", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -67,7 +69,7 @@ def main():
             if args.action == "import-file" and args.commit:
                 bill_lbl = str((plan_data or {}).get("bill_no") or args.bill_no or "bill")
                 start_overlay(f"Working on {bill_lbl}…", "Opening Import Purchase…", samarth_pid=pid)
-            result = handle_check_or_import(pid, args.csv, args.format, args.supplier_code, args.supplier_name, commit=(args.action == "import-file" and args.commit), plan=plan_data)
+            result = handle_check_or_import(pid, args.csv, args.format, args.supplier_code, args.supplier_name, commit=(args.action == "import-file" and args.commit), plan=plan_data, post_update_inward=args.post_update_inward, reconciled=args.reconciled)
         elif args.action == "lookup-supplier":
             result = handle_lookup_supplier(pid, args.supplier_name)
         elif args.action == "inspect-find":
@@ -87,13 +89,16 @@ def main():
                 bill_lbl = str(plan_data.get("bill_no") or "").strip()
                 start_overlay("Checking items gently…", f"Scanning {bill_lbl or 'your bill'}…", samarth_pid=pid)
             result = handle_ensure_masters(pid, plan_data, commit=args.commit)
+        elif args.action == "confirm-update-inward":
+            start_overlay("Updating inward…", "Confirming Update Inward…", samarth_pid=pid)
+            result = confirm_update_inward_prompt(pid)
         elif args.action == "map-unmapped":
             plan_data = None
             if args.plan_file:
                 with open(args.plan_file, "r", encoding="utf-8") as fh:
                     plan_data = json.load(fh)
             start_overlay(f"Matching {args.bill_no or 'items'}…", "Opening Map Items…", samarth_pid=pid)
-            result = handle_map_unmapped(pid, args.bill_no, plan=plan_data, commit=True)
+            result = handle_map_unmapped(pid, args.bill_no, plan=plan_data, commit=True, post_update_inward=args.post_update_inward, reconciled=args.reconciled)
         else:
             raise RuntimeError(f"Unsupported action: {args.action}")
         if args.out:

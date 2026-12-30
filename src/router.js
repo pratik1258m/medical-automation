@@ -29,6 +29,7 @@ const {
   callSamarthAgent,
   isSamarthAgentConnError,
   logSamarthMappingResult,
+  notifyOwnerOfInwardCompleted,
   ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
@@ -579,6 +580,22 @@ function createRequestHandler({ openwa }) {
         });
       }
 
+      if (req.method === 'POST' && pathname.startsWith('/api/invoices/') && pathname.endsWith('/samarth-confirm-inward')) {
+        const invoiceId = decodeURIComponent(pathname.slice('/api/invoices/'.length, -'/samarth-confirm-inward'.length));
+        const row = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
+        if (!row) return sendJson(res, 404, { ok: false, error: 'Invoice not found', code: 'NOT_FOUND' });
+        const out = await callSamarthAgent('/samarth/ui/confirm-update-inward', { body: {}, timeoutMs: 45000 });
+        if (!out?.ok || !out.done_clicked || !out.serial_no || !out.inward_no) {
+          return sendJson(res, 409, { ok: false, error: out?.error || 'Exact Done popup was not acknowledged.', samarth_ui: out });
+        }
+        out.update_inward_done_clicked = true;
+        out.whatsapp_completion_notification = await notifyOwnerOfInwardCompleted(openwa, row, out);
+        logActivity('SamarthUI', 'success', `Acknowledged completed Update Inward popup for ${row.bill_no}`, {
+          invoice_id: invoiceId, bill_no: row.bill_no, serial_no: out.serial_no, inward_no: out.inward_no,
+        });
+        return sendJson(res, 200, { ok: true, samarth_ui: out, invoice: formatInvoiceRowForApi(row) });
+      }
+
       // Re-run ONLY the Map Items mapping step (Find → AUTO Map) for a bill that is
       // already in Samarth — never a full re-import. Tries the client agent's
       // dedicated /samarth/ui/map-unmapped first; if the deployed agent does not
@@ -616,6 +633,8 @@ function createRequestHandler({ openwa }) {
             supplier_name: String(row.supplier_name || ''),
             plan: rerunPlan,
             commit: true,
+            post_update_inward: row.reconcile_status === 'matched',
+            reconciled: row.reconcile_status === 'matched',
           },
           // Mapping can OCR the grid, create missing masters, and drive Manual Map.
           timeoutMs: 600000,
@@ -626,12 +645,19 @@ function createRequestHandler({ openwa }) {
         if (!routeMissing) {
           if (mapOut && mapOut.ok) {
             const summary = logSamarthMappingResult(row.bill_no, mapOut, { invoiceId, imported: true });
+            if (mapOut.update_inward_done_clicked) {
+              mapOut.whatsapp_completion_notification = await notifyOwnerOfInwardCompleted(openwa, row, mapOut);
+            }
             return sendJson(res, 200, {
               ok: true,
               partial: false,
               mapping_incomplete: Boolean(summary ? summary.incomplete : mapOut.unmapped_remaining > 0),
               mapping: summary ? summary.meta : null,
-              next_step: 'Review the Map Items screen and click Update Inward to apply stock.',
+              next_step: mapOut.update_inward_confirmed
+                ? 'Update Inward completed and was confirmed by Samarth.'
+                : mapOut.update_inward_clicked
+                  ? (mapOut.update_inward_confirmation_error || 'Update Inward was clicked; its confirmation still needs attention.')
+                  : (mapOut.update_inward_blocked_reason || 'Review Map Items and resolve the Update Inward gate before posting.'),
               samarth_ui: mapOut,
               invoice: formatInvoiceRowForApi(freshRow),
             });
