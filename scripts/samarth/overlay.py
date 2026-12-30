@@ -21,6 +21,8 @@ _STATE = {
     "step": "Getting things ready…",
     "start_at": 0.0,
     "samarth_pid": 0,
+    "user_stopped": False,
+    "stop_button_rect": None,
 }
 
 # Pure-Python safe no-ops on macOS / Linux
@@ -34,7 +36,7 @@ if sys.platform == "win32":
     kernel32 = ctypes.windll.kernel32
 
     _W = 420
-    _H = 78
+    _H = 95
     _CLASS_NAME = "SamarthFriendlyCard"
     _CLASS_REGISTERED = False
 
@@ -123,6 +125,17 @@ if sys.platform == "win32":
                         hdc, "Sit back for a moment — this will close automatically.", 16, 52, 406, 68, _COL_HINT, font_hint,
                         win32con.DT_LEFT | win32con.DT_SINGLELINE | win32con.DT_VCENTER,
                     )
+                    # Stop button (red X button at bottom right)
+                    stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b = _W - 85, 73, _W - 10, 90
+                    _STATE["stop_button_rect"] = (stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b)
+                    # Button background (red on hover, light red otherwise)
+                    btn_bg = _rgb(239, 68, 68)  # red
+                    _fill_rect(hdc, stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b, btn_bg)
+                    # Button text
+                    _draw_text(
+                        hdc, "× Stop", stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b, _rgb(255, 255, 255), font_pill,
+                        win32con.DT_CENTER | win32con.DT_SINGLELINE | win32con.DT_VCENTER,
+                    )
                     # Progress track + moving sky-blue thumb
                     track_l, track_r, track_t, track_b = 5, _W - 1, 72, _H - 1
                     _fill_rect(hdc, track_l, track_t, track_r, track_b, _COL_TRACK)
@@ -131,6 +144,19 @@ if sys.platform == "win32":
                     _fill_rect(hdc, track_l + pos, track_t, track_l + pos + thumb_w, track_b, _COL_THUMB)
                 finally:
                     win32gui.EndPaint(hwnd, ps)
+                return 0
+            if msg == win32con.WM_LBUTTONDOWN:
+                # Check if click is inside Stop button
+                x = win32api.LOWORD(lparam)
+                y = win32api.HIWORD(lparam)
+                btn_rect = _STATE.get("stop_button_rect")
+                if btn_rect:
+                    l, t, r, b = btn_rect
+                    if l <= x <= r and t <= y <= b:
+                        _STATE["user_stopped"] = True
+                        _STATE["stop"] = True
+                        win32gui.DestroyWindow(hwnd)
+                        return 0
                 return 0
             if msg == win32con.WM_TIMER:
                 bar_state["ticks"] += 1
@@ -219,14 +245,21 @@ def start_overlay(title="Working on your bill…", step="Getting things ready…
 
 
 def set_overlay_status(step, title=None):
-    """Update the live step text on the floating card immediately."""
+    """Update the live step text on the floating card immediately.
+    
+    Raises RuntimeError if user clicked Stop button.
+    """
     try:
+        if _STATE.get("user_stopped"):
+            raise RuntimeError("Automation stopped by user")
         if title:
             _STATE["title"] = str(title)
         _STATE["step"] = str(step or "")[:64]
         hwnd = _STATE.get("hwnd") or 0
         if sys.platform == "win32" and hwnd:
             win32gui.InvalidateRect(hwnd, None, False)
+    except RuntimeError:
+        raise
     except Exception:
         pass
 
@@ -237,6 +270,7 @@ def stop_overlay():
     t = _STATE.get("thread")
     _STATE["thread"] = None
     _STATE["start_at"] = 0.0
+    _STATE["user_stopped"] = False  # Reset for next run
     if sys.platform == "win32" and t is not None and t.is_alive():
         try:
             t.join(timeout=0.5)
