@@ -780,8 +780,12 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
     rows_seen = False
     tried_loads = 0
 
-    def reopen_help(q):
-        """(Re)open Help Selection, run query `q`, poll until ListView populates, return (dialog, listview)."""
+    def reopen_help(q, retry_attempt=0):
+        """(Re)open Help Selection, run query `q`, poll until ListView populates, return (dialog, listview).
+        
+        Automatically retries up to 2 times when dialog fails to populate (transient SQL/network issues).
+        """
+        max_retries = 2
         d = find_window_matching(target_pid, "Item Master - Help Selection")
         if not d:
             post_click(find_btn["hwnd"])
@@ -803,15 +807,25 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
         win32api.PostMessage(bs[1]["hwnd"], win32con.WM_KEYUP, win32con.VK_RETURN, 0)
         # Poll LVM_GETITEMCOUNT instead of a blind sleep (fast when local, reliable on LAN SQL Express).
         prev_cnt = -1
+        count_read_successfully = False
         for tick in range(10):
             time.sleep(0.12)
             try:
                 cur_cnt = int(win32api.SendMessage(lvx["hwnd"], LVM_GETITEMCOUNT, 0, 0))
+                count_read_successfully = True
             except Exception:
                 cur_cnt = 0
             if cur_cnt > 0 and cur_cnt == prev_cnt and tick >= 2:
                 break
             prev_cnt = cur_cnt
+        
+        # Retry logic: if dialog didn't populate successfully and we haven't exhausted retries, try again
+        if not count_read_successfully and retry_attempt < max_retries:
+            trace.append(f"reopen_help({q!r}) -> ListView count unreadable, retrying ({retry_attempt + 1}/{max_retries})...")
+            close_modal_form(target_pid, "Item Master - Help Selection")
+            time.sleep(0.4)  # Brief pause before retry
+            return reopen_help(q, retry_attempt + 1)
+        
         return d, lvx
 
     def scan_queries(queries):
