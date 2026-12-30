@@ -346,25 +346,26 @@ function formatInvoiceRowForApi(row) {
 
 function formatOwnerInvoiceWhatsAppAlert(inv) {
   const lines = [
-    '*📥 PURCHASE INVOICE RECEIVED*',
-    `Supplier: *${inv.supplier_name}*`,
-    `Bill: *${inv.bill_no}* · ${inv.bill_date || 'Today'}`,
-    `Items: *${inv.item_count}* · Qty: ${inv.total_qty}${inv.total_free > 0 ? ` (+${inv.total_free} free)` : ''}`,
-    `Bill Total: *₹${round2(inv.reported_net_amt || inv.computed_net_amt)}* · ${inv.reconcile_status === 'matched' ? 'Totals match ✓' : `⚠️ Diff ₹${inv.reconcile_diff}`}`,
+    `*Purchase Invoice Received — ${inv.supplier_name}*`,
+    `Bill No: *${inv.bill_no}* (${inv.bill_date || 'Today'})`,
+    `Items: *${inv.item_count}* (${inv.total_qty} qty${inv.total_free > 0 ? ` +${inv.total_free} free` : ''})`,
+    `Bill Total: *₹${round2(inv.reported_net_amt || inv.computed_net_amt)}* (${inv.reconcile_status === 'matched' ? 'Math Verified' : `Check Diff ₹${inv.reconcile_diff}`})`,
   ];
-  if (inv.po_match_summary) lines.push(`Stock check: ${inv.po_match_summary}`);
+  if (inv.po_match_summary) lines.push(`PO Check: ${inv.po_match_summary}`);
   lines.push('');
   for (const it of (inv.items || []).slice(0, 6)) {
-    const qtyTag = it.free > 0 ? `${it.qnty} (+${it.free} free)` : `${it.qnty}`;
-    lines.push(`• ${it.item_description} — Qty ${qtyTag} · Batch ${it.batch_no || 'MISSING'} · Exp ${it.exp_dt || 'MISSING'} · ₹${round2(it.line_total)}`);
+    const qtyTag = it.free > 0 ? `${it.qnty}+${it.free} free` : `${it.qnty}`;
+    lines.push(`• ${it.item_description} | Qty *${qtyTag}* | Batch \`${it.batch_no || 'MISSING'}\` | Exp *${it.exp_dt || 'MISSING'}* | ₹${round2(it.line_total)}`);
   }
   if ((inv.items || []).length > 6) {
-    lines.push(`• +${(inv.items || []).length - 6} more`);
+    lines.push(`• ...and ${(inv.items || []).length - 6} more item(s)`);
   }
   if ((inv.warnings || []).length > 0) {
-    lines.push('', `⚠️ ${inv.warnings.slice(0, 3).join(' · ')}`);
+    lines.push('');
+    lines.push(`*Warnings:* ${inv.warnings.slice(0, 3).join(' | ')}`);
   }
-  lines.push('', '➡️ *NEXT STEP*', `Reply *APPROVE INV ${inv.bill_no}* — 1-click Samarth import, or *SKIP INV ${inv.bill_no}*`);
+  lines.push('');
+  lines.push(`Reply *APPROVE INV ${inv.bill_no}* (or *APPROVE INV*) for 1-click Samarth Import CSV, or *SKIP INV ${inv.bill_no}*.`);
   return lines.join('\n');
 }
 
@@ -378,84 +379,6 @@ async function notifyOwnerOfInvoice(openwa, inv) {
   await openwa.sendText(toChatId(ownerWa), text);
   db.prepare('UPDATE purchase_invoices SET wa_notified = 1 WHERE invoice_id = ?').run(inv.invoice_id);
   return { sent: true };
-}
-
-function formatOwnerInwardCompletedWhatsAppAlert(inv, result) {
-  const completedAt = String(result.completed_at || nowIstIso()).trim();
-  const timeText = /IST$/i.test(completedAt) ? completedAt : `${completedAt} IST`;
-  return [
-    '*✅ INWARD COMPLETE*',
-    `Bill: *${inv.bill_no || 'N/A'}* · ${inv.bill_date || 'N/A'}`,
-    `Supplier: ${inv.supplier_name || 'N/A'}`,
-    `Serial: *${result.serial_no || 'N/A'}* · Inward No: *${result.inward_no || 'N/A'}*`,
-    `Items: ${Number(inv.item_count || 0)} · Bill Total: *₹${round2(inv.reported_net_amt || inv.computed_net_amt || 0)}*`,
-    `Time: ${timeText}`,
-  ].join('\n');
-}
-
-function formatOwnerNewMastersWhatsAppAlert(plan, out) {
-  const coList = (out.companies || []).filter((c) => c.status === 'created');
-  const itList = (out.items || []).filter((i) => i.status === 'created');
-  const skippedList = (out.items || []).filter((i) => i.status === 'skipped_no_company');
-  if (!coList.length && !itList.length && !skippedList.length) return '';
-  const lines = [
-    skippedList.length
-      ? '*⚠️ SAMARTH MASTERS — ACTION NEEDED*'
-      : '*🗂 SAMARTH MASTERS CREATED*',
-    `Bill: *${plan.bill_no}* · ${plan.supplier_name || ''}`,
-  ];
-  if (itList.length || coList.length) {
-    lines.push(`Auto-created: *${coList.length} compan${coList.length === 1 ? 'y' : 'ies'}, ${itList.length} item master${itList.length === 1 ? '' : 's'}*`);
-  }
-  if (coList.length) {
-    lines.push('', `*New Companies:*`);
-    for (const c of coList.slice(0, 10)) lines.push(`• ${c.name} (${c.code})`);
-  }
-  if (itList.length) {
-    lines.push('', `*New Items:*`);
-    for (const i of itList.slice(0, 15)) {
-      const codePart = i.samarth_code ? ` — Code *${i.samarth_code}*` : '';
-      const compPart = i.company_code ? ` (${i.company_code})` : '';
-      lines.push(`• ${i.description}${codePart}${compPart}`);
-    }
-  }
-  if (skippedList.length) {
-    lines.push('', `*⚠️ Add manually in Samarth (${skippedList.length}):*`);
-    for (const i of skippedList.slice(0, 15)) lines.push(`• ${i.description} — company name missing`);
-  } else {
-    lines.push('', 'No manual action needed.');
-  }
-  return lines.join('\n');
-}
-
-async function notifyOwnerOfInwardCompleted(openwa, inv, result) {
-  if (!result?.update_inward_done_clicked || !result.serial_no || !result.inward_no) {
-    return { sent: false, reason: 'Samarth Done popup was not acknowledged with serial and inward numbers' };
-  }
-  const event = 'samarth-inward-completed';
-  const existing = db.prepare("SELECT id FROM activity_logs WHERE source = 'SamarthUI' AND json_extract(meta_json, '$.event') = ? AND json_extract(meta_json, '$.invoice_id') = ? LIMIT 1")
-    .get(event, inv.invoice_id);
-  if (existing) return { sent: false, deduplicated: true };
-  if (!openwa || !openwa.isLive()) return { sent: false, reason: 'WhatsApp offline' };
-  const profile = getProfile(true) || {};
-  const ownerWa = normalizePhone(profile.owner_whatsapp || '');
-  if (!ownerWa) return { sent: false, reason: 'Owner WhatsApp not configured' };
-  try {
-    const completedAt = nowIstIso();
-    const text = formatOwnerInwardCompletedWhatsAppAlert(inv, { ...result, completed_at: completedAt });
-    await openwa.sendText(toChatId(ownerWa), text);
-    logActivity('SamarthUI', 'success', `WhatsApp inward-completion alert sent for ${inv.bill_no}`, {
-      event, invoice_id: inv.invoice_id, bill_no: inv.bill_no,
-      serial_no: String(result.serial_no), inward_no: String(result.inward_no),
-    });
-    return { sent: true };
-  } catch (err) {
-    logActivity('SamarthUI', 'warn', `WhatsApp inward-completion alert failed for ${inv.bill_no}: ${err?.message || 'send failed'}`, {
-      event, invoice_id: inv.invoice_id, bill_no: inv.bill_no,
-      serial_no: String(result.serial_no), inward_no: String(result.inward_no),
-    });
-    return { sent: false, reason: err?.message || 'WhatsApp send failed' };
-  }
 }
 
 /**
@@ -962,10 +885,6 @@ const SAMARTH_MAPPING_FIELDS = [
   'map_status_before',
   'map_status_after',
   'map_error',
-  'update_inward_clicked',
-  'update_inward_confirmed',
-  'update_inward_confirmation_error',
-  'update_inward_blocked_reason',
 ];
 
 /** Agent/network failures (unreachable, fetch failed, timeout) deserve error-level logging with the tunnel hint. */
@@ -1014,12 +933,6 @@ function summarizeSamarthMapping(billNo, ui = {}) {
   if (unmapped !== null) parts.push(`unmapped_remaining=${unmapped}`);
   const after = formatSamarthMapStatus(ui.map_status_after);
   if (after) parts.push(`(${after})`);
-  if (typeof ui.update_inward_clicked === 'boolean') {
-    parts.push(ui.update_inward_clicked ? 'Update Inward clicked' : 'Update Inward not clicked');
-  }
-  if (ui.update_inward_confirmed) parts.push('Update Inward confirmation accepted');
-  if (ui.update_inward_confirmation_error) parts.push(`Update Inward confirmation issue: ${ui.update_inward_confirmation_error}`);
-  if (ui.update_inward_blocked_reason) parts.push(`Update Inward blocked: ${ui.update_inward_blocked_reason}`);
   if (ui.map_error) parts.push(`map_error=${ui.map_error}`);
 
   if (!mapOpen) reasons.push('Map Items screen did not open — AUTO Map skipped');
@@ -1044,11 +957,6 @@ function summarizeSamarthMapping(billNo, ui = {}) {
       map_status_before: formatSamarthMapStatus(ui.map_status_before) || null,
       map_status_after: after || null,
       map_error: ui.map_error ? String(ui.map_error) : null,
-      update_inward_requested: Boolean(ui.update_inward_requested),
-      update_inward_clicked: ui.update_inward_clicked ?? null,
-      update_inward_confirmed: ui.update_inward_confirmed ?? null,
-      update_inward_confirmation_error: ui.update_inward_confirmation_error ? String(ui.update_inward_confirmation_error) : null,
-      update_inward_blocked_reason: ui.update_inward_blocked_reason ? String(ui.update_inward_blocked_reason) : null,
       mapping_incomplete: incomplete,
     },
   };
@@ -1099,7 +1007,32 @@ async function notifyOwnerOfNewMasters(openwa, plan, out) {
   ].filter(Boolean)));
   if (!recipients.length) return { sent: false, reason: 'No recipients' };
 
-  const body = formatOwnerNewMastersWhatsAppAlert(plan, out);
+  const header = (coList.length || itList.length)
+    ? `*New Items Added in Samarth*`
+    : `*Action Needed — Item(s) Skipped*`;
+  const lines = [
+    header,
+    `Bill: *${plan.bill_no}* (${plan.supplier_name})`,
+  ];
+  if (coList.length) {
+    lines.push('', `*New Companies (${coList.length}):*`);
+    for (const c of coList.slice(0, 10)) lines.push(`• ${c.name} (${c.code})`);
+  }
+  if (itList.length) {
+    lines.push('', `*New Items (${itList.length}):*`);
+    for (const i of itList.slice(0, 15)) {
+      const codePart = i.samarth_code ? ` — Code: *${i.samarth_code}*` : '';
+      const compPart = i.company_code ? ` (${i.company_code})` : '';
+      lines.push(`• ${i.description}${codePart}${compPart}`);
+    }
+  }
+  if (skippedList.length) {
+    lines.push('', `*⚠️ Please Add Manually (${skippedList.length}):*`);
+    for (const i of skippedList.slice(0, 15)) {
+      lines.push(`• ${i.description} — company name missing, please add in Samarth.`);
+    }
+  }
+  const body = lines.join('\n');
   let sentCount = 0;
   for (const phone of recipients) {
     try {
@@ -1260,8 +1193,6 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
         supplier_code: samarthSupplierCode,
         supplier_name: String(row.supplier_name || ''),
         commit,
-        post_update_inward: Boolean(commit && row.reconcile_status === 'matched'),
-        reconciled: row.reconcile_status === 'matched',
         ...(masterPlan ? { plan: masterPlan } : {}),
       },
       timeoutMs: masterPlan ? 600000 : 65000,
@@ -1359,12 +1290,6 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
     );
   }
   if (mastersResult) samarthUi.masters = mastersResult;
-  if (commit && samarthUi.update_inward_done_clicked) {
-    samarthUi.whatsapp_completion_notification = await notifyOwnerOfInwardCompleted(openwa, {
-      ...row,
-      distributor_name: matchedDist?.name || row.supplier_name,
-    }, samarthUi);
-  }
   return samarthUi;
 }
 
@@ -1888,9 +1813,6 @@ module.exports = {
   enrichSamarthMasterPlanWithPharmarack,
   formatInvoiceRowForApi,
   formatOwnerInvoiceWhatsAppAlert,
-  formatOwnerInwardCompletedWhatsAppAlert,
-  formatOwnerNewMastersWhatsAppAlert,
-  notifyOwnerOfInwardCompleted,
   ingestInvoiceSpreadsheet,
   getInvoiceCsvText,
   approveAndExportInvoice,

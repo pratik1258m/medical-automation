@@ -27,7 +27,6 @@ from .win32_ui import (
     win32api,
     win32con,
     win32gui,
-    enum_children,
 )
 from .masters import select_supplier_via_f1
 from .mapping import (
@@ -42,69 +41,8 @@ from .mapping import (
     read_map_status,
     resolve_map_window,
 )
-from .posting_gate import update_inward_block_reason, update_confirmation_yes_button, inward_done_details
 
-
-def click_inward_done_popup(target_pid, popups=None):
-    popups = popups if popups is not None else get_popups(target_pid)
-    details = inward_done_details(popups)
-    if not details:
-        return {"ok": False, "done_clicked": False, "error": "Exact Samarth Done popup with serial and inward numbers was not found.", "popups": popups}
-    popup = popups[0]
-    ok_button = next((button for button in popup.get("buttons") or []
-                      if str(button.get("text") or "").replace("&", "").strip().casefold() == "ok"
-                      and button.get("hwnd")), None)
-    if not ok_button:
-        return {"ok": False, "done_clicked": False, "error": "Samarth Done popup did not have an OK button.", "popups": popups, **details}
-    set_overlay_status("Acknowledging completed inward…")
-    post_click(ok_button["hwnd"])
-    deadline = time.time() + 5.0
-    after_popups = []
-    while time.time() < deadline:
-        time.sleep(0.15)
-        after_popups = get_popups(target_pid)
-        if not inward_done_details(after_popups):
-            break
-    if inward_done_details(after_popups):
-        return {"ok": False, "done_clicked": False, "error": "Samarth Done popup remained open after clicking its exact OK button.", "popups": after_popups, **details}
-    return {"ok": True, "done_clicked": True, "popups": after_popups, **details}
-
-
-def confirm_update_inward_prompt(target_pid, wait_timeout=10.0, done_timeout=30.0):
-    popups = get_popups(target_pid)
-    if inward_done_details(popups):
-        return click_inward_done_popup(target_pid, popups)
-    deadline = time.time() + wait_timeout
-    yes_hwnd = None
-    while time.time() < deadline:
-        popups = get_popups(target_pid)
-        yes_hwnd = update_confirmation_yes_button(popups)
-        if yes_hwnd:
-            break
-        if popups:
-            return {"ok": False, "confirmed": False, "done_clicked": False, "error": "Unexpected Samarth popup appeared instead of Update Inward confirmation.", "popups": popups}
-        time.sleep(0.15)
-    if not yes_hwnd:
-        return {"ok": False, "confirmed": False, "done_clicked": False, "error": "Exact Update Inward confirmation popup with Yes button was not found.", "popups": popups}
-    set_overlay_status("Clicking Yes to update inward…")
-    post_click(yes_hwnd)
-    done_deadline = time.time() + done_timeout
-    after_popups = []
-    while time.time() < done_deadline:
-        time.sleep(0.2)
-        after_popups = get_popups(target_pid)
-        details = inward_done_details(after_popups)
-        if details:
-            done_result = click_inward_done_popup(target_pid, after_popups)
-            return {"confirmed": True, "yes_clicked": True, **done_result}
-        if after_popups:
-            return {"ok": False, "confirmed": True, "yes_clicked": True, "done_clicked": False,
-                    "error": "Unexpected popup appeared after confirming Update Inward.", "popups": after_popups}
-    return {"ok": False, "confirmed": True, "yes_clicked": True, "done_clicked": False,
-            "error": "Samarth did not show the exact Done popup after Update Inward confirmation.", "popups": after_popups}
-
-
-def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False, plan=None, post_update_inward=False, reconciled=False):
+def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False, plan=None):
     import os
     if not csv_path or not os.path.isfile(csv_path):
         raise RuntimeError(f"CSV file not found: {csv_path}")
@@ -186,6 +124,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     elif supplier_name_hint or "Samarth_Purchase_" in csv_path:
         inferred = supplier_name_hint
         if not inferred:
+            import os, re
             base = os.path.splitext(os.path.basename(csv_path))[0]
             inferred = re.sub(r"^Samarth_Purchase_[^_]+_", "", base).replace("_", " ").strip()
         select_supplier_via_f1(target_pid, ui["fields"]["supplier_code"]["hwnd"], inferred)
@@ -251,17 +190,9 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     unmapped_remaining = None
     map_status_before = None
     map_status_after = None
-    map_loaded_bill = ""
     map_error = ""
     manual_debug = {}
     prompt_debug = []
-    update_inward_clicked = False
-    update_inward_confirmed = False
-    update_inward_done_clicked = False
-    serial_no = ""
-    inward_no = ""
-    update_inward_confirmation_error = ""
-    update_inward_blocked_reason = ""
     timings = {}
     if commit and not popups and import_btn and import_btn["enabled"]:
         set_overlay_status("Importing bill into Samarth…")
@@ -343,7 +274,6 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                         if load_out.get("map_win"):
                             map_win = load_out["map_win"]
                         map_find_clicked = bool(load_out.get("find_clicked"))
-                        map_loaded_bill = str(load_out.get("loaded_bill") or "")
                         if load_out.get("error"):
                             map_error = load_out["error"]
                         time.sleep(0.1)
@@ -387,40 +317,6 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                 map_win = _find_map_items(target_pid) or map_win
                 popups = get_popups(target_pid)
 
-    if commit and post_update_inward:
-        expected_items = len((plan or {}).get("items") or [])
-        reason = update_inward_block_reason(
-            reconciled,
-            (plan or {}).get("bill_no") or checked_bill_no,
-            map_loaded_bill,
-            expected_items,
-            map_status_after,
-            map_error,
-            popups,
-        )
-        if reason:
-            update_inward_blocked_reason = reason
-        else:
-            current_map = resolve_map_window(target_pid, map_win, reopen=False)
-            buttons = enum_children(current_map) if current_map else []
-            update_button = next((b for b in buttons
-                                  if b["cls"] in ("Button", "ThunderRT6CommandButton")
-                                  and re.sub(r"[&\s]+", " ", (b.get("text") or "")).strip().casefold() == "update inward"
-                                  and b.get("enabled")), None)
-            if not update_button:
-                update_inward_blocked_reason = "Enabled Update Inward button was not found on the verified Map Items screen."
-            else:
-                set_overlay_status("Updating inward stock…")
-                bring_to_front(current_map)
-                post_click(update_button["hwnd"])
-                update_inward_clicked = True
-                confirmation = confirm_update_inward_prompt(target_pid)
-                update_inward_confirmed = bool(confirmation.get("confirmed"))
-                update_inward_done_clicked = bool(confirmation.get("done_clicked"))
-                serial_no = confirmation.get("serial_no", "")
-                inward_no = confirmation.get("inward_no", "")
-                update_inward_confirmation_error = confirmation.get("error", "")
-                popups = confirmation.get("popups") or []
     return {
         "ok": True,
         "action": "import-file" if commit else "check-file",
@@ -441,16 +337,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         "unmapped_remaining": unmapped_remaining,
         "map_status_before": map_status_before,
         "map_status_after": map_status_after,
-        "map_loaded_bill": map_loaded_bill,
         "map_error": map_error,
-        "update_inward_requested": bool(post_update_inward),
-        "update_inward_clicked": update_inward_clicked,
-        "update_inward_confirmed": update_inward_confirmed,
-        "update_inward_done_clicked": update_inward_done_clicked,
-        "serial_no": serial_no,
-        "inward_no": inward_no,
-        "update_inward_confirmation_error": update_inward_confirmation_error,
-        "update_inward_blocked_reason": update_inward_blocked_reason,
         "masters": masters_result,
         "manual_debug": manual_debug,
         "prompt_debug": prompt_debug,
@@ -458,7 +345,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         "popups": popups,
     }
 
-def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_update_inward=False, reconciled=False):
+def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True):
     """Re-run Find -> AUTO Map -> create missing masters -> AUTO Map again -> manual map for an imported bill."""
     dismiss_error_popups(target_pid)
     handle_map_prompt_popups(target_pid)
@@ -472,7 +359,6 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
         return {"ok": False, "error": open_err or "Could not open Map Items screen.", "popups": get_popups(target_pid)}
     st_before = read_map_status(target_pid, map_win)
     map_find_clicked = False
-    map_loaded_bill = ""
     map_error = ""
     auto_mapped = False
     masters_result = None
@@ -484,7 +370,6 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
             if load_out.get("map_win"):
                 map_win = load_out["map_win"]
             map_find_clicked = bool(load_out.get("find_clicked"))
-            map_loaded_bill = str(load_out.get("loaded_bill") or "")
             if load_out.get("error"):
                 map_error = load_out["error"]
             time.sleep(0.1)
@@ -512,39 +397,6 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
         lay = _map_grid_layout(map_win)
         if not lay.get("err"):
             unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
-    popups = get_popups(target_pid)
-    update_inward_clicked = False
-    update_inward_confirmed = False
-    update_inward_done_clicked = False
-    serial_no = ""
-    inward_no = ""
-    update_inward_confirmation_error = ""
-    update_inward_blocked_reason = ""
-    if commit and post_update_inward:
-        update_inward_blocked_reason = update_inward_block_reason(
-            reconciled, bill_no, map_loaded_bill, len((plan or {}).get("items") or []), st_after, map_error, popups
-        )
-        if not update_inward_blocked_reason:
-            current_map = resolve_map_window(target_pid, map_win, reopen=False)
-            buttons = enum_children(current_map) if current_map else []
-            update_button = next((b for b in buttons
-                                  if b["cls"] in ("Button", "ThunderRT6CommandButton")
-                                  and re.sub(r"[&\s]+", " ", (b.get("text") or "")).strip().casefold() == "update inward"
-                                  and b.get("enabled")), None)
-            if not update_button:
-                update_inward_blocked_reason = "Enabled Update Inward button was not found on the verified Map Items screen."
-            else:
-                set_overlay_status("Updating inward stock…")
-                bring_to_front(current_map)
-                post_click(update_button["hwnd"])
-                update_inward_clicked = True
-                confirmation = confirm_update_inward_prompt(target_pid)
-                update_inward_confirmed = bool(confirmation.get("confirmed"))
-                update_inward_done_clicked = bool(confirmation.get("done_clicked"))
-                serial_no = confirmation.get("serial_no", "")
-                inward_no = confirmation.get("inward_no", "")
-                update_inward_confirmation_error = confirmation.get("error", "")
-                popups = confirmation.get("popups") or []
     return {
         "ok": True,
         "action": "map-unmapped",
@@ -556,16 +408,7 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
         "unmapped_remaining": unmapped_remaining,
         "map_status_before": st_before,
         "map_status_after": st_after,
-        "map_loaded_bill": map_loaded_bill,
         "map_error": map_error,
-        "update_inward_requested": bool(post_update_inward),
-        "update_inward_clicked": update_inward_clicked,
-        "update_inward_confirmed": update_inward_confirmed,
-        "update_inward_done_clicked": update_inward_done_clicked,
-        "serial_no": serial_no,
-        "inward_no": inward_no,
-        "update_inward_confirmation_error": update_inward_confirmation_error,
-        "update_inward_blocked_reason": update_inward_blocked_reason,
         "masters": masters_result,
         "manual_debug": manual_debug,
         "popups": get_popups(target_pid),

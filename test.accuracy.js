@@ -22,12 +22,6 @@ const {
   buildOptimizedPoPlan,
   formatCartReadySummary,
 } = require('./src/procurement.js');
-const {
-  formatOwnerInvoiceWhatsAppAlert,
-  formatOwnerInwardCompletedWhatsAppAlert,
-  formatOwnerNewMastersWhatsAppAlert,
-} = require('./src/invoices.js');
-const { formatOwnerPoDispatchWhatsAppSummary } = require('./src/procurement.js');
 
 let passed = 0;
 const failures = [];
@@ -42,57 +36,6 @@ function check(label, fn) {
     console.log(`FAIL  ${label}\n      ${err.message}`);
   }
 }
-
-check('invoice WhatsApp alert separates bill facts from next action', () => {
-  const message = formatOwnerInvoiceWhatsAppAlert({
-    supplier_name: 'CHIMANLAL SONS', bill_no: 'DEMO/90700', bill_date: '30/12/2026',
-    item_count: 4, total_qty: 5, total_free: 1, reported_net_amt: 339.8,
-    reconcile_status: 'matched', items: [{ item_description: 'DOLO 650 TAB', qnty: 2, free: 1, line_total: 49.06 }],
-  });
-  assert.match(message, /PURCHASE INVOICE/);
-  assert.match(message, /Supplier: \*?CHIMANLAL SONS\*?/);
-  assert.match(message, /Bill: \*?DEMO\/90700\*?/);
-  assert.match(message, /Totals match/);
-  assert.match(message, /NEXT STEP/);
-  assert.match(message, /APPROVE INV DEMO\/90700/);
-});
-
-check('completed inward WhatsApp alert shows one clear completion summary', () => {
-  const message = formatOwnerInwardCompletedWhatsAppAlert({
-    bill_no: 'DEMO/90700', bill_date: '30/12/2026', supplier_name: 'CHIMANLAL SONS',
-    item_count: 4, reported_net_amt: 339.8,
-  }, { serial_no: '50037', inward_no: '53020', completed_at: '30/12/2026 18:18 IST' });
-  assert.match(message, /INWARD COMPLETE/);
-  assert.match(message, /Bill: \*?DEMO\/90700\*?/);
-  assert.match(message, /Serial: \*?50037\*?/);
-  assert.match(message, /Inward(?: No)?: \*?53020\*?/);
-  assert.match(message, /30\/12\/2026 18:18 IST/);
-  assert.doesNotMatch(message, /IST IST/);
-});
-
-check('new-master WhatsApp alert clearly separates created and skipped items', () => {
-  const message = formatOwnerNewMastersWhatsAppAlert(
-    { bill_no: 'DEMO/90700', supplier_name: 'CHIMANLAL SONS' },
-    { ok: true, companies: [], items: [
-      { status: 'created', description: 'ZYXTEST 500 TAB', samarth_code: '50001' },
-      { status: 'created', description: 'QWXTEST 250 CAP', samarth_code: '50002' },
-    ] },
-  );
-  assert.match(message, /MASTERS CREATED/);
-  assert.match(message, /2 item masters/);
-  assert.match(message, /No manual action needed/);
-});
-
-check('owner PO dispatch WhatsApp alert separates sent, failed, and next step', () => {
-  const message = formatOwnerPoDispatchWhatsAppSummary('DFT-1', {
-    dispatched: [{ distributor_name: 'CHIMANLAL', po_id: 'PO-1', estimated_total_inr: 100 }],
-    failed: [{ distributor_name: 'INNLIFE', error: 'Offline' }], skipped: [],
-  }, { total_savings_inr: 10, expected_profit_inr: 20, profit_margin_pct: 5 });
-  assert.match(message, /PURCHASE ORDER UPDATE/);
-  assert.match(message, /Sent: \*?1 distributor/);
-  assert.match(message, /Failed: \*?1 distributor/);
-  assert.match(message, /NEXT STEP/);
-});
 
 // ---------------------------------------------------------------------------
 // 1. Number sanitising

@@ -284,7 +284,7 @@ $sbmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.Softwar
 $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("en-US"))
 $res = Await ($eng.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
 $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].BoundingRect.Y); x=[int]($_.Words[0].BoundingRect.X) } }
-@{ ok=$true; lines=$lines; screenshot_base64=[Convert]::ToBase64String([System.IO.File]::ReadAllBytes($tmp)) } | ConvertTo-Json -Depth 4 -Compress
+@{ ok=$true; lines=$lines } | ConvertTo-Json -Depth 4 -Compress
 `;
       const out = await new Promise((resolve) => {
         execFile('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms; ${ps}`], { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
@@ -371,8 +371,6 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
       if (b.supplier_code) pyArgs.push('--supplier-code', String(b.supplier_code).trim());
       else if (b.supplier_name) pyArgs.push('--supplier-name', String(b.supplier_name).trim());
       if (isImport && b.commit === true) pyArgs.push('--commit');
-      if (isImport && b.post_update_inward === true) pyArgs.push('--post-update-inward');
-      if (isImport && b.reconciled === true) pyArgs.push('--reconciled');
       let tmpPlan = '';
       if (isImport && b.plan) {
         tmpPlan = path.join(ROOT_DIR, 'data', `.agent-import-plan-${process.pid}-${Date.now()}.json`);
@@ -435,13 +433,6 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
       });
     }
 
-    if (req.method === 'POST' && p === '/samarth/ui/confirm-update-inward') {
-      return runLocked(res, 'confirm-update-inward', 0, async () => {
-        const out = await runPython(['confirm-update-inward'], 30000);
-        sendJson(res, out.ok ? 200 : 409, out);
-      });
-    }
-
     if (req.method === 'POST' && p === '/samarth/ui/map-unmapped') {
       // Re-run ONLY the item-mapping step for a bill that is already imported into
       // Samarth. The Python side opens Map Items, loads the bill, runs AUTO Map,
@@ -450,8 +441,6 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
       const pyArgs = ['map-unmapped'];
       if (String(b.bill_no || '').trim()) pyArgs.push('--bill-no', String(b.bill_no).trim());
       if (b.commit === true) pyArgs.push('--commit');
-      if (b.post_update_inward === true) pyArgs.push('--post-update-inward');
-      if (b.reconciled === true) pyArgs.push('--reconciled');
       let tmpPlan = '';
       if (b.plan) {
         tmpPlan = path.join(ROOT_DIR, 'data', `.map-plan-${process.pid}-${Date.now()}.json`);

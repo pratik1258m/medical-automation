@@ -214,9 +214,7 @@ def item_matches_strictly(csv_desc, csv_packing, samarth_desc, samarth_packing="
         return False
     if not _forms_compatible(a.get("form", ""), b.get("form", "")):
         return False
-    # A volume/weight on only one side is incomplete evidence, not permission to
-    # treat an unknown pack as the same size (e.g. 200 ML vs an unreadable pack).
-    if (a["vols"] or b["vols"]) and a["vols"] != b["vols"]:
+    if a["vols"] and b["vols"] and a["vols"] != b["vols"]:
         return False
     # Never match a solid tablet/capsule against a liquid/injectable volume (e.g. 20 Tab vs 2ML).
     if a.get("form") in ("tablet", "capsule") and any(v.endswith(("ml", "l")) for v in b["vols"]):
@@ -303,11 +301,6 @@ def _as_mrp(v):
     except (TypeError, ValueError):
         return 0.0
     return x if x > 0 else 0.0
-
-
-def _item_lookup_failure(search_completed, search_failed):
-    """A missing item is authoritative only when searches completed without UI/read failures."""
-    return not search_completed or search_failed
 
 def _brand_plausible(parsed, cand_desc):
     """Cheap pre-filter before loading a list row: same brand core and same modifiers."""
