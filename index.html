@@ -691,7 +691,7 @@
             <span x-text="(inv.warnings || []).join(' · ')"></span>
           </div>
 
-          <details :open="inv.status === 'Pending'" class="bg-fog/60 rounded-2xl p-3">
+          <details class="bg-fog/60 rounded-2xl p-3">
             <summary class="cursor-pointer font-bold text-sm">Batch, Expiry &amp; Item Details (<span x-text="inv.items.length"></span> items)</summary>
             <div class="overflow-x-auto mt-3">
               <table class="w-full text-left text-xs border-collapse">
