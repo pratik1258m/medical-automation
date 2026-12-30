@@ -1793,6 +1793,34 @@ async function buildDraftXlsxBuffer(plan, draftId) {
   return wb.xlsx.writeBuffer();
 }
 
+function formatOwnerPoDispatchWhatsAppSummary(draftId, {
+  dispatched = [], failed = [], skipped = [],
+} = {}, plan = {}) {
+  const formatInr = (val) => Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const lines = [
+    '*🚚 PURCHASE ORDER UPDATE*',
+    `Draft: *${draftId}*`,
+    `Sent: *${dispatched.length} distributor(s)*`,
+  ];
+  for (const d of dispatched.filter((x) => !x.already_sent).slice(0, 8)) {
+    lines.push(`• ${d.distributor_name} (${d.po_id}) — ₹${formatInr(d.estimated_total_inr)}`);
+  }
+  if (failed.length) {
+    lines.push('', `*⚠️ Failed: ${failed.length} distributor(s)*`);
+    for (const f of failed.slice(0, 5)) lines.push(`• ${f.distributor_name} — ${f.error}`);
+  }
+  if (skipped.length) {
+    lines.push('', `*Skipped: ${skipped.length} distributor(s)*`);
+    for (const s of skipped.slice(0, 5)) lines.push(`• ${s.distributor_name} — ${s.reason}`);
+  }
+  lines.push('', `Savings: *₹${formatInr(plan.total_savings_inr || 0)}*`);
+  if (Number(plan.expected_profit_inr || 0) > 0) {
+    lines.push(`Est. Retail Profit: *₹${formatInr(plan.expected_profit_inr)}* (${plan.profit_margin_pct}%)`);
+  }
+  lines.push('', '➡️ *NEXT STEP*', 'Distributors will confirm dispatch with ETA.');
+  return lines.join('\n');
+}
+
 function formatCartReadySummary(plan, {
   addedCount,
   skippedCount = 0,
@@ -2266,15 +2294,7 @@ async function dispatchDraftToDistributors(openwa, draftId, { distributorName = 
   }
 
   if (profile.owner_whatsapp && (dispatched.length > 0 || failed.length > 0)) {
-    const ownerSummary = [
-      `*Auto-PO Dispatched (${draftId})*`,
-      dispatched.length > 0 ? `Orders sent to ${dispatched.length} distributor(s):` : 'No orders were sent.',
-      ...dispatched.filter((d) => !d.already_sent).map((d) => `• ${d.distributor_name} (${d.po_id}) — Rs.${d.estimated_total_inr}`),
-      `Savings (CD/TD/Schemes): *Rs.${plan.total_savings_inr || 0}*`,
-      plan.expected_profit_inr > 0 ? `Est. Retail Profit: *Rs.${plan.expected_profit_inr}* (${plan.profit_margin_pct}%)` : '',
-      failed.length > 0 ? `FAILED: ${failed.map((f) => `${f.distributor_name} (${f.error})`).join('; ')}` : '',
-      skipped.length > 0 ? `Skipped: ${skipped.map((s) => `${s.distributor_name} (${s.reason})`).join('; ')}` : '',
-    ].filter(Boolean).join('\n');
+    const ownerSummary = formatOwnerPoDispatchWhatsAppSummary(draftId, { dispatched, failed, skipped }, plan);
     try {
       await openwa.sendText(profile.owner_whatsapp, ownerSummary);
     } catch (err) {
@@ -3148,6 +3168,7 @@ module.exports = {
   recalculateDraftPlan,
   buildPharmarackCsv,
   buildDraftXlsxBuffer,
+  formatOwnerPoDispatchWhatsAppSummary,
   formatCartReadySummary,
   savePoDraft,
   validateAndGenerateDraftFromParsed,

@@ -2,7 +2,7 @@
 
 Uses native Win32 GDI via ctypes (zero PowerShell startup, zero tkinter needed):
 - Appears in < 20 ms (vs ~2.8 s PowerShell cold start).
-- Positioned gently at top-center above the Map Items grid (never covers OCR pixels).
+- Positioned at the bottom-right footer edge, below the Map Items grid and its OCR region.
 - Uses WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST (never steals focus/Enter).
 - Lives in a daemon thread inside the Python process, so it is IMPOSSIBLE to stay
   orphaned on the desktop after execution stops or finishes.
@@ -21,8 +21,6 @@ _STATE = {
     "step": "Getting things ready…",
     "start_at": 0.0,
     "samarth_pid": 0,
-    "user_stopped": False,
-    "stop_button_rect": None,
 }
 
 # Pure-Python safe no-ops on macOS / Linux
@@ -36,7 +34,7 @@ if sys.platform == "win32":
     kernel32 = ctypes.windll.kernel32
 
     _W = 420
-    _H = 95
+    _H = 78
     _CLASS_NAME = "SamarthFriendlyCard"
     _CLASS_REGISTERED = False
 
@@ -125,17 +123,6 @@ if sys.platform == "win32":
                         hdc, "Sit back for a moment — this will close automatically.", 16, 52, 406, 68, _COL_HINT, font_hint,
                         win32con.DT_LEFT | win32con.DT_SINGLELINE | win32con.DT_VCENTER,
                     )
-                    # Stop button (red X button at bottom right)
-                    stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b = _W - 85, 73, _W - 10, 90
-                    _STATE["stop_button_rect"] = (stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b)
-                    # Button background (red on hover, light red otherwise)
-                    btn_bg = _rgb(239, 68, 68)  # red
-                    _fill_rect(hdc, stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b, btn_bg)
-                    # Button text
-                    _draw_text(
-                        hdc, "× Stop", stop_btn_l, stop_btn_t, stop_btn_r, stop_btn_b, _rgb(255, 255, 255), font_pill,
-                        win32con.DT_CENTER | win32con.DT_SINGLELINE | win32con.DT_VCENTER,
-                    )
                     # Progress track + moving sky-blue thumb
                     track_l, track_r, track_t, track_b = 5, _W - 1, 72, _H - 1
                     _fill_rect(hdc, track_l, track_t, track_r, track_b, _COL_TRACK)
@@ -144,19 +131,6 @@ if sys.platform == "win32":
                     _fill_rect(hdc, track_l + pos, track_t, track_l + pos + thumb_w, track_b, _COL_THUMB)
                 finally:
                     win32gui.EndPaint(hwnd, ps)
-                return 0
-            if msg == win32con.WM_LBUTTONDOWN:
-                # Check if click is inside Stop button
-                x = win32api.LOWORD(lparam)
-                y = win32api.HIWORD(lparam)
-                btn_rect = _STATE.get("stop_button_rect")
-                if btn_rect:
-                    l, t, r, b = btn_rect
-                    if l <= x <= r and t <= y <= b:
-                        _STATE["user_stopped"] = True
-                        _STATE["stop"] = True
-                        win32gui.DestroyWindow(hwnd)
-                        return 0
                 return 0
             if msg == win32con.WM_TIMER:
                 bar_state["ticks"] += 1
@@ -203,10 +177,10 @@ if sys.platform == "win32":
                 pass
             _CLASS_REGISTERED = True
 
-        # Top-center of primary screen working area (above Map Items grid).
+        # Bottom-right footer edge, below Map Items grid rows and toolbar controls.
         wa = win32api.GetMonitorInfo(win32api.MonitorFromPoint((0, 0))).get("Work", (0, 0, 1280, 720))
-        x = int(wa[0] + (wa[2] - wa[0] - _W) / 2)
-        y = int(wa[1] + 10)
+        x = int(wa[2] - _W - 10)
+        y = int(wa[3] - _H - 10)
         ex_style = 0x08000000 | 0x00000080 | 0x00000008  # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         hwnd = win32gui.CreateWindowEx(
             ex_style, _CLASS_NAME, "", win32con.WS_POPUP | win32con.WS_VISIBLE,
@@ -220,7 +194,7 @@ if sys.platform == "win32":
 
 
 def start_overlay(title="Working on your bill…", step="Getting things ready…", samarth_pid=0):
-    """Start the instant native Win32 top-center card (<20ms startup, auto-closes on exit)."""
+    """Start the instant native Win32 footer card (<20ms startup, auto-closes on exit)."""
     if sys.platform != "win32":
         return
     try:
@@ -245,21 +219,14 @@ def start_overlay(title="Working on your bill…", step="Getting things ready…
 
 
 def set_overlay_status(step, title=None):
-    """Update the live step text on the floating card immediately.
-    
-    Raises RuntimeError if user clicked Stop button.
-    """
+    """Update the live step text on the floating card immediately."""
     try:
-        if _STATE.get("user_stopped"):
-            raise RuntimeError("Automation stopped by user")
         if title:
             _STATE["title"] = str(title)
         _STATE["step"] = str(step or "")[:64]
         hwnd = _STATE.get("hwnd") or 0
         if sys.platform == "win32" and hwnd:
             win32gui.InvalidateRect(hwnd, None, False)
-    except RuntimeError:
-        raise
     except Exception:
         pass
 
@@ -270,7 +237,6 @@ def stop_overlay():
     t = _STATE.get("thread")
     _STATE["thread"] = None
     _STATE["start_at"] = 0.0
-    _STATE["user_stopped"] = False  # Reset for next run
     if sys.platform == "win32" and t is not None and t.is_alive():
         try:
             t.join(timeout=0.5)

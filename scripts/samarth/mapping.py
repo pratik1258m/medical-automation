@@ -753,7 +753,9 @@ def _ocr_row_matches(supp_desc, supp_pack, cand_desc, cand_pack):
     b_p = _parse_med_strict(cand_desc, cand_pack)
     if not _forms_compatible(a_p.get("form", ""), b_p.get("form", "")):
         return False
-    if a_p["mods"] and b_p["mods"] and a_p["mods"] != b_p["mods"]:
+    # Explicit variant modifiers must agree; a missing/OCR-damaged modifier is
+    # not enough evidence to map a different combination (e.g. KETOROL DT vs OT).
+    if a_p["mods"] != b_p["mods"]:
         return False
     if a_p["vols"] and b_p["vols"] and a_p["vols"] != b_p["vols"]:
         return False
@@ -859,15 +861,37 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
             continue
 
         # Hard-reject conflicting pack sizes/volumes/weights (e.g. 200 ML vs 100 ML, 10 GM vs 20 GM).
+        # Normalize 8pt OCR lookalikes (I/L->1, O/D/Q->0) inside packing cells (e.g. "IOG" -> "10G", "IOGM" -> "10GM").
         # Never treat bare strength numbers inside cand_desc (e.g. "DOLO 650", "PAN 40", "SHELCAL 500")
         # as pack counts when OCR drops the Packing column — only read explicit unit-tagged tokens from cand_desc.
-        c_pack_nums = _pack_num_tokens(cand_pack)
+        def _ocr_norm_num_units(txt):
+            return re.sub(
+                r"(?<![A-Z0-9])([0-9OILQDB]+)(?=\s*(?:ML|L|GM|G|TAB|TABS|CAP|CAPS|VIAL|AMP|BOT|STRIP|T|C)(?![A-Z0-9]))",
+                lambda m: m.group(1).translate(str.maketrans({"I": "1", "L": "1", "O": "0", "Q": "0", "D": "0", "B": "8"})),
+                str(txt or "").upper(),
+            )
+        def _has_vol_or_wt(txt):
+            return bool(re.search(r"(?<![A-Z0-9])[0-9OILQDB]+\s*(?:ML|L|GM|G|KG)(?![A-Z0-9])", str(txt or "").upper()))
+        c_pack_nums = _pack_num_tokens(_ocr_norm_num_units(cand_pack))
         if not c_pack_nums and cand_desc:
             c_pack_nums = [
                 m.group(1)
-                for m in re.finditer(r"(?<![A-Z0-9])(\d+(?:\.\d+)?)\s*(?:ML|L|GM|G|TAB|TABS|CAP|CAPS|VIAL|AMP|BOT|STRIP)(?![A-Z0-9])", cand_desc.upper())
+                for m in re.finditer(
+                    r"(?<![A-Z0-9])(\d+(?:\.\d+)?)\s*(?:ML|L|GM|G|TAB|TABS|CAP|CAPS|VIAL|AMP|BOT|STRIP)(?![A-Z0-9])",
+                    _ocr_norm_num_units(cand_desc),
+                )
             ]
-        if s_pack_nums and c_pack_nums and c_pack_nums != s_pack_nums:
+        # Hard-reject conflicting VOLUME/WEIGHT packs (e.g. 200 ML vs 100 ML, 10 GM vs 20 GM).
+        # Strip/count packs (e.g. 10T vs 15 Tab for SZETALO PLUS) are soft-scored so the same
+        # medicine still maps when only one strip size exists in Samarth.
+        is_vol_wt = _has_vol_or_wt(supp_pack) or _has_vol_or_wt(cand_pack) or _has_vol_or_wt(cand_desc)
+        if is_vol_wt and s_pack_nums and c_pack_nums and c_pack_nums != s_pack_nums:
+            continue
+        # Never guess a blank-packing row (e.g. navy-highlighted 59830 / 100 ML, or "33246" truncated
+        # to "3324" matching "33247" via prefix) when we have a target volume/weight pack size.
+        # Requiring cand_code == tcode or cand_code.startswith(tcode) preserves "1127800" for "11278" (DOLO 650).
+        exact_or_longer_code = bool(tcode and cand_code and (cand_code == tcode or cand_code.startswith(tcode)))
+        if is_vol_wt and s_pack_nums and not c_pack_nums and tcode and not exact_or_longer_code:
             continue
         score = 0
         if code_hit:
@@ -893,7 +917,7 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
             best_y = cr["y"] + 6
     return best_y, ml
 
-def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _depth=0, _prev_sig=None):
+def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _prev_sig=None, _seen_sigs=None):
     """Find ONLY unmapped rows (Our Code = 0) in Map Items and link strict matches via Enter."""
     map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
     if not map_win or not window_alive(map_win):
@@ -949,8 +973,10 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _d
         if skipped_clipped:
             debug["skipped_clipped"] = skipped_clipped
         debug["grid_bottom"] = db_lim
-    if _depth > 0 and _prev_sig is not None and page_sig == _prev_sig:
+    seen_sigs = set(_seen_sigs or ())
+    if page_sig in seen_sigs or (_prev_sig is not None and page_sig == _prev_sig):
         return 0
+    seen_sigs.add(page_sig)
 
     def _close_dlg_hwnd(dlg_hwnd):
         if not dlg_hwnd or dlg_hwnd == map_win:
@@ -983,9 +1009,8 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _d
     attempts = []
     if debug is not None:
         debug["attempts"] = attempts
-    todo_slice = todo_rows[:50]
-    total_todo = len(todo_slice)
-    for idx, ur in enumerate(todo_slice, start=1):
+    total_todo = len(todo_rows)
+    for idx, ur in enumerate(todo_rows, start=1):
       set_overlay_status(f"Mapping item {idx}/{total_todo}: {str(ur.get('supp_desc') or '')[:26]}…")
       for attempt_no in range(2):
         # Clear any leftover info dialog or previous Map Item code dialog before pressing Enter on the row.
@@ -1159,18 +1184,24 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _d
                     if best_y is not None:
                         break
             else:
-                # Plain Map Item code DataGrid with no search box: scroll PageDown up to 3 pages if needed.
-                for _pg in range(3):
-                    if not _dialog_still_open(target_pid, dlg_map):
-                        break
+                # Plain Map Item code DataGrid with no search box: page down until a match or no movement.
+                page_rows = []
+                _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, debug_rows=page_rows)
+                page_sig = tuple((r.get("code"), r.get("desc"), r.get("pack")) for r in page_rows)
+                seen_pages = {page_sig}
+                while _dialog_still_open(target_pid, dlg_map):
                     bring_to_front(dlg_map)
                     win32api.keybd_event(win32con.VK_NEXT, 0, 0, 0)
                     time.sleep(0.05)
                     win32api.keybd_event(win32con.VK_NEXT, 0, win32con.KEYEVENTF_KEYUP, 0)
                     time.sleep(0.3)
-                    best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc)
-                    if best_y is not None:
+                    page_rows = []
+                    best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, debug_rows=page_rows)
+                    next_sig = tuple((r.get("code"), r.get("desc"), r.get("pack")) for r in page_rows)
+                    if best_y is not None or not _should_continue_grid_scan(1, bool(next_sig and next_sig != page_sig), next_sig, seen_pages):
                         break
+                    seen_pages.add(next_sig)
+                    page_sig = next_sig
 
         att["best_y"] = best_y
         att["dialog_open_end"] = _dialog_still_open(target_pid, dlg_map)
@@ -1249,67 +1280,69 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _d
         else:
             _close_dlg_hwnd(dlg_map)
             break
-    # Multi-page auto-scroll: ONLY when Samarth actually shows a visible, enabled vertical
-    # ScrollBar (i.e. >~15–25 rows). Never send WM_VSCROLL to a short MSDATGRD.OCX grid —
+    # Multi-page auto-scroll only when Samarth shows a visible, enabled vertical
+    # ScrollBar. Never send WM_VSCROLL to an MSDATGRD.OCX grid without one —
     # VB6's MSDATGRD.OCX crashes with 0xc0000005 if sent raw WM_VSCROLL with no active scrollbar.
-    if _depth < 6:
-        st_end = read_map_status(target_pid, map_win)
-        rem = st_end.get("unmapped")
-        vis_row_count = len(layout.get("rows") or [])
-        if rem is not None and rem > 0 and vis_row_count >= 15:
-            dg, vsb = _find_grid_vsb(map_win)
-            if not (dg and vsb and user32.IsWindow(vsb["hwnd"])):
-                return mapped_count
-            set_overlay_status(f"Scrolling Samarth grid for {rem} more item(s)…")
-            raise_mdi_child(map_win)
-            scroll_info = {
-                "depth": _depth,
-                "rem": rem,
-                "mapped_on_page": mapped_count,
-                "dg_hwnd": dg["hwnd"],
-                "dg_rect": list(win32gui.GetWindowRect(dg["hwnd"])),
-                "vsb_found": True,
-                "vsb_hwnd": vsb["hwnd"],
-                "vsb_rect": list(win32gui.GetWindowRect(vsb["hwnd"])),
-                "before_first": list(page_sig[0]) if page_sig else None,
-                "before_last": list(page_sig[-1]) if page_sig else None,
-                "methods": [],
-            }
-            def _sig_now():
-                lay2 = _map_grid_layout(map_win, retries=1)
-                if lay2.get("err"):
-                    return page_sig
-                return tuple(
-                    (str(r.get("supp_code") or ""), str(r.get("supp_desc") or ""))
-                    for r in (lay2.get("rows") or [])
-                    if len(str(r.get("supp_desc") or "").strip()) >= 3
-                )
-            moved = False
-            after_sig = page_sig
-            # 1. Native Win32 SB_PAGEDOWN (3) on the DataGrid owning the active scrollbar
-            win32api.SendMessage(dg["hwnd"], 0x0115, 3, vsb["hwnd"])
-            time.sleep(0.2)
-            scroll_info["methods"].append("wm_vscroll_vsb")
+    st_end = read_map_status(target_pid, map_win)
+    rem = st_end.get("unmapped")
+    if rem is not None and rem > 0:
+        dg, vsb = _find_grid_vsb(map_win)
+        if not (dg and vsb and user32.IsWindow(vsb["hwnd"])):
+            if debug is not None:
+                debug["scroll_stop_reason"] = "no_active_vertical_scrollbar"
+            return mapped_count
+        set_overlay_status(f"Scrolling Samarth grid for {rem} more item(s)…")
+        raise_mdi_child(map_win)
+        scroll_info = {
+            "page": len(seen_sigs),
+            "rem": rem,
+            "mapped_on_page": mapped_count,
+            "dg_hwnd": dg["hwnd"],
+            "dg_rect": list(win32gui.GetWindowRect(dg["hwnd"])),
+            "vsb_found": True,
+            "vsb_hwnd": vsb["hwnd"],
+            "vsb_rect": list(win32gui.GetWindowRect(vsb["hwnd"])),
+            "before_first": list(page_sig[0]) if page_sig else None,
+            "before_last": list(page_sig[-1]) if page_sig else None,
+            "methods": [],
+        }
+        def _sig_now():
+            lay2 = _map_grid_layout(map_win, retries=1)
+            if lay2.get("err"):
+                return page_sig
+            return tuple(
+                (str(r.get("supp_code") or ""), str(r.get("supp_desc") or ""))
+                for r in (lay2.get("rows") or [])
+                if len(str(r.get("supp_desc") or "").strip()) >= 3
+            )
+        moved = False
+        after_sig = page_sig
+        # 1. Native Win32 SB_PAGEDOWN (3) on the DataGrid owning the active scrollbar
+        win32api.SendMessage(dg["hwnd"], 0x0115, 3, vsb["hwnd"])
+        time.sleep(0.2)
+        scroll_info["methods"].append("wm_vscroll_vsb")
+        after_sig = _sig_now()
+        moved = (after_sig != page_sig)
+        if not moved:
+            # 2. Click lower half of the Samarth vertical scrollbar track (below thumb)
+            sl, st, sr, sb = win32gui.GetWindowRect(vsb["hwnd"])
+            _click_at((sl + sr) // 2, st + int((sb - st) * 0.82))
+            time.sleep(0.25)
+            scroll_info["methods"].append("click_vsb_track")
             after_sig = _sig_now()
             moved = (after_sig != page_sig)
-            if not moved:
-                # 2. Click lower half of the Samarth vertical scrollbar track (below thumb)
-                sl, st, sr, sb = win32gui.GetWindowRect(vsb["hwnd"])
-                _click_at((sl + sr) // 2, st + int((sb - st) * 0.82))
-                time.sleep(0.25)
-                scroll_info["methods"].append("click_vsb_track")
-                after_sig = _sig_now()
-                moved = (after_sig != page_sig)
-            scroll_info["moved"] = moved
-            scroll_info["after_first"] = list(after_sig[0]) if after_sig else None
-            scroll_info["after_last"] = list(after_sig[-1]) if after_sig else None
-            if debug is not None:
-                debug.setdefault("scroll_debug", []).append(scroll_info)
-            if moved:
-                sub_debug = {} if debug is not None else None
-                mapped_count += auto_manual_map_unmapped_rows(target_pid, map_win, plan=plan, debug=sub_debug, _depth=_depth + 1, _prev_sig=page_sig)
-                if debug is not None and sub_debug:
-                    debug.setdefault("pages", []).append(sub_debug)
+        scroll_info["moved"] = moved
+        scroll_info["after_first"] = list(after_sig[0]) if after_sig else None
+        scroll_info["after_last"] = list(after_sig[-1]) if after_sig else None
+        if debug is not None:
+            debug.setdefault("scroll_debug", []).append(scroll_info)
+        if _should_continue_grid_scan(rem, moved, after_sig, seen_sigs):
+            sub_debug = {} if debug is not None else None
+            mapped_count += auto_manual_map_unmapped_rows(target_pid, map_win, plan=plan, debug=sub_debug, _prev_sig=page_sig, _seen_sigs=seen_sigs)
+            if debug is not None and sub_debug:
+                debug.setdefault("pages", []).append(sub_debug)
+        elif debug is not None:
+            scroll_info["stop_reason"] = "scroll_did_not_advance" if not moved else "repeated_page"
     return mapped_count
 
 def click_auto_map(target_pid, map_win):
@@ -1345,6 +1378,11 @@ def click_auto_map(target_pid, map_win):
         if not saw_prompt and quiet_ticks >= 16:
             break
     return True
+
+def _should_continue_grid_scan(remaining, page_moved, page_sig, seen_sigs):
+    """Continue only while Samarth reports work and scrolling reaches a new page."""
+    return bool(remaining and remaining > 0 and page_moved and page_sig and page_sig not in seen_sigs)
+
 
 def _collect_grid_unmapped_rows(rows, db_lim=None):
     """Extract readable unmapped rows from a single OCR'd grid page, skipping clipped bottom edge."""
@@ -1432,16 +1470,16 @@ def ensure_masters_for_unmapped_rows(target_pid, plan, map_win):
                 if not top_lay.get("err"):
                     _add_page_rows(top_lay)
                     prev_sig = _lay_sig(top_lay)
-                for _pg in range(6):
-                    if banner_unmapped is not None and len(unmapped_rows) >= banner_unmapped:
-                        break
+                seen_page_sigs = {prev_sig}
+                while banner_unmapped is None or len(unmapped_rows) < banner_unmapped:
                     _send_grid_vscroll(map_win, 3)  # SB_PAGEDOWN
                     nxt_lay = _map_grid_layout(map_win, retries=1)
                     if nxt_lay.get("err"):
                         break
                     nxt_sig = _lay_sig(nxt_lay)
-                    if nxt_sig == prev_sig:
+                    if nxt_sig == prev_sig or nxt_sig in seen_page_sigs:
                         break
+                    seen_page_sigs.add(nxt_sig)
                     _add_page_rows(nxt_lay)
                     prev_sig = nxt_sig
                 # Return cleanly to top before master creation / AUTO Map.
