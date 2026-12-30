@@ -610,6 +610,7 @@
           <p class="text-sm text-ink/70 mt-1">Read distributor e-Bills from Gmail or upload CSV/Excel, check Batch &amp; Expiry, then 1-click export for Samarth Purchase Import.</p>
         </div>
         <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn b-line" @click="refresh()">Refresh</button>
           <button type="button" class="btn b-main" :disabled="Boolean(busy.gmailSync)" @click="syncGmail(false)"
             x-text="busy.gmailSync ? 'Checking Gmail…' : 'Sync Gmail now'"></button>
           <label class="btn b-line cursor-pointer">
@@ -1109,7 +1110,7 @@
         route: 'home', toast: '', tone: 'info', timer: null, distModal: false, confirmId: null, deciding: '', over: false, logFilter: 'all', modalOpener: null,
         fileName: '', offerSearch: '', activeDraftId: '', online: true, lastLoadedAt: '', nowMs: Date.now(), uiVersion: '',
         busy: { upload: false, demo: false, save: false, wa: false, config: false, ext: false, prSync: false, prDisc: false, dispatch: false, mutate: false, gmailSync: false, gmailTest: false, invUpload: false, invActionId: '' },
-        loading: { active: false, title: '', subtitle: '', elapsed: 0, _timer: null },
+        loading: { active: false, title: '', subtitle: '', elapsed: 0, cancelling: false, _timer: null },
         extReady: false,
         prStatus: {},
         invFilter: 'Pending',
@@ -1810,12 +1811,28 @@
           this.loading.title = title;
           this.loading.subtitle = subtitle;
           this.loading.elapsed = 0;
+          this.loading.cancelling = false;
           this.loading.active = true;
           this.loading._timer = setInterval(() => { this.loading.elapsed += 1; }, 1000);
         },
         stopLoading() {
           if (this.loading._timer) { clearInterval(this.loading._timer); this.loading._timer = null; }
+          this.loading.cancelling = false;
           this.loading.active = false;
+        },
+        async cancelSamarthRun() {
+          if (this.loading.cancelling) return;
+          this.loading.cancelling = true;
+          try {
+            const r = await this.api('/api/samarth/ui/cancel', { method: 'POST', body: '{}' });
+            this.say(r.killed ? 'Automation stopped.' : 'No active automation process to stop.', r.killed ? 'warn' : 'info');
+          } catch (err) {
+            this.say(err.message || 'Could not cancel automation.', 'error');
+          } finally {
+            this.stopLoading();
+            this.busy.invActionId = '';
+            try { await this.loadInvoices(); await this.loadHealth(); } catch {}
+          }
         },
         async delMapping(id) { if (this.busy.mutate) return; this.busy.mutate = true; try { this.confirmId = null; await this.api('/api/mappings/' + encodeURIComponent(id), { method: 'DELETE' }); this.say('Mapping removed'); await this.loadMappings(); } finally { this.busy.mutate = false; } },
       };
@@ -1831,6 +1848,14 @@
       <div class="mt-4 inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
         <span>Elapsed</span>
         <span class="tabular-nums font-semibold" x-text="loading.elapsed + 's'"></span>
+      </div>
+      <div class="mt-5 flex items-center justify-center gap-2">
+        <button type="button"
+          class="btn !bg-red-600 !text-white hover:!bg-red-700 !py-2 !px-5 !text-sm"
+          :disabled="loading.cancelling"
+          @click="cancelSamarthRun()"
+          x-text="loading.cancelling ? 'Stopping…' : 'Cancel'">
+        </button>
       </div>
     </div>
   </div>

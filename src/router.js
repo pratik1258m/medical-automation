@@ -1153,6 +1153,11 @@ function createRequestHandler({ openwa }) {
           }
         };
 
+        if (req.method === 'POST' && pathname === '/api/samarth/ui/cancel') {
+          const out = await callSamarthAgent('/samarth/ui/cancel', { body: {}, timeoutMs: 10000 });
+          logActivity('SamarthUI', 'warn', out.killed ? `Automation cancelled from portal (PID ${out.pid || 'active'})` : 'Cancel requested from portal (no active automation process)');
+          return sendJson(res, 200, out);
+        }
         if (req.method === 'GET' && pathname === '/api/samarth/ui/inspect') {
           const out = usePython ? await callPy(['inspect']) : await callPs(['-Action', 'inspect']);
           return sendJson(res, out.ok ? 200 : 500, out);

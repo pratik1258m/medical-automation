@@ -71,12 +71,15 @@ function runPythonFile(scriptPath, args, timeout = 60000, missingMsg = 'Python s
   });
 }
 
+let activePythonChild = null;
+
 function runPython(args, timeout = 60000) {
   return new Promise((resolve) => {
     if (!PY_BIN || !fs.existsSync(PY_PATH)) {
       return resolve({ ok: false, error: 'Python samarth_automator.py not found on client PC.' });
     }
-    execFile(PY_BIN, [PY_PATH, ...args], { timeout, windowsHide: true }, (err, stdout, stderr) => {
+    const child = execFile(PY_BIN, [PY_PATH, ...args], { timeout, windowsHide: true }, (err, stdout, stderr) => {
+      if (activePythonChild === child) activePythonChild = null;
       try {
         resolve(JSON.parse(String(stdout || '').trim()));
       } catch {
@@ -86,6 +89,27 @@ function runPython(args, timeout = 60000) {
         resolve({ ok: false, error: msg });
       }
     });
+    activePythonChild = child;
+  });
+}
+
+function killActivePython() {
+  const child = activePythonChild;
+  if (!child || !child.pid) return { ok: true, killed: false, message: 'No active automation process.' };
+  const pid = child.pid;
+  activePythonChild = null;
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 8000 }, (err) => {
+        if (err) {
+          try { child.kill('SIGKILL'); } catch {}
+        }
+        resolve({ ok: true, killed: true, pid });
+      });
+    } else {
+      try { child.kill('SIGTERM'); } catch {}
+      resolve({ ok: true, killed: true, pid });
+    }
   });
 }
 
@@ -321,6 +345,11 @@ $lines = $res.Lines | ForEach-Object { @{ text=$_.Text; y=[int]($_.Words[0].Boun
     }
 
     const b = req.method === 'POST' ? await readJsonBody(req) : {};
+
+    if (req.method === 'POST' && p === '/samarth/ui/cancel') {
+      const out = await killActivePython();
+      return sendJson(res, 200, out);
+    }
 
     if (req.method === 'POST' && p === '/samarth/ui/diag') {
       return runLocked(res, 'diag', 0, async () => {
