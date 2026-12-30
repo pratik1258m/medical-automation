@@ -31,8 +31,6 @@ def update_confirmation_yes_button(popups):
 
 def update_inward_block_reason(reconciled, expected_bill, loaded_bill, expected_items,
                                map_status, map_error="", popups=None):
-    if not reconciled:
-        return "Gateway invoice totals are not confirmed as reconciled."
     expected_bill = str(expected_bill or "").strip()
     loaded_bill = str(loaded_bill or "").strip()
     if not expected_bill or loaded_bill.casefold() != expected_bill.casefold():

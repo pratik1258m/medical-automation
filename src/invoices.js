@@ -1260,7 +1260,7 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
         supplier_code: samarthSupplierCode,
         supplier_name: String(row.supplier_name || ''),
         commit,
-        post_update_inward: Boolean(commit && row.reconcile_status === 'matched'),
+        post_update_inward: Boolean(commit),
         reconciled: row.reconcile_status === 'matched',
         ...(masterPlan ? { plan: masterPlan } : {}),
       },

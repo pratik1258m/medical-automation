@@ -633,7 +633,7 @@ function createRequestHandler({ openwa }) {
             supplier_name: String(row.supplier_name || ''),
             plan: rerunPlan,
             commit: true,
-            post_update_inward: row.reconcile_status === 'matched',
+            post_update_inward: true,
             reconciled: row.reconcile_status === 'matched',
           },
           // Mapping can OCR the grid, create missing masters, and drive Manual Map.

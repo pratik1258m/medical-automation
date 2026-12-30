@@ -1,8 +1,8 @@
 from posting_gate import update_inward_block_reason
 
 
-def test_blocks_when_reconciliation_not_matched():
-    assert update_inward_block_reason(False, "B-1", "B-1", 2, {"mapped": 2, "unmapped": 0})
+def test_allows_fully_mapped_bill_even_without_reconciliation():
+    assert update_inward_block_reason(False, "B-1", "B-1", 2, {"mapped": 2, "unmapped": 0}) == ""
 
 
 def test_blocks_when_bill_or_counts_are_not_exact():
@@ -69,7 +69,7 @@ def test_done_popup_extracts_serial_and_inward_numbers_only():
 
 
 if __name__ == "__main__":
-    test_blocks_when_reconciliation_not_matched()
+    test_allows_fully_mapped_bill_even_without_reconciliation()
     test_blocks_when_bill_or_counts_are_not_exact()
     test_blocks_mapping_errors_and_popups()
     test_allows_only_fully_reconciled_exact_bill()
