@@ -24,7 +24,7 @@ from samarth.matching import *  # noqa: F401,F403,E402
 from samarth.masters import *   # noqa: F401,F403,E402
 from samarth.mapping import *   # noqa: F401,F403,E402
 from samarth.importer import *  # noqa: F401,F403,E402
-from samarth.overlay import start_overlay, set_overlay_status, stop_overlay  # noqa: F401,E402
+from samarth.overlay import AutomationCancelled, start_overlay, set_overlay_status, stop_overlay  # noqa: F401,E402
 
 def main():
     parser = argparse.ArgumentParser()
@@ -108,6 +108,9 @@ def main():
             except Exception:
                 pass
         print(json.dumps(result), flush=True)
+    except AutomationCancelled as exc:
+        print(json.dumps({"ok": False, "cancelled": True, "error": str(exc)}), flush=True)
+        sys.exit(2)
     except Exception as exc:
         import traceback
         tb = traceback.format_exc().strip().splitlines()
