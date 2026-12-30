@@ -739,7 +739,7 @@ def _ocr_skeleton(text):
     s = re.sub(r"\(\s*\d{1,2}\s*(?:TABS?|CAPS?|TABLETS?|CAPSULES?|T|C|S)?\s*\)", " ", s)
     s = re.sub(r"\b\d{1,2}(?:TABLETS?|TABS?|CAPSULES?|CAPS?|T|C|S)\b", " ", s)
     s = re.sub(r"[^A-Z0-9]+", "", s)
-    s = re.sub(r"(?:TABLETS|TABLET|TABS|TAB|CAPSULES|CAPSULE|CAPS|CAP|SYRUP|SYP|INJECTION|INJ|CREAM|OINTMENT|OINT|LOTION|DROPS|DROP|GEL)$", "", s)
+    s = re.sub(r"(?<!J)(?:TABLETS|TABLET|TABS|TAB|CAPSULES|CAPSULE|CAPS|CAP|SYRUP|SYP|INJECTION|INJ|CREAM|OINTMENT|OINT|LOTION|DROPS|DROP|GEL)$", "", s)
     return s.translate(str.maketrans({"D": "0", "O": "0", "Q": "0", "I": "1", "L": "1", "S": "5", "B": "8"}))
 
 def _ocr_row_matches(supp_desc, supp_pack, cand_desc, cand_pack):
