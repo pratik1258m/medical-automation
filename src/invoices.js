@@ -458,6 +458,89 @@ async function notifyOwnerOfInwardCompleted(openwa, inv, result) {
   }
 }
 
+function summarizeSamarthFailureDetails(result = {}, explicitReason = '') {
+  const details = [];
+  const primary = String(
+    explicitReason
+    || result.update_inward_confirmation_error
+    || result.update_inward_blocked_reason
+    || result.map_error
+    || result.error
+    || result.masters?.error
+    || ''
+  ).trim();
+  if (primary) details.push(primary);
+  const warnings = Array.isArray(result.masters?.warnings) ? result.masters.warnings : [];
+  for (const w of warnings.slice(0, 3)) {
+    const s = String(w || '').trim();
+    if (s && !details.includes(s)) details.push(s);
+  }
+  const unmappedRows = Array.isArray(result.manual_debug?.unmapped_rows) ? result.manual_debug.unmapped_rows : [];
+  if (unmappedRows.length) {
+    const names = unmappedRows
+      .map((r) => (Array.isArray(r) ? r[0] : (r?.supp_desc || r?.description || r)))
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    if (names.length) details.push(`Unmapped: ${names.join(', ')}`);
+  }
+  return details;
+}
+
+function formatOwnerInwardFailedWhatsAppAlert(inv, result = {}, explicitReason = '') {
+  const mapText = formatSamarthMapStatus(result.map_status_after || result.map_status_before);
+  const unmappedCount = result.unmapped_remaining;
+  const importedToSamarth = Boolean(result.import_clicked || result.map_screen_opened || result.already_imported);
+  const title = importedToSamarth
+    ? '*⚠️ SAMARTH MAPPING INCOMPLETE*'
+    : '*❌ SAMARTH IMPORT FAILED*';
+  const lines = [
+    title,
+    `Bill: *${inv.bill_no || 'N/A'}* · ${inv.bill_date || 'N/A'}`,
+    `Supplier: ${inv.distributor_name || inv.supplier_name || 'N/A'}`,
+    `Items: ${Number(inv.item_count || 0)} · Bill Total: *₹${round2(inv.reported_net_amt || inv.computed_net_amt || 0)}*`,
+  ];
+  if (mapText) {
+    lines.push(`Status: *${mapText}*`);
+  } else if (Number.isFinite(Number(unmappedCount)) && Number(unmappedCount) > 0) {
+    lines.push(`Un-Mapped remaining: *${unmappedCount}*`);
+  }
+  const details = summarizeSamarthFailureDetails(result, explicitReason);
+  if (details.length) {
+    lines.push('', `*Reason:*`);
+    for (const d of details.slice(0, 4)) lines.push(`• ${d}`);
+  } else {
+    lines.push('', '*Reason:* Mapping or Update Inward did not complete in Samarth.');
+  }
+  lines.push('', '➡️ Check Samarth Map Items or retry mapping from the portal.');
+  return lines.join('\n');
+}
+
+async function notifyOwnerOfInwardFailed(openwa, inv, result = {}, explicitReason = '') {
+  if (!openwa || !openwa.isLive()) return { sent: false, reason: 'WhatsApp offline' };
+  const profile = getProfile(true) || {};
+  const ownerWa = normalizePhone(profile.owner_whatsapp || '');
+  if (!ownerWa) return { sent: false, reason: 'Owner WhatsApp not configured' };
+  try {
+    const text = formatOwnerInwardFailedWhatsAppAlert(inv, result, explicitReason);
+    await openwa.sendText(toChatId(ownerWa), text);
+    logActivity('SamarthUI', 'info', `WhatsApp failure alert sent for ${inv.bill_no}`, {
+      event: 'samarth-inward-failed',
+      invoice_id: inv.invoice_id,
+      bill_no: inv.bill_no,
+      reason: String(explicitReason || result.update_inward_blocked_reason || result.error || 'incomplete').slice(0, 240),
+    });
+    return { sent: true };
+  } catch (err) {
+    logActivity('SamarthUI', 'warn', `WhatsApp failure alert failed for ${inv.bill_no}: ${err?.message || 'send failed'}`, {
+      event: 'samarth-inward-failed',
+      invoice_id: inv.invoice_id,
+      bill_no: inv.bill_no,
+    });
+    return { sent: false, reason: err?.message || 'WhatsApp send failed' };
+  }
+}
+
 /**
  * Parse, validate, reconcile, and persist one or more purchase invoices from an uploaded/emailed spreadsheet.
  */
@@ -1238,7 +1321,7 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
         isSamarthAgentConnError(mastersResult.error) ? 'error' : 'warn',
         `Stopped Samarth import for ${row.bill_no} during master check: ${mastersResult.error || 'unknown error'}`
       );
-      return {
+      const errOut = {
         triggered: true,
         ok: false,
         format: samarthFormat,
@@ -1246,6 +1329,11 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
         masters: mastersResult,
         popups: mastersResult.popups || [],
       };
+      errOut.whatsapp_failure_notification = await notifyOwnerOfInwardFailed(openwa, {
+        ...row,
+        distributor_name: matchedDist?.name || row.supplier_name,
+      }, errOut, errOut.error);
+      return errOut;
     }
   }
 
@@ -1359,11 +1447,14 @@ async function runSamarthAutomatorForInvoice(invoiceId, { commit = false, csvPat
     );
   }
   if (mastersResult) samarthUi.masters = mastersResult;
+  const ownerInvContext = {
+    ...row,
+    distributor_name: matchedDist?.name || row.supplier_name,
+  };
   if (commit && samarthUi.update_inward_done_clicked) {
-    samarthUi.whatsapp_completion_notification = await notifyOwnerOfInwardCompleted(openwa, {
-      ...row,
-      distributor_name: matchedDist?.name || row.supplier_name,
-    }, samarthUi);
+    samarthUi.whatsapp_completion_notification = await notifyOwnerOfInwardCompleted(openwa, ownerInvContext, samarthUi);
+  } else if (commit) {
+    samarthUi.whatsapp_failure_notification = await notifyOwnerOfInwardFailed(openwa, ownerInvContext, samarthUi);
   }
   return samarthUi;
 }
@@ -1889,8 +1980,10 @@ module.exports = {
   formatInvoiceRowForApi,
   formatOwnerInvoiceWhatsAppAlert,
   formatOwnerInwardCompletedWhatsAppAlert,
+  formatOwnerInwardFailedWhatsAppAlert,
   formatOwnerNewMastersWhatsAppAlert,
   notifyOwnerOfInwardCompleted,
+  notifyOwnerOfInwardFailed,
   ingestInvoiceSpreadsheet,
   getInvoiceCsvText,
   approveAndExportInvoice,

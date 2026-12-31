@@ -68,6 +68,7 @@ def _med_clean(raw):
     raw = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", raw)
     raw = raw.replace("+", " plus ")
     raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
+    raw = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
     # Normalize "10 g" / "30 g" -> "10gm" / "30gm" so "30 G." matches "30GM"
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
@@ -115,6 +116,7 @@ def _strip_pack_tokens(raw):
     s = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", s)
     s = s.replace("+", " plus ")
     s = re.sub(r"(?<=[a-z])-(?=[a-z])", "", s)
+    s = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", s)
     s = re.sub(r"(\d)\.(\d)", r"\1DOT\2", s).replace(".", " ").replace("DOT", ".")
     s = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", s)
     s = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", s)
@@ -153,6 +155,7 @@ def _parse_med_strict(desc, packing=""):
     raw = f"{desc} {packing or ''}".lower().replace("'", "")
     raw = raw.replace("+", " plus ")
     raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
+    raw = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
     # Normalize "10 g" / "30 g" -> "10gm" / "30gm" and OCR "3M1" -> "3ml"
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
@@ -365,16 +368,30 @@ def _unmapped_row_match_score(it, row):
         return 0
     if a_p["units"] and b_p["units"] and a_p["units"] != b_p["units"]:
         return 0
+    # Reject conflicting brand words (e.g. NOVATEST ALPHA vs BETA, VERITEST ALPHA vs BETA)
+    # while allowing right-edge grid truncation only on the last visible word.
+    a_wo, b_wo = a_p.get("words_ordered") or [], b_p.get("words_ordered") or []
+    if a_wo and b_wo:
+        if len(a_wo) > len(b_wo):
+            return 0
+        for i, (aw, bw) in enumerate(zip(a_wo, b_wo)):
+            if _words_close(aw, bw):
+                continue
+            if i == len(a_wo) - 1 and len(aw) >= 3 and bw.startswith(aw):
+                continue
+            return 0
+    a_ds, b_ds = a_p.get("desc_strengths") or [], b_p.get("desc_strengths") or []
+    if a_ds and b_ds and a_ds != b_ds:
+        return 0
+    ratio = SequenceMatcher(None, udn[:28], dn[:28]).ratio() if (dn and udn) else 0.0
     if ud and item_matches_strictly(ud, upk, d, pk):
-        score = 90
+        score = 90 + int(ratio * 10)
     elif dn and udn and dn[:6] == udn[:6]:
-        score = 75
+        score = 75 + int(ratio * 10)
     elif dn and udn and dn[:5] == udn[:5]:
-        score = 60
-    elif dn and udn:
-        ratio = SequenceMatcher(None, udn[:28], dn[:28]).ratio()
-        if ratio >= 0.72:
-            score = int(ratio * 70)
+        score = 60 + int(ratio * 10)
+    elif dn and udn and ratio >= 0.72:
+        score = int(ratio * 70)
     # Packing breaks ties between similar strengths/packs.
     if score > 0 and pkn and upkn and (pkn == upkn or pkn in upkn or upkn in pkn):
         score += 10

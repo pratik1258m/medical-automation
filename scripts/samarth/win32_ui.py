@@ -65,6 +65,8 @@ MAP_PROMPT_TOKENS = ("map", "mapping", "item code", "unmapped", "un-mapped")
 
 LVM_GETITEMTEXTW = 0x1073
 
+LVM_GETITEMTEXTA = 0x102D
+
 LVIF_TEXT = 0x0001
 
 LVM_GETITEMCOUNT = 0x1004
@@ -576,6 +578,10 @@ def lv_item_text(lv_hwnd, index, subitem=0, max_len=512):
     kernel32.WriteProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
     kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    user32.SendMessageA.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p]
+    user32.SendMessageA.restype = ctypes.c_ssize_t
     lv_hwnd = int(lv_hwnd)
     try:
         _, pid = win32process.GetWindowThreadProcessId(lv_hwnd)
@@ -585,27 +591,39 @@ def lv_item_text(lv_hwnd, index, subitem=0, max_len=512):
         try:
             byte_len = int(max_len) * 2
             lvi_size = ctypes.sizeof(_LVITEMW32)
-            # Allocate LVITEMW32 struct + UTF-16 text buffer in target process
+            # Allocate LVITEMW32 struct + text buffer in target process
             remote_mem = kernel32.VirtualAllocEx(hproc, None, lvi_size + byte_len, _MEM_COMMIT_RESERVE, _PAGE_READWRITE)
             if not remote_mem:
                 return ""
             try:
                 text_ptr = remote_mem + lvi_size
-                item = _LVITEMW32()
-                item.mask = LVIF_TEXT
-                item.iItem = int(index)
-                item.iSubItem = int(subitem)
-                item.pszText = int(text_ptr) & 0xFFFFFFFF
-                item.cchTextMax = int(max_len)
-                written = ctypes.c_size_t(0)
-                if not kernel32.WriteProcessMemory(hproc, ctypes.c_void_p(remote_mem), ctypes.byref(item), lvi_size, ctypes.byref(written)):
-                    return ""
-                user32.SendMessageW(lv_hwnd, LVM_GETITEMTEXTW, int(index), ctypes.c_void_p(remote_mem))
-                buf = ctypes.create_unicode_buffer(max_len)
-                read = ctypes.c_size_t(0)
-                if not kernel32.ReadProcessMemory(hproc, ctypes.c_void_p(text_ptr), buf, byte_len, ctypes.byref(read)):
-                    return ""
-                return buf.value or ""
+                zero_buf = ctypes.create_string_buffer(byte_len)
+                for send_fn, msg_id, is_wide in (
+                    (user32.SendMessageW, LVM_GETITEMTEXTW, True),
+                    (user32.SendMessageA, LVM_GETITEMTEXTA, False),
+                ):
+                    item = _LVITEMW32()
+                    item.mask = LVIF_TEXT
+                    item.iItem = int(index)
+                    item.iSubItem = int(subitem)
+                    item.pszText = int(text_ptr) & 0xFFFFFFFF
+                    item.cchTextMax = int(max_len)
+                    written = ctypes.c_size_t(0)
+                    if not kernel32.WriteProcessMemory(hproc, ctypes.c_void_p(remote_mem), ctypes.byref(item), lvi_size, ctypes.byref(written)):
+                        continue
+                    kernel32.WriteProcessMemory(hproc, ctypes.c_void_p(text_ptr), zero_buf, byte_len, ctypes.byref(written))
+                    send_fn(lv_hwnd, msg_id, int(index), ctypes.c_void_p(remote_mem))
+                    if is_wide:
+                        buf = ctypes.create_unicode_buffer(max_len)
+                        read = ctypes.c_size_t(0)
+                        if kernel32.ReadProcessMemory(hproc, ctypes.c_void_p(text_ptr), buf, byte_len, ctypes.byref(read)) and buf.value:
+                            return buf.value
+                    else:
+                        buf = ctypes.create_string_buffer(max_len)
+                        read = ctypes.c_size_t(0)
+                        if kernel32.ReadProcessMemory(hproc, ctypes.c_void_p(text_ptr), buf, max_len, ctypes.byref(read)) and buf.value:
+                            return buf.value.decode("cp1252", errors="ignore")
+                return ""
             finally:
                 kernel32.VirtualFreeEx(hproc, ctypes.c_void_p(remote_mem), 0, _MEM_RELEASE)
         finally:

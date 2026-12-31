@@ -22,6 +22,7 @@ from .win32_ui import (
     get_max_len,
     get_popups,
     lv_item_text,
+    ocr_window_words,
     post_click,
     post_menu,
     relative_controls,
@@ -607,8 +608,7 @@ def find_company_in_samarth(target_pid, company_name):
 
 def _lv_help_rows(lv_hwnd, limit=40):
     """Read the Help Selection list straight from the ListView (Code / Item Description /
-    Packing) so every candidate row can be validated as text instead of being clicked
-    through one by one — faster, and immune to the click landing on the column header."""
+    Packing), falling back to 2x OCR on the ListView if cross-process ListView reads fail."""
     try:
         cnt = int(win32api.SendMessage(int(lv_hwnd), LVM_GETITEMCOUNT, 0, 0))
     except Exception:
@@ -624,6 +624,44 @@ def _lv_help_rows(lv_hwnd, limit=40):
         desc = rest[desc_i]
         pack = next((t for j, t in enumerate(rest) if j != desc_i and t and re.search(r"\d", t) and len(t) <= 14), "")
         rows.append({"idx": i, "code": code, "desc": desc, "pack": pack})
+    if rows or cnt <= 0:
+        return rows
+    # OCR fallback when VB6 ListView text cannot be read cross-process
+    try:
+        ll, lt, lr, lb = win32gui.GetWindowRect(int(lv_hwnd))
+        words = ocr_window_words(int(lv_hwnd), scale=2.0)
+    except Exception:
+        words = []
+        ll, lt = 0, 0
+    if not words:
+        return []
+    line_groups = []
+    for w in sorted([x for x in words if x["y"] >= lt + 16], key=lambda x: (x["y"], x["x"])):
+        placed = False
+        for g in line_groups:
+            if abs(w["y"] - g["y"]) <= 7:
+                g["words"].append(w)
+                placed = True
+                break
+        if not placed:
+            line_groups.append({"y": w["y"], "words": [w]})
+    # Ignore column header row if captured ("Code", "Description", "Packing")
+    for idx, g in enumerate(line_groups[:limit]):
+        ws = sorted(g["words"], key=lambda x: x["x"])
+        line_txt = " ".join(w["text"] for w in ws)
+        if idx == 0 and any(tok in line_txt.lower() for tok in ("description", "packing")):
+            continue
+        code = ""
+        rest_ws = ws
+        if ws and re.fullmatch(r"\d{1,8}", ws[0]["text"].strip()) and ws[0]["x"] <= ll + 110:
+            code = ws[0]["text"].strip()
+            rest_ws = ws[1:]
+        desc_toks = [w["text"] for w in rest_ws if w["x"] <= ll + 430]
+        pack_toks = [w["text"] for w in rest_ws if ll + 430 < w["x"] <= ll + 560]
+        desc = " ".join(desc_toks).strip()
+        pack = " ".join(pack_toks).strip()
+        if desc and re.search(r"[A-Za-z]", desc):
+            rows.append({"idx": len(rows), "code": code, "desc": desc, "pack": pack})
     return rows
 
 def _read_item_master_row(form):

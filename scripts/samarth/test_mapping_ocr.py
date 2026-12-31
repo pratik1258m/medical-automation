@@ -49,8 +49,12 @@ def test_tofadoz_5mg_matches_tofadoz_5_and_rejects_mcg():
     assert not _ocr_row_matches("TOFADOZ 5MG TAB", "10 Tab", "TOFADOZ 5MCG", "10T")
 
 
+def test_flexabenz_dot4_ocr_matches():
+    assert _ocr_row_matches("FLEX.4BENZ GEL 30GM", "30GM", "FLEXABENZ GEL 30GM", "30GM")
+
+
 if __name__ == "__main__":
-    for test in (test_dolo_highlight_ocr_survives_lookalike, test_prince_volume_mismatch_is_rejected, test_ketorol_dt_is_not_ketorol_ot, test_grid_scan_continues_past_old_page_limit, test_grid_scan_stops_when_scroll_does_not_move, test_grid_scan_stops_when_page_repeats, test_ezorb_joints_tab_f_matches_ezorb_joint, test_tofadoz_5mg_matches_tofadoz_5_and_rejects_mcg):
+    for test in (test_dolo_highlight_ocr_survives_lookalike, test_prince_volume_mismatch_is_rejected, test_ketorol_dt_is_not_ketorol_ot, test_grid_scan_continues_past_old_page_limit, test_grid_scan_stops_when_scroll_does_not_move, test_grid_scan_stops_when_page_repeats, test_ezorb_joints_tab_f_matches_ezorb_joint, test_tofadoz_5mg_matches_tofadoz_5_and_rejects_mcg, test_flexabenz_dot4_ocr_matches):
         test()
         print(f"PASS {test.__name__}")
-    print("ALL 8 CLIENT MAPPING CHECKS PASSED")
+    print("ALL 9 CLIENT MAPPING CHECKS PASSED")

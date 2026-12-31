@@ -755,6 +755,7 @@ def _ocr_skeleton(text):
     s = re.sub(r"\s*[\[(]\s*F\s*[\])]\s*$", "", s)
     s = re.sub(r"\(\s*\d{1,3}\s*(?:TABS?|CAPS?|TABLETS?|CAPSULES?|T|C|S)?\s*\)", " ", s)
     s = re.sub(r"\b\d{1,3}(?:TABLETS?|TABS?|CAPSULES?|CAPS?|T|C|S)\b", " ", s)
+    s = re.sub(r"(?<=[A-Z])\.?4(?=[A-Z])", "A", s)
     s = re.sub(r"[^A-Z0-9]+", "", s)
     s = re.sub(r"(?<!J)(?:TABLETS|TABLET|TABS|TAB|CAPSULES|CAPSULE|CAPS|CAP|SYRUP|SYP|INJECTION|INJ|CREAM|OINTMENT|OINT|LOTION|EYEDROPS|EYEDROP|DROPS|DROP|GEL|NASAL|SPRAY|SPR|SUSPENSION|SUSP|SOLUTION|SOLN|SACHET|LIQUID|LIQ|POWDER|PWD)$", "", s)
     s = re.sub(r"(?<=\d)MG$", "", s)

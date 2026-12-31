@@ -30,6 +30,7 @@ const {
   isSamarthAgentConnError,
   logSamarthMappingResult,
   notifyOwnerOfInwardCompleted,
+  notifyOwnerOfInwardFailed,
   ensureSamarthMastersForInvoice,
   runSamarthAutomatorForInvoice,
   buildSamarthMasterPlan,
@@ -643,10 +644,17 @@ function createRequestHandler({ openwa }) {
         const freshRow = db.prepare('SELECT * FROM purchase_invoices WHERE invoice_id = ?').get(invoiceId);
 
         if (!routeMissing) {
+          const matchedDist = resolveDistributorForInvoice(row);
+          const ownerInvContext = {
+            ...row,
+            distributor_name: matchedDist?.name || row.supplier_name,
+          };
           if (mapOut && mapOut.ok) {
             const summary = logSamarthMappingResult(row.bill_no, mapOut, { invoiceId, imported: true });
             if (mapOut.update_inward_done_clicked) {
-              mapOut.whatsapp_completion_notification = await notifyOwnerOfInwardCompleted(openwa, row, mapOut);
+              mapOut.whatsapp_completion_notification = await notifyOwnerOfInwardCompleted(openwa, ownerInvContext, mapOut);
+            } else {
+              mapOut.whatsapp_failure_notification = await notifyOwnerOfInwardFailed(openwa, ownerInvContext, mapOut);
             }
             return sendJson(res, 200, {
               ok: true,
@@ -664,6 +672,7 @@ function createRequestHandler({ openwa }) {
           }
           const errMsg = mapOut?.error || 'Mapping run failed on the client PC.';
           logActivity('SamarthUI', isSamarthAgentConnError(errMsg) ? 'error' : 'warn', `Could not re-run Samarth mapping for ${row.bill_no}: ${errMsg}`);
+          await notifyOwnerOfInwardFailed(openwa, ownerInvContext, mapOut || {}, errMsg);
           const status = /not running|open|dialog/i.test(String(errMsg)) ? 409 : 500;
           return sendJson(res, status, {
             ok: false,

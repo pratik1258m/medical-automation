@@ -52,6 +52,28 @@ def test_real_screenshot_bill_variants_match():
     assert not _row_needs_remap(row, {"description": "PAN 40 TAB", "packing": ""})
 
 
+def test_ocr_dot4_and_shared_prefix_non_collision():
+    from matching import _unmapped_row_match_score
+
+    # OCR '.4' inside brand word ('FLEX.4BENZ' -> 'FLEXABENZ') must match cleanly without breaking D3/PAN 40
+    assert item_matches_strictly("FLEX.4BENZ 30GM GEL", "30GM", "FLEXABENZ GEL 30GM", "30GM")
+    assert item_matches_strictly("FLEX.4BENZ 30GM GEL", "", "FLEXABENZ GEL 30GM", "30GM")
+    assert not item_matches_strictly("DOLO 650 TAB", "15 TAB", "PAN 40 TAB", "15 TAB")
+
+    plan_items = [
+        {"description": "VERITEST ALPHA 50MG TAB", "packing": "10 TAB", "supplier_item_code": "990301"},
+        {"description": "VERITEST BETA 100MG SYP", "packing": "100 ML", "supplier_item_code": "990302"},
+        {"description": "FLEXABENZ 30GM GEL", "packing": "30GM", "supplier_item_code": "12228"},
+    ]
+    beta_row = {"supp_desc": "VERITEST BETA 100M", "supp_pack": "", "supp_code": ""}
+    alpha_sc = _unmapped_row_match_score(plan_items[0], beta_row)
+    beta_sc = _unmapped_row_match_score(plan_items[1], beta_row)
+    assert alpha_sc == 0 and beta_sc >= 75
+
+    flex_row = {"supp_desc": "FLEX.4BENZ 30GM GEL", "supp_pack": "30GM", "supp_code": ""}
+    assert _unmapped_row_match_score(plan_items[2], flex_row) >= 90
+
+
 if __name__ == "__main__":
     tests = [
         test_complete_empty_search_is_a_real_no_match,
@@ -61,6 +83,7 @@ if __name__ == "__main__":
         test_different_volume_packs_are_rejected,
         test_trailing_f_marker_is_ignored,
         test_real_screenshot_bill_variants_match,
+        test_ocr_dot4_and_shared_prefix_non_collision,
     ]
     for test in tests:
         test()

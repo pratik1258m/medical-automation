@@ -116,6 +116,125 @@ def confirm_update_inward_prompt(target_pid, wait_timeout=10.0, done_timeout=30.
             "error": "Samarth did not show the exact Done popup after Update Inward confirmation.", "popups": after_popups}
 
 
+def _is_already_imported_popup(popups):
+    blob = " ".join(
+        " ".join(str(t or "") for t in (p.get("texts") or []))
+        for p in (popups or [])
+        if isinstance(p, dict)
+    ).lower()
+    return bool(re.search(r"\balready\b.*\b(?:import|exist|present|loaded)\b|\bduplicate\b", blob))
+
+
+def _run_mapping_passes(target_pid, map_win, plan, bill_no="", manual_debug=None, debug_dir="", initial_masters=None):
+    """Run multi-pass OCR manual map + missing-master checks, retrying cleanly on transient stalls."""
+    masters_result = initial_masters
+    manual_mapped = 0
+    unmapped_remaining = None
+    map_status_after = None
+    prev_unmapped = None
+    stall_count = 0
+
+    for map_pass in range(1, 7):
+        pass_masters_created = 0
+        if map_pass == 1:
+            set_overlay_status("Manual mapping unmapped rows…")
+        else:
+            rem_lbl = unmapped_remaining if unmapped_remaining is not None else "?"
+            set_overlay_status(f"Re-checking & mapping remaining ({rem_lbl})… [pass {map_pass}]")
+            if stall_count >= 1:
+                # Recovery retry: dismiss any stale popup/modal, reopen Map Items, reload bill, re-run AUTO Map
+                dismiss_error_popups(target_pid)
+                ensure_no_modal_open(target_pid)
+                old_map = _find_map_items(target_pid)
+                if old_map:
+                    _quit_map_items(target_pid, old_map)
+                    time.sleep(0.2)
+                map_win = resolve_map_window(target_pid, 0, reopen=True) or map_win
+                if map_win and bill_no:
+                    load_out = load_map_bill(target_pid, map_win, bill_no)
+                    if load_out.get("map_win"):
+                        map_win = load_out["map_win"]
+                if map_win:
+                    click_auto_map(target_pid, map_win)
+            if plan:
+                map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
+                masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
+                pass_masters_created = int((masters_result or {}).get("items_created", 0) or 0)
+                newer = _find_map_items(target_pid)
+                if newer:
+                    map_win = newer
+        raise_mdi_child(map_win)
+        pass_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
+        manual_mapped += pass_mapped
+        if manual_debug and debug_dir:
+            try:
+                with open(os.path.join(debug_dir, "last_manual_debug.json"), "w", encoding="utf-8") as _fh:
+                    json.dump({"bill_no": bill_no, "manual_mapped": manual_mapped, "map_pass": map_pass, "debug": manual_debug}, _fh, default=str, indent=2)
+            except Exception:
+                pass
+        map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
+        if not map_win:
+            break
+        map_status_after = read_map_status(target_pid, map_win)
+        banner_rem = map_status_after.get("unmapped")
+        unmapped_remaining = banner_rem
+        if unmapped_remaining is None:
+            lay = _map_grid_layout(map_win)
+            if not lay.get("err"):
+                unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
+        if banner_rem == 0:
+            break
+        no_progress = (
+            prev_unmapped is not None
+            and unmapped_remaining is not None
+            and unmapped_remaining >= prev_unmapped
+            and pass_mapped == 0
+            and pass_masters_created == 0
+        )
+        if no_progress:
+            stall_count += 1
+            if stall_count >= 2:
+                break
+        else:
+            stall_count = 0
+        if unmapped_remaining is not None:
+            prev_unmapped = unmapped_remaining
+        time.sleep(0.3)
+
+    return map_win, masters_result, manual_mapped, unmapped_remaining, map_status_after
+
+
+def _execute_update_inward(target_pid, map_win, reconciled, expected_bill, map_loaded_bill, expected_items, map_status_after, map_error, popups):
+    """Run final fail-closed eligibility gate, click Update Inward, and acknowledge Done popup."""
+    reason = update_inward_block_reason(
+        reconciled, expected_bill, map_loaded_bill, expected_items, map_status_after, map_error, popups
+    )
+    if reason:
+        return {"clicked": False, "confirmed": False, "done_clicked": False, "serial_no": "", "inward_no": "", "error": "", "blocked_reason": reason, "popups": popups}
+    current_map = resolve_map_window(target_pid, map_win, reopen=False)
+    buttons = enum_children(current_map) if current_map else []
+    update_button = next((b for b in buttons
+                          if b["cls"] in ("Button", "ThunderRT6CommandButton")
+                          and re.sub(r"[&\s]+", " ", (b.get("text") or "")).strip().casefold() == "update inward"
+                          and b.get("enabled")), None)
+    if not update_button:
+        return {"clicked": False, "confirmed": False, "done_clicked": False, "serial_no": "", "inward_no": "", "error": "", "blocked_reason": "Enabled Update Inward button was not found on the verified Map Items screen.", "popups": popups}
+    set_overlay_status("Updating inward stock…")
+    bring_to_front(current_map)
+    post_click(update_button["hwnd"])
+    confirmation = confirm_update_inward_prompt(target_pid)
+    return {
+        "clicked": True,
+        "confirmed": bool(confirmation.get("confirmed")),
+        "done_clicked": bool(confirmation.get("done_clicked")),
+        "serial_no": confirmation.get("serial_no", ""),
+        "inward_no": confirmation.get("inward_no", ""),
+        "error": confirmation.get("error", ""),
+        "blocked_reason": "",
+        "popups": confirmation.get("popups") or [],
+    }
+
+
 def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_name_hint="", commit=False, plan=None, post_update_inward=False, reconciled=False):
     import os
     if not csv_path or not os.path.isfile(csv_path):
@@ -253,6 +372,12 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     popups = get_popups(target_pid)
     checked_fields = dict(af)
     checked_bill_no = str(checked_fields.get("bill_number", {}).get("text", "") or (plan or {}).get("bill_no") or "").strip()
+    already_imported_on_check = _is_already_imported_popup(popups)
+    if commit and already_imported_on_check:
+        dismiss_error_popups(target_pid)
+        close_modal_form(target_pid, "Import purchase data")
+        time.sleep(0.2)
+        popups = get_popups(target_pid)
 
     import_clicked = False
     map_screen_opened = False
@@ -275,33 +400,34 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
     update_inward_confirmation_error = ""
     update_inward_blocked_reason = ""
     timings = {}
-    if commit and not popups and import_btn and import_btn["enabled"]:
-        set_overlay_status("Importing bill into Samarth…")
+    if commit and ((not popups and import_btn and import_btn["enabled"]) or already_imported_on_check):
         t_import = time.time()
-        post_click(import_btn["hwnd"])
-        import_clicked = True
-        popups = []
-        # Import can take 20s+ on a busy PC. Wait for the Map Items screen and answer the
-        # "Proceed to Mapping" prompt the moment it appears — it may be a #32770 dialog OR
-        # a VB6 modal form, so every tick checks both (no fixed 60 s stall, no missed prompt).
-        import_deadline = time.time() + 60.0
         saw_fatal = False
-        while time.time() < import_deadline:
-            if _find_map_items(target_pid) and not get_popups(target_pid) and not find_modal_forms(target_pid):
-                break
-            pr = handle_map_prompt_popups(target_pid, rounds=1)
-            if pr.get("kinds"):
-                prompt_debug.extend(pr["kinds"])
-                set_overlay_status("Proceeding to Map Items…")
-            popups = get_popups(target_pid)
-            if any(_is_fatal_popup(p) for p in popups):
-                saw_fatal = True
-                break
-            if popups:
-                dismiss_error_popups(target_pid)
-            time.sleep(0.08)
+        if not already_imported_on_check:
+            set_overlay_status("Importing bill into Samarth…")
+            post_click(import_btn["hwnd"])
+            import_clicked = True
+            popups = []
+            # Import can take 20s+ on a busy PC. Wait for the Map Items screen and answer the
+            # "Proceed to Mapping" prompt the moment it appears — it may be a #32770 dialog OR
+            # a VB6 modal form, so every tick checks both (no fixed 60 s stall, no missed prompt).
+            import_deadline = time.time() + 60.0
+            while time.time() < import_deadline:
+                if _find_map_items(target_pid) and not get_popups(target_pid) and not find_modal_forms(target_pid):
+                    break
+                pr = handle_map_prompt_popups(target_pid, rounds=1)
+                if pr.get("kinds"):
+                    prompt_debug.extend(pr["kinds"])
+                    set_overlay_status("Proceeding to Map Items…")
+                popups = get_popups(target_pid)
+                if any(_is_fatal_popup(p) for p in popups):
+                    saw_fatal = True
+                    break
+                if popups:
+                    dismiss_error_popups(target_pid)
+                time.sleep(0.08)
         timings["import_to_map_screen_sec"] = round(time.time() - t_import, 2)
-        after = get_import_fields(dlg)
+        after = get_import_fields(dlg) if user32.IsWindow(dlg) else {}
         af = after.get("fields", {})
         if not af.get("bill_number", {}).get("text", "").strip():
             # Import dialog closes once Map Items opens; preserve the pre-import checked fields.
@@ -311,7 +437,7 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
         map_win = 0
         t_map_wait = time.time()
         set_overlay_status("Waiting for Map Items screen…")
-        map_deadline = time.time() + 20.0
+        map_deadline = time.time() + (3.0 if already_imported_on_check else 20.0)
         while time.time() < map_deadline:
             map_win = _find_map_items(target_pid)
             if map_win:
@@ -371,49 +497,10 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                         if newer:
                             map_win = newer
                     if map_win:
-                        prev_unmapped = None
-                        for map_pass in range(1, 6):
-                            pass_masters_created = 0
-                            if map_pass == 1:
-                                set_overlay_status("Manual mapping unmapped rows…")
-                            else:
-                                rem_lbl = unmapped_remaining if unmapped_remaining is not None else "?"
-                                set_overlay_status(f"Re-checking & mapping remaining ({rem_lbl})… [pass {map_pass}]")
-                                if plan:
-                                    map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
-                                    masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
-                                    pass_masters_created = int((masters_result or {}).get("items_created", 0) or 0)
-                                    newer = _find_map_items(target_pid)
-                                    if newer:
-                                        map_win = newer
-                            raise_mdi_child(map_win)
-                            pass_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
-                            manual_mapped += pass_mapped
-                            if manual_debug:
-                                try:
-                                    import os as _os
-                                    dbg_dir = r"C:\medical-automation\data" if _os.path.isdir(r"C:\medical-automation\data") else _os.path.dirname(csv_path)
-                                    with open(_os.path.join(dbg_dir, "last_manual_debug.json"), "w", encoding="utf-8") as _fh:
-                                        json.dump({"bill_no": bill_no_now, "manual_mapped": manual_mapped, "map_pass": map_pass, "debug": manual_debug}, _fh, default=str, indent=2)
-                                except Exception:
-                                    pass
-                            map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
-                            if not map_win:
-                                break
-                            map_status_after = read_map_status(target_pid, map_win)
-                            banner_rem = map_status_after.get("unmapped")
-                            unmapped_remaining = banner_rem
-                            if unmapped_remaining is None:
-                                lay = _map_grid_layout(map_win)
-                                if not lay.get("err"):
-                                    unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
-                            if banner_rem == 0:
-                                break
-                            if prev_unmapped is not None and unmapped_remaining is not None and unmapped_remaining >= prev_unmapped and pass_mapped == 0 and pass_masters_created == 0:
-                                break
-                            if unmapped_remaining is not None:
-                                prev_unmapped = unmapped_remaining
-                            time.sleep(0.3)
+                        dbg_dir = r"C:\medical-automation\data" if os.path.isdir(r"C:\medical-automation\data") else os.path.dirname(csv_path)
+                        map_win, masters_result, manual_mapped, unmapped_remaining, map_status_after = _run_mapping_passes(
+                            target_pid, map_win, plan, bill_no=bill_no_now, manual_debug=manual_debug, debug_dir=dbg_dir, initial_masters=masters_result
+                        )
                     popups = get_popups(target_pid)
                 else:
                     popups = get_popups(target_pid)
@@ -424,7 +511,9 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
 
     if commit and post_update_inward:
         expected_items = len((plan or {}).get("items") or [])
-        reason = update_inward_block_reason(
+        inward_out = _execute_update_inward(
+            target_pid,
+            map_win,
             reconciled,
             (plan or {}).get("bill_no") or checked_bill_no,
             map_loaded_bill,
@@ -433,29 +522,14 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
             map_error,
             popups,
         )
-        if reason:
-            update_inward_blocked_reason = reason
-        else:
-            current_map = resolve_map_window(target_pid, map_win, reopen=False)
-            buttons = enum_children(current_map) if current_map else []
-            update_button = next((b for b in buttons
-                                  if b["cls"] in ("Button", "ThunderRT6CommandButton")
-                                  and re.sub(r"[&\s]+", " ", (b.get("text") or "")).strip().casefold() == "update inward"
-                                  and b.get("enabled")), None)
-            if not update_button:
-                update_inward_blocked_reason = "Enabled Update Inward button was not found on the verified Map Items screen."
-            else:
-                set_overlay_status("Updating inward stock…")
-                bring_to_front(current_map)
-                post_click(update_button["hwnd"])
-                update_inward_clicked = True
-                confirmation = confirm_update_inward_prompt(target_pid)
-                update_inward_confirmed = bool(confirmation.get("confirmed"))
-                update_inward_done_clicked = bool(confirmation.get("done_clicked"))
-                serial_no = confirmation.get("serial_no", "")
-                inward_no = confirmation.get("inward_no", "")
-                update_inward_confirmation_error = confirmation.get("error", "")
-                popups = confirmation.get("popups") or []
+        update_inward_clicked = inward_out["clicked"]
+        update_inward_confirmed = inward_out["confirmed"]
+        update_inward_done_clicked = inward_out["done_clicked"]
+        serial_no = inward_out["serial_no"]
+        inward_no = inward_out["inward_no"]
+        update_inward_confirmation_error = inward_out["error"]
+        update_inward_blocked_reason = inward_out["blocked_reason"]
+        popups = inward_out["popups"]
     return {
         "ok": True,
         "action": "import-file" if commit else "check-file",
@@ -535,41 +609,10 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
             if newer:
                 map_win = newer
         if map_win:
-            prev_unmapped = None
-            for map_pass in range(1, 6):
-                pass_masters_created = 0
-                if map_pass == 1:
-                    set_overlay_status("Manual mapping unmapped rows…")
-                else:
-                    rem_lbl = unmapped_remaining if unmapped_remaining is not None else "?"
-                    set_overlay_status(f"Re-checking & mapping remaining ({rem_lbl})… [pass {map_pass}]")
-                    if plan:
-                        map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
-                        masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
-                        pass_masters_created = int((masters_result or {}).get("items_created", 0) or 0)
-                        newer = _find_map_items(target_pid)
-                        if newer:
-                            map_win = newer
-                raise_mdi_child(map_win)
-                pass_mapped = auto_manual_map_unmapped_rows(target_pid, map_win, plan, debug=manual_debug) or 0
-                manual_mapped += pass_mapped
-                map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
-                if not map_win:
-                    break
-                st_check = read_map_status(target_pid, map_win)
-                banner_rem = st_check.get("unmapped")
-                unmapped_remaining = banner_rem
-                if unmapped_remaining is None:
-                    lay = _map_grid_layout(map_win)
-                    if not lay.get("err"):
-                        unmapped_remaining = sum(1 for r in (lay.get("rows") or []) if r.get("unmapped"))
-                if banner_rem == 0:
-                    break
-                if prev_unmapped is not None and unmapped_remaining is not None and unmapped_remaining >= prev_unmapped and pass_mapped == 0 and pass_masters_created == 0:
-                    break
-                if unmapped_remaining is not None:
-                    prev_unmapped = unmapped_remaining
-                time.sleep(0.3)
+            dbg_dir = r"C:\medical-automation\data" if os.path.isdir(r"C:\medical-automation\data") else ""
+            map_win, masters_result, manual_mapped, unmapped_remaining, st_check = _run_mapping_passes(
+                target_pid, map_win, plan, bill_no=str(bill_no or "").strip(), manual_debug=manual_debug, debug_dir=dbg_dir, initial_masters=masters_result
+            )
     except Exception as exc:
         map_error = (f"{map_error}; " if map_error else "") + f"{type(exc).__name__}: {exc}"
     map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
@@ -588,30 +631,25 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
     update_inward_confirmation_error = ""
     update_inward_blocked_reason = ""
     if commit and post_update_inward:
-        update_inward_blocked_reason = update_inward_block_reason(
-            reconciled, bill_no, map_loaded_bill, len((plan or {}).get("items") or []), st_after, map_error, popups
+        inward_out = _execute_update_inward(
+            target_pid,
+            map_win,
+            reconciled,
+            bill_no,
+            map_loaded_bill,
+            len((plan or {}).get("items") or []),
+            st_after,
+            map_error,
+            popups,
         )
-        if not update_inward_blocked_reason:
-            current_map = resolve_map_window(target_pid, map_win, reopen=False)
-            buttons = enum_children(current_map) if current_map else []
-            update_button = next((b for b in buttons
-                                  if b["cls"] in ("Button", "ThunderRT6CommandButton")
-                                  and re.sub(r"[&\s]+", " ", (b.get("text") or "")).strip().casefold() == "update inward"
-                                  and b.get("enabled")), None)
-            if not update_button:
-                update_inward_blocked_reason = "Enabled Update Inward button was not found on the verified Map Items screen."
-            else:
-                set_overlay_status("Updating inward stock…")
-                bring_to_front(current_map)
-                post_click(update_button["hwnd"])
-                update_inward_clicked = True
-                confirmation = confirm_update_inward_prompt(target_pid)
-                update_inward_confirmed = bool(confirmation.get("confirmed"))
-                update_inward_done_clicked = bool(confirmation.get("done_clicked"))
-                serial_no = confirmation.get("serial_no", "")
-                inward_no = confirmation.get("inward_no", "")
-                update_inward_confirmation_error = confirmation.get("error", "")
-                popups = confirmation.get("popups") or []
+        update_inward_clicked = inward_out["clicked"]
+        update_inward_confirmed = inward_out["confirmed"]
+        update_inward_done_clicked = inward_out["done_clicked"]
+        serial_no = inward_out["serial_no"]
+        inward_no = inward_out["inward_no"]
+        update_inward_confirmation_error = inward_out["error"]
+        update_inward_blocked_reason = inward_out["blocked_reason"]
+        popups = inward_out["popups"]
     return {
         "ok": True,
         "action": "map-unmapped",
