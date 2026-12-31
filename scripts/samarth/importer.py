@@ -204,6 +204,85 @@ def _run_mapping_passes(target_pid, map_win, plan, bill_no="", manual_debug=None
     return map_win, masters_result, manual_mapped, unmapped_remaining, map_status_after
 
 
+def _click_auto_map_with_retry(target_pid, map_win, manual_debug=None, max_attempts=3):
+    """Retry AUTO Map clicks without preventing the OCR/manual mapping fallback."""
+    errors = []
+    attempt_limit = max(1, int(max_attempts))
+    for attempt in range(1, attempt_limit + 1):
+        try:
+            map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
+            if map_win:
+                raise_mdi_child(map_win)
+                if click_auto_map(target_pid, map_win):
+                    return True, map_win
+            errors.append(f"attempt {attempt}/{attempt_limit}: AUTO Map did not confirm a click")
+        except Exception as exc:
+            errors.append(f"attempt {attempt}/{attempt_limit}: {type(exc).__name__}: {exc}")
+        if attempt < attempt_limit:
+            try:
+                dismiss_error_popups(target_pid)
+            except Exception as cleanup_exc:
+                errors.append(f"retry cleanup: {type(cleanup_exc).__name__}: {cleanup_exc}")
+            time.sleep(0.25)
+    if errors and manual_debug is not None:
+        manual_debug.setdefault("auto_map_retry_errors", []).extend(errors)
+    return False, map_win
+
+
+def _run_mapping_passes_with_retry(target_pid, map_win, plan, bill_no="", manual_debug=None, debug_dir="", initial_masters=None, max_attempts=3):
+    """Retry the complete mapping sequence after an exception, preserving final failure details."""
+    errors = []
+    attempt_limit = max(1, int(max_attempts))
+    for attempt in range(1, attempt_limit + 1):
+        try:
+            result = _run_mapping_passes(
+                target_pid,
+                map_win,
+                plan,
+                bill_no=bill_no,
+                manual_debug=manual_debug,
+                debug_dir=debug_dir,
+                initial_masters=initial_masters,
+            )
+            return result
+        except Exception as exc:
+            errors.append(f"attempt {attempt}/{attempt_limit}: {type(exc).__name__}: {exc}")
+            if manual_debug is not None:
+                manual_debug.setdefault("mapping_retry_errors", []).append(errors[-1])
+            if attempt >= attempt_limit:
+                break
+
+            # Clear only mapping-related dialogs/popups, then resume on the same loaded bill.
+            try:
+                dismiss_error_popups(target_pid)
+                for title in ("Map Item code", "Item Master - Help Selection"):
+                    if find_window_matching(target_pid, title):
+                        close_modal_form(target_pid, title)
+                handle_map_prompt_popups(target_pid)
+                ensure_no_modal_open(target_pid)
+                map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
+                if map_win and str(bill_no or "").strip():
+                    load_out = load_map_bill(target_pid, map_win, str(bill_no).strip())
+                    if load_out.get("error"):
+                        raise RuntimeError(load_out["error"])
+                    map_win = load_out.get("map_win") or map_win
+                if map_win:
+                    raise_mdi_child(map_win)
+                    click_auto_map(target_pid, map_win)
+            except Exception as recovery_exc:
+                errors.append(f"retry recovery: {type(recovery_exc).__name__}: {recovery_exc}")
+            time.sleep(0.3)
+
+    try:
+        map_status = read_map_status(target_pid, map_win) if map_win else {"mapped": None, "unmapped": None, "raw": "", "source": ""}
+    except Exception as exc:
+        map_status = {"mapped": None, "unmapped": None, "raw": "", "source": "", "mapping_error": f"Final Map Items status read failed: {type(exc).__name__}: {exc}"}
+    if map_status.get("unmapped") != 0:
+        map_status["mapping_error"] = "Mapping retries exhausted: " + " | ".join(errors)
+    unmapped = map_status.get("unmapped")
+    return map_win, initial_masters, 0, unmapped, map_status
+
+
 def _execute_update_inward(target_pid, map_win, reconciled, expected_bill, map_loaded_bill, expected_items, map_status_after, map_error, popups):
     """Run final fail-closed eligibility gate, click Update Inward, and acknowledge Done popup."""
     reason = update_inward_block_reason(
@@ -488,14 +567,21 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                     map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
                     if map_win:
                         set_overlay_status("Running AUTO Map…")
-                        auto_mapped = click_auto_map(target_pid, map_win)
+                        auto_mapped, map_win = _click_auto_map_with_retry(target_pid, map_win, manual_debug=manual_debug)
                     # Check Map Item code panel FIRST (fast OCR match against existing items),
                     # and only open Item Master to check/create masters for items STILL unmapped!
                     if map_win:
                         dbg_dir = r"C:\medical-automation\data" if os.path.isdir(r"C:\medical-automation\data") else os.path.dirname(csv_path)
-                        map_win, masters_result, manual_mapped, unmapped_remaining, map_status_after = _run_mapping_passes(
+                        map_win, masters_result, manual_mapped, unmapped_remaining, map_status_after = _run_mapping_passes_with_retry(
                             target_pid, map_win, plan, bill_no=bill_no_now, manual_debug=manual_debug, debug_dir=dbg_dir, initial_masters=masters_result
                         )
+                        retry_error = str((map_status_after or {}).get("mapping_error") or "")
+                        if retry_error:
+                            map_error = (f"{map_error}; " if map_error else "") + retry_error
+                        if not auto_mapped and (map_status_after or {}).get("unmapped") != 0:
+                            auto_errors = "; ".join(manual_debug.get("auto_map_retry_errors") or [])
+                            if auto_errors:
+                                map_error = (f"{map_error}; " if map_error else "") + f"AUTO Map failed after retries: {auto_errors}"
                     popups = get_popups(target_pid)
                 else:
                     popups = get_popups(target_pid)
@@ -595,13 +681,20 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
         map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
         if map_win:
             set_overlay_status("Running AUTO Map…")
-            auto_mapped = click_auto_map(target_pid, map_win)
+            auto_mapped, map_win = _click_auto_map_with_retry(target_pid, map_win, manual_debug=manual_debug)
         # Check Map Item code panel FIRST, then Item Master only for items still unmapped.
         if map_win:
             dbg_dir = r"C:\medical-automation\data" if os.path.isdir(r"C:\medical-automation\data") else ""
-            map_win, masters_result, manual_mapped, unmapped_remaining, st_check = _run_mapping_passes(
+            map_win, masters_result, manual_mapped, unmapped_remaining, st_check = _run_mapping_passes_with_retry(
                 target_pid, map_win, plan, bill_no=str(bill_no or "").strip(), manual_debug=manual_debug, debug_dir=dbg_dir, initial_masters=masters_result
             )
+            retry_error = str((st_check or {}).get("mapping_error") or "")
+            if retry_error:
+                map_error = (f"{map_error}; " if map_error else "") + retry_error
+            if not auto_mapped and (st_check or {}).get("unmapped") != 0:
+                auto_errors = "; ".join(manual_debug.get("auto_map_retry_errors") or [])
+                if auto_errors:
+                    map_error = (f"{map_error}; " if map_error else "") + f"AUTO Map failed after retries: {auto_errors}"
     except Exception as exc:
         map_error = (f"{map_error}; " if map_error else "") + f"{type(exc).__name__}: {exc}"
     map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win

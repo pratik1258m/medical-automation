@@ -742,11 +742,11 @@ def _load_help_row(target_pid, lv_hwnd, sel_hwnd, form, idx, expected_desc="", b
     def _loaded():
         got = _read_item_master_row(form)
         d = got.get("desc") or ""
-        if not d or (before_desc and d == before_desc):
+        if not d:
             return None
-        # Never treat some other visible row (often the last row when idx is off-screen)
-        # as the requested candidate.
-        if expected_desc and _norm_item_key(d) != _norm_item_key(expected_desc):
+        if expected_desc and _norm_item_key(d) == _norm_item_key(expected_desc):
+            return got
+        if before_desc and d == before_desc:
             return None
         return got
 
