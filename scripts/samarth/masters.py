@@ -4,6 +4,7 @@ import re
 import time
 
 from .overlay import set_overlay_status
+from .listview_geometry import visible_row_y
 from . import win32_ui
 from .win32_ui import (
     LVM_GETITEMCOUNT,
@@ -741,11 +742,11 @@ def _load_help_row(target_pid, lv_hwnd, sel_hwnd, form, idx, expected_desc="", b
     def _loaded():
         got = _read_item_master_row(form)
         d = got.get("desc") or ""
-        if not d:
+        if not d or (before_desc and d == before_desc):
             return None
-        if expected_desc and _norm_item_key(d) == _norm_item_key(expected_desc):
-            return got
-        if before_desc and d == before_desc:
+        # Never treat some other visible row (often the last row when idx is off-screen)
+        # as the requested candidate.
+        if expected_desc and _norm_item_key(d) != _norm_item_key(expected_desc):
             return None
         return got
 
@@ -753,14 +754,8 @@ def _load_help_row(target_pid, lv_hwnd, sel_hwnd, form, idx, expected_desc="", b
         ll, lt, lr, lb = win32gui.GetWindowRect(lv_hwnd)
     except Exception:
         return None
-    y_row = lt + 26 + int(idx) * 18
-    bring_to_front(sel_hwnd)
-    _clicked(ll + 80, y_row)
-    _enter()
-    got = _loaded()
-    if got:
-        return got
-    # Keyboard fallback: focus the list, HOME, DOWN x idx, Enter (scrolls if off-screen).
+    # Navigate by index first: absolute y = top + idx*row_height breaks once the
+    # requested item is below the visible viewport and hits the final visible row.
     bring_to_front(sel_hwnd)
     _clicked(ll + 80, lt + 26)
     for vk in [win32con.VK_HOME] + [win32con.VK_DOWN] * int(idx):
@@ -772,8 +767,21 @@ def _load_help_row(target_pid, lv_hwnd, sel_hwnd, form, idx, expected_desc="", b
     got = _loaded()
     if got:
         return got
-    # Last resort: double-click the row (some builds only apply on double-click).
+
+    # Fallback click after explicitly scrolling the target into view. Click y is
+    # relative to the ListView's current top item, not the absolute result index.
+    try:
+        win32api.SendMessage(lv_hwnd, 0x1013, int(idx), 0)  # LVM_ENSUREVISIBLE
+        top_idx = int(win32api.SendMessage(lv_hwnd, 0x1027, 0, 0))  # LVM_GETTOPINDEX
+    except Exception:
+        top_idx = 0
+    y_row = visible_row_y(lt, idx, top_idx)
     bring_to_front(sel_hwnd)
+    _clicked(ll + 80, y_row)
+    _enter()
+    got = _loaded()
+    if got:
+        return got
     _clicked(ll + 80, y_row)
     _clicked(ll + 80, y_row)
     time.sleep(0.4)
