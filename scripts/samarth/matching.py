@@ -59,10 +59,27 @@ _CORP_STOPWORDS = {
     "LLP", "P", "LT", "S", "DIV", "DIVISION", "MARKETING", "MKTG",
 }
 
+def _normalize_measurement_ocr(raw):
+    """Repair OCR confusions only inside numeric measurement tokens."""
+    import re
+
+    s = str(raw or "").lower()
+    digit_map = str.maketrans({"i": "1", "l": "1", "o": "0", "q": "0", "d": "0", "b": "8"})
+    s = re.sub(r"\b(\d+(?:\.\d+)?)\s*g(?:lvl|ivl|lvi|rn|nn)\b", r"\1gm", s)
+    # OCR may split GM or mistake its G for B; the numeric context makes this safe.
+    s = re.sub(r"\b([0-9iolqdb]+(?:\.[0-9iolqdb]+)?)\s*[gb]\s*m\b", lambda m: m.group(1).translate(digit_map) + "gm", s)
+    s = re.sub(
+        r"\b([0-9iolqdb]+(?:\.[0-9iolqdb]+)?)\s*(mcg|mg|gm|ml|iu|g|l)\b",
+        lambda m: m.group(1).translate(digit_map) + m.group(2),
+        s,
+    )
+    return re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", s)
+
+
 def _med_clean(raw):
     """Normalize a drug description/packing string for tokenizing (idempotent)."""
     import re
-    raw = str(raw or "").lower().replace("'", "")
+    raw = _normalize_measurement_ocr(str(raw or "").lower().replace("'", ""))
     raw = re.sub(r"@.*$", "", raw)
     raw = re.sub(r"\(\s*(?:full|free|repl|scheme|lo|box)\b.*$", "", raw)
     raw = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", raw)
@@ -70,10 +87,8 @@ def _med_clean(raw):
     raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
     raw = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
-    # Normalize "10 g" / "30 g" -> "10gm" / "30gm", OCR "30Glvl" -> "30gm", and "3M1" -> "3ml"
-    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g(?:lvl|ivl|lvi|rn|nn)\b", r"\1gm", raw)
+    # Normalize ordinary gram units after OCR-specific measurement repair.
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
-    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", raw)
     cleaned = re.sub(r"\(\s*\d+\s*\)", " ", raw)
     cleaned = re.sub(r"\b\d+\s*[*x×]\s*\d+\b", " ", cleaned)
     cleaned = re.sub(r"\b\d+\s*'?\s*s\b", " ", cleaned)
@@ -111,7 +126,7 @@ def _strip_pack_tokens(raw):
       'PAN 40 (15 TAB)'       -> 'pan 40'
       'ATORVA 40 TAB'         -> 'atorva 40 tab'  (keeps 40!)
     """
-    s = str(raw or "").lower().replace("'", "")
+    s = _normalize_measurement_ocr(str(raw or "").lower().replace("'", ""))
     s = re.sub(r"@.*$", "", s)
     s = re.sub(r"\(\s*(?:full|free|repl|scheme|lo|box)\b.*$", "", s)
     s = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", s)
@@ -154,15 +169,12 @@ def _parse_med_strict(desc, packing=""):
     desc = re.sub(r"@.*$", "", str(desc or ""))
     desc = re.sub(r"\(\s*(?:full|free|repl|scheme|lo|box)\b.*$", "", desc, flags=re.IGNORECASE)
     desc = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", desc, flags=re.IGNORECASE)
-    raw = f"{desc} {packing or ''}".lower().replace("'", "")
+    raw = _normalize_measurement_ocr(f"{desc} {packing or ''}".lower().replace("'", ""))
     raw = raw.replace("+", " plus ")
     raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
     raw = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
-    # Normalize "10 g" / "30 g" -> "10gm" / "30gm", OCR "30Glvl" -> "30gm", and OCR "3M1" -> "3ml"
-    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g(?:lvl|ivl|lvi|rn|nn)\b", r"\1gm", raw)
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
-    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", raw)
     vols = sorted(set(f"{float(m.group(1)):g}{m.group(2).lower()}" for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(ml|gm|l)\b", raw)))
     units = sorted(set(("mcg" if m.group(2).lower() in ("ug", "microgram") else ("gm" if m.group(2).lower() == "g" else m.group(2).lower())) for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(mcg|ug|microgram|mg|gm|g|ml|iu|l)\b", raw)))
     cleaned = _med_clean(f"{desc} {packing or ''}")
@@ -379,7 +391,7 @@ def _unmapped_row_match_score(it, row):
         return 0
     if a_p["vols"] and b_p["vols"] and a_p["vols"] != b_p["vols"]:
         return 0
-    if a_p["units"] and b_p["units"] and a_p["units"] != b_p["units"]:
+    if a_p["units"] and b_p["units"] and not (set(a_p["units"]) & set(b_p["units"])):
         return 0
     # Reject conflicting brand words (e.g. NOVATEST ALPHA vs BETA, VERITEST ALPHA vs BETA)
     # while allowing right-edge grid truncation only on the last visible word.

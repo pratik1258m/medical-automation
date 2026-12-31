@@ -73,6 +73,39 @@ def test_ocr_dot4_and_shared_prefix_non_collision():
     flex_row = {"supp_desc": "FLEX.4BENZ 30GM GEL", "supp_pack": "30GM", "supp_code": ""}
     assert _unmapped_row_match_score(plan_items[2], flex_row) >= 90
 
+    # Samarth OCR sometimes reads the printed 30GM as "30B M"; that must not
+    # become phantom B/M variant modifiers and block the correct existing item.
+    noisy_flex_row = {"supp_desc": "FLEX.4BENZ 30GM GEL", "supp_pack": "30B M", "supp_code": ""}
+    assert _unmapped_row_match_score(plan_items[2], noisy_flex_row) >= 90
+    assert item_matches_strictly("FLEX.4BENZ 30GM GEL", "30B M", "FLEXABENZ GEL 30GM", "30GM")
+
+    zynova_item = {"description": "ZYNOVA 100MG SYP", "packing": "100 ML", "supplier_item_code": "994201"}
+    zynova_row = {"supp_desc": "ZYNOVA IOOMG syp", "supp_pack": "", "supp_code": ""}
+    assert _unmapped_row_match_score(zynova_item, zynova_row) >= 75
+
+    from matching import _unmapped_row_match_score
+    with_missing_pack = {"description": "ALPHA 20MG SYP", "packing": "100 ML"}
+    noisy_strength = {"supp_desc": "ALPHA 2O MG SYP", "supp_pack": "", "supp_code": ""}
+    wrong_strength_unit = {"supp_desc": "ALPHA 20MCG SYP", "supp_pack": "", "supp_code": ""}
+    assert _unmapped_row_match_score(with_missing_pack, noisy_strength) >= 75
+    assert _unmapped_row_match_score(with_missing_pack, wrong_strength_unit) == 0
+
+
+def test_unit_aware_ocr_normalization_is_generic():
+    from matching import _parse_med_strict
+
+    gram_pack = _parse_med_strict("NEUTRAL GEL 30B M", "30B M")
+    assert gram_pack["vols"] == ["30gm"] and gram_pack["units"] == ["gm"]
+
+    strength = _parse_med_strict("ALPHA 2O MG TAB", "10 TAB")
+    assert strength["desc_strengths"] == [20.0] and strength["units"] == ["mg"]
+
+    # OCR digit substitutions are corrected only before recognized measurement units.
+    from matching import _med_clean
+    assert _med_clean("B12 PLUS") == "b12 plus"
+    untouched = _parse_med_strict("B12 PLUS 20MG TAB", "10 TAB")
+    assert untouched["desc_strengths"] == [20.0]
+
 
 def test_manual_map_variant_signature_uses_supplier_description():
     from matching import medicine_variant_signature
