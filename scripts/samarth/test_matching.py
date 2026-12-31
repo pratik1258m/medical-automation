@@ -74,6 +74,18 @@ def test_ocr_dot4_and_shared_prefix_non_collision():
     assert _unmapped_row_match_score(plan_items[2], flex_row) >= 90
 
 
+def test_manual_map_variant_signature_uses_supplier_description():
+    from matching import medicine_variant_signature
+
+    # A stale cached Samarth descriptor must not turn a Flexabenz Gel lookup
+    # into the unrelated OLMIN tablet variant.
+    supplier = medicine_variant_signature("FLEXABENZ 30GM GEL", "30GM")
+    candidate = medicine_variant_signature("FLEXABENZ GEL 30GM", "30GM")
+    stale = medicine_variant_signature("OLMIN 20MG TAB", "10T")
+    assert supplier == candidate
+    assert supplier != stale
+
+
 if __name__ == "__main__":
     tests = [
         test_complete_empty_search_is_a_real_no_match,
@@ -84,6 +96,7 @@ if __name__ == "__main__":
         test_trailing_f_marker_is_ignored,
         test_real_screenshot_bill_variants_match,
         test_ocr_dot4_and_shared_prefix_non_collision,
+        test_manual_map_variant_signature_uses_supplier_description,
     ]
     for test in tests:
         test()

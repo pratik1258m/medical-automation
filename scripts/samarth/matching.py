@@ -182,6 +182,16 @@ def _parse_med_strict(desc, packing=""):
         "mods": sorted(set(mods)),
     }
 
+def medicine_variant_signature(desc, packing=""):
+    """Return explicit modifiers, dosage form, and non-leading variant words."""
+    parsed = _parse_med_strict(desc, packing)
+    return (
+        tuple(parsed.get("mods") or ()),
+        str(parsed.get("form") or ""),
+        tuple((parsed.get("words_ordered") or [])[1:]),
+    )
+
+
 def _words_close(w1, w2):
     if w1 == w2:
         return True

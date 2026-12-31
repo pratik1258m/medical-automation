@@ -5,6 +5,7 @@ import re
 import time
 
 from .overlay import set_overlay_status
+from .listview_geometry import visible_row_y
 from .dialog_freshness import is_fresh_dialog
 from . import win32_ui
 from .win32_ui import (
@@ -53,6 +54,7 @@ from .matching import (
     _row_needs_remap,
     _unmapped_row_match_score,
     item_matches_strictly,
+    medicine_variant_signature,
 )
 from .masters import handle_ensure_masters
 
@@ -855,13 +857,6 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
     def _has_vol_or_wt(txt):
         return bool(re.search(r"(?<![A-Z0-9])[0-9OILQDB]+\s*(?:ML|L|GM|G|KG)(?![A-Z0-9])", _ocr_norm_num_units(txt)))
 
-    def _variant_signature(parsed):
-        """Primary #2: Additional version/form tags (e.g. PLUS, GEL, ER, SR, SPRAY, ALPHA, BETA)."""
-        mods = set(parsed.get("mods") or [])
-        form = str(parsed.get("form") or "")
-        extra_words = set((parsed.get("words_ordered") or [])[1:])
-        return mods, form, extra_words
-
     def _extract_pack_nums(pack_txt, desc_txt=""):
         nums = _pack_num_tokens(_ocr_norm_num_units(pack_txt))
         if not nums and desc_txt:
@@ -876,8 +871,10 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
 
     # Primary #1 (Supplier Packing) & Primary #2 (Supplier Additional Version/Form)
     s_pack_nums = _extract_pack_nums(supp_pack, supp_desc)
-    s_parsed = _parse_med_strict(target_desc or supp_desc, supp_pack)
-    s_mods, s_form, s_extra = _variant_signature(s_parsed)
+    # The supplier row is the lookup target. A cached Samarth descriptor may be stale
+    # and must not veto the requested medicine's explicit form/version.
+    s_mods, s_form, s_extra = medicine_variant_signature(supp_desc, supp_pack)
+    s_mods, s_extra = set(s_mods), set(s_extra)
     best_score, best_y = -1, None
     from difflib import SequenceMatcher
     for cr in crows:
@@ -904,8 +901,8 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
             debug_rows.append(debug_row)
 
         cand_desc_norm = _ocr_norm_num_units(cand_desc)
-        c_parsed = _parse_med_strict(cand_desc_norm, cand_pack)
-        c_mods, c_form, c_extra = _variant_signature(c_parsed)
+        c_mods, c_form, c_extra = medicine_variant_signature(cand_desc_norm, cand_pack)
+        c_mods, c_extra = set(c_mods), set(c_extra)
         c_pack_nums = _extract_pack_nums(cand_pack, cand_desc_norm)
 
         # --- PRIMARY CHECK #1: PACKING ---
@@ -1193,8 +1190,13 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _p
                 c1 = lv_item_text(lv_fast["hwnd"], idx, 1)
                 c2 = lv_item_text(lv_fast["hwnd"], idx, 2)
                 if item_matches_strictly(s_desc, s_pack if c2 else "", c1 or c0, c2):
+                    try:
+                        win32api.SendMessage(lv_fast["hwnd"], 0x1013, int(idx), 0)  # LVM_ENSUREVISIBLE
+                        top_idx = int(win32api.SendMessage(lv_fast["hwnd"], 0x1027, 0, 0))  # LVM_GETTOPINDEX
+                    except Exception:
+                        top_idx = 0
                     ll, lt, lr, lb = win32gui.GetWindowRect(lv_fast["hwnd"])
-                    best_y, ml = lt + 26 + idx * 18, ll
+                    best_y, ml = visible_row_y(lt, idx, top_idx), ll
                     att["fast_lv_match"] = f"{c0} | {c1} | {c2}"
                     break
         if best_y is None:
