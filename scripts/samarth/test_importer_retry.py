@@ -48,6 +48,36 @@ else:
         assert result == (True, 123)
         assert click.call_count == 2
 
+    def test_quit_map_items_refuses_stale_or_wrong_window_handle():
+        from samarth import mapping
+
+        with (
+            patch.object(mapping, "_find_map_items", return_value=999),
+            patch.object(mapping, "enum_children") as children,
+        ):
+            assert mapping._quit_map_items(1, 123) is False
+        children.assert_not_called()
+
+    def test_stall_retries_do_not_quit_the_loaded_map_screen():
+        with (
+            patch.object(importer, "set_overlay_status"),
+            patch.object(importer, "dismiss_error_popups"),
+            patch.object(importer, "ensure_no_modal_open"),
+            patch.object(importer, "resolve_map_window", return_value=123),
+            patch.object(importer, "_find_map_items", return_value=123),
+            patch.object(importer, "_quit_map_items") as quit_map,
+            patch.object(importer, "load_map_bill") as reload_bill,
+            patch.object(importer, "click_auto_map", return_value=True),
+            patch.object(importer, "ensure_masters_for_unmapped_rows", return_value={"items_created": 0}),
+            patch.object(importer, "auto_manual_map_unmapped_rows", return_value=0),
+            patch.object(importer, "raise_mdi_child"),
+            patch.object(importer, "read_map_status", return_value={"mapped": 1, "unmapped": 1}),
+            patch.object(importer.time, "sleep"),
+        ):
+            importer._run_mapping_passes(1, 123, {"items": []}, bill_no="BILL-1")
+        assert quit_map.call_count == 0
+        assert reload_bill.call_count == 0
+
     def test_retries_mapping_after_exception():
         success = (123, None, 1, 0, {"mapped": 2, "unmapped": 0})
         debug = {}
@@ -89,6 +119,8 @@ else:
     if __name__ == "__main__":
         test_does_not_retry_explicit_automation_cancel()
         test_retries_auto_map_after_exception()
+        test_quit_map_items_refuses_stale_or_wrong_window_handle()
+        test_stall_retries_do_not_quit_the_loaded_map_screen()
         test_retries_mapping_after_exception()
         test_reports_exhausted_mapping_retries()
         print("PASS importer mapping retry checks")

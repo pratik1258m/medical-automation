@@ -142,18 +142,11 @@ def _run_mapping_passes(target_pid, map_win, plan, bill_no="", manual_debug=None
             rem_lbl = unmapped_remaining if unmapped_remaining is not None else "?"
             set_overlay_status(f"Re-checking & mapping remaining ({rem_lbl})… [pass {map_pass}]")
             if stall_count >= 1:
-                # Recovery retry: dismiss any stale popup/modal, reopen Map Items, reload bill, re-run AUTO Map
+                # Retry on the already-loaded bill. Closing Map Items here can
+                # discard in-progress mappings and is only appropriate before a new import.
                 dismiss_error_popups(target_pid)
                 ensure_no_modal_open(target_pid)
-                old_map = _find_map_items(target_pid)
-                if old_map:
-                    _quit_map_items(target_pid, old_map)
-                    time.sleep(0.2)
-                map_win = resolve_map_window(target_pid, 0, reopen=True) or map_win
-                if map_win and bill_no:
-                    load_out = load_map_bill(target_pid, map_win, bill_no)
-                    if load_out.get("map_win"):
-                        map_win = load_out["map_win"]
+                map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
                 if map_win:
                     click_auto_map(target_pid, map_win)
             if plan:

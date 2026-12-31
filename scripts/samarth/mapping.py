@@ -461,6 +461,8 @@ def _picker_rows(target_pid, picker):
 
 def _quit_map_items(target_pid, map_win):
     """Close the current Map Items screen (Quit) and answer any save/confirm prompt with No/OK."""
+    if not map_win or _find_map_items(target_pid) != map_win:
+        return False
     try:
         kids = enum_children(map_win)
     except Exception:
@@ -631,7 +633,21 @@ def load_map_bill(target_pid, map_win, bill_no=""):
     pk = enum_children(picker)
     pfind = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() == "find"), None)
     opt_all = next((k for k in pk if k["cls"] == "ThunderRT6OptionButton" and k["text"].strip().upper() == "ALL"), None)
-    quit_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].lower()), None)
+    def quit_picker():
+        # Re-resolve the picker and its Quit child at click time; never use a stale
+        # button handle that could now belong to the Map Items screen.
+        if _find_bill_picker(target_pid) != picker or not window_alive(picker):
+            return False
+        current = next(
+            (k for k in enum_children(picker)
+             if k["cls"] == "ThunderRT6CommandButton" and "quit" in k["text"].replace("&", "").lower()),
+            None,
+        )
+        if not current or not current["enabled"] or win32gui.GetParent(current["hwnd"]) != picker:
+            return False
+        _real_click(current["hwnd"])
+        return True
+
     bill_box = next((k for k in pk if k["cls"] == "ThunderRT6TextBox" and abs(k["top"] - 273) <= 8 and 175 <= k["left"] <= 205), None)
     if not bill_box:
         boxes = sorted([k for k in pk if k["cls"] == "ThunderRT6TextBox" and 170 <= k["left"] <= 330], key=lambda k: k["left"])
@@ -691,8 +707,7 @@ def load_map_bill(target_pid, map_win, bill_no=""):
         target = find_target(rows)
     out["grid_rows"] = len(rows)
     if not rows or (bill_no and not target):
-        if quit_btn:
-            _real_click(quit_btn["hwnd"])
+        if quit_picker():
             time.sleep(0.4)
         out["error"] = (f"bill {bill_no} not found in picker grid" if bill_no else "picker grid has no rows")
         return out
@@ -700,16 +715,14 @@ def load_map_bill(target_pid, map_win, bill_no=""):
     out["loaded_row"] = target["text"]
     out["loaded_bill"] = bill_no or target["text"]
     if not grid_hwnd:
-        if quit_btn:
-            _real_click(quit_btn["hwnd"])
+        if quit_picker():
             time.sleep(0.4)
         out["error"] = "picker DataGrid not found"
         return out
     try:
         gl, gt, gr, gb = win32gui.GetWindowRect(grid_hwnd)
     except Exception:
-        if quit_btn:
-            _real_click(quit_btn["hwnd"])
+        quit_picker()
         out["error"] = "picker grid disappeared before a row could be clicked"
         return out
     _click_at(gl + 45, target["y"] + 7)
@@ -722,8 +735,7 @@ def load_map_bill(target_pid, map_win, bill_no=""):
         pk = enum_children(picker)
         select_btn = next((k for k in pk if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower().rstrip() == "select"), None)
     if not select_btn or not select_btn["enabled"]:
-        if quit_btn:
-            _real_click(quit_btn["hwnd"])
+        if quit_picker():
             time.sleep(0.4)
         out["error"] = "Select button did not enable after clicking a picker row"
         out["popups"] = get_popups(target_pid)
@@ -735,8 +747,7 @@ def load_map_bill(target_pid, map_win, bill_no=""):
         if not _find_bill_picker(target_pid):
             break
     if _find_bill_picker(target_pid):
-        if quit_btn:
-            _real_click(quit_btn["hwnd"])
+        quit_picker()
         out["error"] = "picker modal did not close after Select"
         out["popups"] = get_popups(target_pid)
         return out
