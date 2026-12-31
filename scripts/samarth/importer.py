@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from .overlay import set_overlay_status
+from .overlay import AutomationCancelled, set_overlay_status
 from .win32_ui import (
     FORMAT_LABELS,
     MENU_IDS,
@@ -216,6 +216,8 @@ def _click_auto_map_with_retry(target_pid, map_win, manual_debug=None, max_attem
                 if click_auto_map(target_pid, map_win):
                     return True, map_win
             errors.append(f"attempt {attempt}/{attempt_limit}: AUTO Map did not confirm a click")
+        except AutomationCancelled:
+            raise
         except Exception as exc:
             errors.append(f"attempt {attempt}/{attempt_limit}: {type(exc).__name__}: {exc}")
         if attempt < attempt_limit:
@@ -245,6 +247,8 @@ def _run_mapping_passes_with_retry(target_pid, map_win, plan, bill_no="", manual
                 initial_masters=initial_masters,
             )
             return result
+        except AutomationCancelled:
+            raise
         except Exception as exc:
             errors.append(f"attempt {attempt}/{attempt_limit}: {type(exc).__name__}: {exc}")
             if manual_debug is not None:

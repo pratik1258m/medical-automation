@@ -5,6 +5,7 @@ import re
 import time
 
 from .overlay import set_overlay_status
+from .dialog_freshness import is_fresh_dialog
 from . import win32_ui
 from .win32_ui import (
     LVM_GETITEMCOUNT,
@@ -343,6 +344,15 @@ def _map_grid_layout(map_win, retries=3):
         }
     return {"err": err}
 
+def _snapshot_dialog_handles(target_pid):
+    """Snapshot top-level and MDI-child handles before opening a row's lookup dialog."""
+    handles = set(enum_all_top_windows(target_pid))
+    mdi = find_mdi(target_pid)
+    if mdi:
+        handles.update(k["hwnd"] for k in enum_children(mdi))
+    return handles
+
+
 def find_manual_map_dialog(target_pid, map_win, before_wins, timeout=3.0):
     """Find the Manual Map dialog opened by &Manual Map (tolerant title needles).
 
@@ -354,7 +364,7 @@ def find_manual_map_dialog(target_pid, map_win, before_wins, timeout=3.0):
     while time.time() < deadline:
         for n in needles:
             w = find_window_matching(target_pid, n)
-            if w and w != map_win and win32gui.GetClassName(w) != "#32770":
+            if is_fresh_dialog(w, before_wins) and w != map_win and win32gui.GetClassName(w) != "#32770":
                 return w
         new_wins = [
             w for w in enum_top_windows(target_pid)
@@ -369,7 +379,7 @@ def find_manual_map_dialog(target_pid, map_win, before_wins, timeout=3.0):
         mdi = find_mdi(target_pid)
         if mdi:
             for c in enum_children(mdi):
-                if c["hwnd"] == map_win or c["cls"] not in ("ThunderRT6FormDC", "ThunderRT6Form"):
+                if not is_fresh_dialog(c["hwnd"], before_wins) or c["hwnd"] == map_win or c["cls"] not in ("ThunderRT6FormDC", "ThunderRT6Form"):
                     continue
                 t = (c["text"] or "").lower()
                 if any(n in t for n in ("map item", "map ite", "select item", "item help")):
@@ -888,8 +898,10 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
         ).lstrip("0")
         cand_desc = " ".join(desc_toks).strip()
         cand_pack = _ocr_norm_num_units(" ".join(pack_toks).strip()) if pack_toks else ""
+        debug_row = None
         if debug_rows is not None and len(debug_rows) < 10:
-            debug_rows.append({"y": cr["y"], "code": cand_code, "desc": cand_desc, "pack": cand_pack})
+            debug_row = {"y": cr["y"], "code": cand_code, "desc": cand_desc, "pack": cand_pack}
+            debug_rows.append(debug_row)
 
         cand_desc_norm = _ocr_norm_num_units(cand_desc)
         c_parsed = _parse_med_strict(cand_desc_norm, cand_pack)
@@ -899,20 +911,30 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
         # --- PRIMARY CHECK #1: PACKING ---
         is_vol_wt = _has_vol_or_wt(supp_pack) or _has_vol_or_wt(supp_desc) or _has_vol_or_wt(cand_pack) or _has_vol_or_wt(cand_desc_norm)
         if is_vol_wt and s_pack_nums and c_pack_nums and c_pack_nums != s_pack_nums:
+            if debug_row is not None:
+                debug_row["reject"] = "packing_mismatch"
             continue
         exact_or_longer_code = bool(tcode and cand_code and (cand_code == tcode or cand_code.startswith(tcode)))
         if is_vol_wt and s_pack_nums and not c_pack_nums and tcode and not exact_or_longer_code:
+            if debug_row is not None:
+                debug_row["reject"] = "candidate_pack_missing"
             continue
         pack_exact = bool(s_pack_nums and c_pack_nums and c_pack_nums == s_pack_nums)
 
         # --- PRIMARY CHECK #2: ADDITIONAL VERSIONS (e.g. PLUS, GEL, ER, SPRAY, ALPHA, BETA) ---
         if not _forms_compatible(s_form, c_form):
+            if debug_row is not None:
+                debug_row["reject"] = "form_mismatch"
             continue
         if s_mods != c_mods:
+            if debug_row is not None:
+                debug_row["reject"] = "modifier_mismatch"
             continue
         if s_extra != c_extra and (s_extra or c_extra):
             # Allow truncated trailing word only when target_code matches; never confuse ALPHA vs BETA / PLUS vs plain.
             if not (exact_or_longer_code and len(s_extra) == len(c_extra)):
+                if debug_row is not None:
+                    debug_row["reject"] = "version_words_mismatch"
                 continue
         version_exact = bool(s_mods == c_mods and s_extra == c_extra and (not s_form or not c_form or s_form == c_form))
 
@@ -945,6 +967,8 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
         )
         readable_letters = len(re.sub(r"[^A-Za-z]", "", cand_desc_norm)) >= 4
         if readable_letters and not desc_matches and not ocr_close:
+            if debug_row is not None:
+                debug_row["reject"] = "description_mismatch"
             continue
 
         score = 0
@@ -967,7 +991,11 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
                 score += 60
             else:
                 score += 45
+        if debug_row is not None:
+            debug_row.update({"score": score, "desc_match": desc_matches, "ocr_close": ocr_close, "code_hit": code_hit, "pack_exact": pack_exact})
         if not (desc_matches or ocr_close or code_hit):
+            if debug_row is not None:
+                debug_row["reject"] = "no_description_or_code_match"
             continue
         if score > best_score:
             best_score = score
@@ -1081,7 +1109,7 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _p
         time.sleep(0.15)
         _click_at(dl + 120, ur["click_y"])
         time.sleep(0.15)
-        before_wins = set(enum_all_top_windows(target_pid))
+        before_wins = _snapshot_dialog_handles(target_pid)
         # Press keyboard Enter on the selected row instead of clicking Manual Map.
         win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
         time.sleep(0.05)
@@ -1092,12 +1120,20 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _p
             raise_mdi_child(map_win)
             _click_at(dl + 120, ur["click_y"])
             time.sleep(0.15)
-            before_wins = set(enum_all_top_windows(target_pid))
+            before_wins = _snapshot_dialog_handles(target_pid)
             win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
             time.sleep(0.05)
             win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
             dlg_map = find_manual_map_dialog(target_pid, map_win, before_wins, timeout=3.0)
-        att = {"row": ur.get("supp_desc"), "search_desc": ur.get("search_desc"), "target_code": ur.get("target_code"), "try": attempt_no + 1, "dialog": bool(dlg_map)}
+        att = {
+            "row": ur.get("supp_desc"),
+            "search_desc": ur.get("search_desc"),
+            "search_pack": ur.get("search_pack"),
+            "target_code": ur.get("target_code"),
+            "target_desc": ur.get("target_desc"),
+            "try": attempt_no + 1,
+            "dialog": bool(dlg_map),
+        }
         attempts.append(att)
         if not dlg_map:
             try:
