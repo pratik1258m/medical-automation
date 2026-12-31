@@ -102,6 +102,11 @@ def _med_tokens(cleaned):
     for tok in cleaned.split():
         if tok in DOSAGE_WORDS or tok in NOISE_WORDS:
             continue
+        # A single OCR-confusable digit glued to a long brand token (e.g. ORVEX4)
+        # is part of the word, not a separate dosage strength.
+        if re.fullmatch(r"[a-z]{4,}[01458]", tok):
+            words.append(tok)
+            continue
         if re.fullmatch(r"\d+(?:\.\d+)?", tok):
             strengths.append(float(tok))
         else:

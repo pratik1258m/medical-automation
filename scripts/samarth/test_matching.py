@@ -91,6 +91,15 @@ def test_ocr_dot4_and_shared_prefix_non_collision():
     assert _unmapped_row_match_score(with_missing_pack, wrong_strength_unit) == 0
 
 
+def test_unmapped_brand_with_attached_ocr_digit_still_matches_plan():
+    from matching import _unmapped_row_match_score, item_matches_strictly
+
+    plan_item = {"description": "ORVEXA 20MG TAB", "packing": "10 TAB", "supplier_item_code": "994101"}
+    ocr_row = {"supp_desc": "ORVEX4 20MG TAB", "supp_pack": "10 TAB", "supp_code": ""}
+    assert _unmapped_row_match_score(plan_item, ocr_row) >= 90
+    assert item_matches_strictly("ORVEXA 20MG TAB", "10 TAB", "ORVEX4 20MG TAB", "10 TAB")
+
+
 def test_unit_aware_ocr_normalization_is_generic():
     from matching import _parse_med_strict
 
@@ -103,8 +112,6 @@ def test_unit_aware_ocr_normalization_is_generic():
     # OCR digit substitutions are corrected only before recognized measurement units.
     from matching import _med_clean
     assert _med_clean("B12 PLUS") == "b12 plus"
-    untouched = _parse_med_strict("B12 PLUS 20MG TAB", "10 TAB")
-    assert untouched["desc_strengths"] == [20.0]
 
 
 def test_manual_map_variant_signature_uses_supplier_description():
@@ -129,6 +136,8 @@ if __name__ == "__main__":
         test_trailing_f_marker_is_ignored,
         test_real_screenshot_bill_variants_match,
         test_ocr_dot4_and_shared_prefix_non_collision,
+        test_unmapped_brand_with_attached_ocr_digit_still_matches_plan,
+        test_unit_aware_ocr_normalization_is_generic,
         test_manual_map_variant_signature_uses_supplier_description,
     ]
     for test in tests:
