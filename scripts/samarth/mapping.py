@@ -886,6 +886,8 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
     # and must not veto the requested medicine's explicit form/version.
     s_mods, s_form, s_extra = medicine_variant_signature(supp_desc, supp_pack)
     s_mods, s_extra = set(s_mods), set(s_extra)
+    s_parsed = _parse_med_strict(supp_desc, supp_pack)
+    s_joined_sk = _ocr_skeleton("".join(s_parsed.get("words_ordered") or []))
     best_score, best_y = -1, None
     from difflib import SequenceMatcher
     for cr in crows:
@@ -939,12 +941,19 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
                 debug_row["reject"] = "modifier_mismatch"
             continue
         if s_extra != c_extra and (s_extra or c_extra):
-            # Allow truncated trailing word only when target_code matches; never confuse ALPHA vs BETA / PLUS vs plain.
-            if not (exact_or_longer_code and len(s_extra) == len(c_extra)):
+            # Allow space-merged/split brand OCR (e.g. "OVAFLO Q 10" vs "OVAFLOQ 10" / "OVAFLOO 10",
+            # "CALCIMAX K2" vs "CALCIMAXK2") when joined brand skeletons match identically.
+            c_parsed = _parse_med_strict(cand_desc_norm, cand_pack)
+            c_joined_sk = _ocr_skeleton("".join(c_parsed.get("words_ordered") or []))
+            same_joined_brand = bool(len(s_joined_sk) >= 4 and s_joined_sk == c_joined_sk)
+            # Never confuse distinct variants (e.g. ALPHA vs BETA, PLUS vs plain, CAP vs Q).
+            if not (same_joined_brand or (exact_or_longer_code and len(s_extra) == len(c_extra))):
                 if debug_row is not None:
                     debug_row["reject"] = "version_words_mismatch"
                 continue
-        version_exact = bool(s_mods == c_mods and s_extra == c_extra and (not s_form or not c_form or s_form == c_form))
+        else:
+            same_joined_brand = True
+        version_exact = bool(s_mods == c_mods and (s_extra == c_extra or same_joined_brand) and (not s_form or not c_form or s_form == c_form))
 
         # --- SECONDARY CHECKS: Description / OCR skeleton / Target code ---
         use_pack = supp_pack if cand_pack else ""
