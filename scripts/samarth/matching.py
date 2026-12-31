@@ -70,7 +70,8 @@ def _med_clean(raw):
     raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
     raw = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
-    # Normalize "10 g" / "30 g" -> "10gm" / "30gm" so "30 G." matches "30GM"
+    # Normalize "10 g" / "30 g" -> "10gm" / "30gm", OCR "30Glvl" -> "30gm", and "3M1" -> "3ml"
+    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g(?:lvl|ivl|lvi|rn|nn)\b", r"\1gm", raw)
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", raw)
     cleaned = re.sub(r"\(\s*\d+\s*\)", " ", raw)
@@ -118,6 +119,7 @@ def _strip_pack_tokens(raw):
     s = re.sub(r"(?<=[a-z])-(?=[a-z])", "", s)
     s = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", s)
     s = re.sub(r"(\d)\.(\d)", r"\1DOT\2", s).replace(".", " ").replace("DOT", ".")
+    s = re.sub(r"\b(\d+(?:\.\d+)?)\s*g(?:lvl|ivl|lvi|rn|nn)\b", r"\1gm", s)
     s = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", s)
     s = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", s)
     # Remove parenthesized pack counts like (10), (15 TAB), (1x10)
@@ -157,7 +159,8 @@ def _parse_med_strict(desc, packing=""):
     raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
     raw = re.sub(r"(?<=[a-z])\.?4(?=[a-z])", "a", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
-    # Normalize "10 g" / "30 g" -> "10gm" / "30gm" and OCR "3M1" -> "3ml"
+    # Normalize "10 g" / "30 g" -> "10gm" / "30gm", OCR "30Glvl" -> "30gm", and OCR "3M1" -> "3ml"
+    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g(?:lvl|ivl|lvi|rn|nn)\b", r"\1gm", raw)
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", raw)
     vols = sorted(set(f"{float(m.group(1)):g}{m.group(2).lower()}" for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(ml|gm|l)\b", raw)))

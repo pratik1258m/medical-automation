@@ -489,13 +489,8 @@ def handle_check_or_import(target_pid, csv_path, fmt, supplier_code, supplier_na
                     if map_win:
                         set_overlay_status("Running AUTO Map…")
                         auto_mapped = click_auto_map(target_pid, map_win)
-                    if plan:
-                        set_overlay_status("Checking unmapped masters…")
-                        map_win = resolve_map_window(target_pid, map_win, reopen=True) or map_win
-                        masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
-                        newer = _find_map_items(target_pid)
-                        if newer:
-                            map_win = newer
+                    # Check Map Item code panel FIRST (fast OCR match against existing items),
+                    # and only open Item Master to check/create masters for items STILL unmapped!
                     if map_win:
                         dbg_dir = r"C:\medical-automation\data" if os.path.isdir(r"C:\medical-automation\data") else os.path.dirname(csv_path)
                         map_win, masters_result, manual_mapped, unmapped_remaining, map_status_after = _run_mapping_passes(
@@ -601,13 +596,7 @@ def handle_map_unmapped(target_pid, bill_no="", plan=None, commit=True, post_upd
         if map_win:
             set_overlay_status("Running AUTO Map…")
             auto_mapped = click_auto_map(target_pid, map_win)
-        if plan:
-            set_overlay_status("Checking unmapped masters…")
-            map_win = resolve_map_window(target_pid, map_win, reopen=False) or map_win
-            masters_result = ensure_masters_for_unmapped_rows(target_pid, plan, map_win)
-            newer = _find_map_items(target_pid)
-            if newer:
-                map_win = newer
+        # Check Map Item code panel FIRST, then Item Master only for items still unmapped.
         if map_win:
             dbg_dir = r"C:\medical-automation\data" if os.path.isdir(r"C:\medical-automation\data") else ""
             map_win, masters_result, manual_mapped, unmapped_remaining, st_check = _run_mapping_passes(

@@ -832,7 +832,42 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
             pack_end = max(pack_start + 35, mrp_w["x"] - 2)
 
     tcode = str(target_code or "").strip().lstrip("0")
-    s_pack_nums = _pack_num_tokens(supp_pack)
+
+    def _ocr_norm_num_units(txt):
+        s = re.sub(r"(?i)g(?:lvl|ivl|lvi|rn|nn)\b", "GM", str(txt or ""))
+        s = s.upper()
+        return re.sub(
+            r"(?<![A-Z0-9])([0-9OILQDB]+)(?=\s*(?:ML|L|GM|G|TAB|TABS|CAP|CAPS|VIAL|AMP|BOT|STRIP|T|C)(?![A-Z0-9]))",
+            lambda m: m.group(1).translate(str.maketrans({"I": "1", "L": "1", "O": "0", "Q": "0", "D": "0", "B": "8"})),
+            s,
+        )
+
+    def _has_vol_or_wt(txt):
+        return bool(re.search(r"(?<![A-Z0-9])[0-9OILQDB]+\s*(?:ML|L|GM|G|KG)(?![A-Z0-9])", _ocr_norm_num_units(txt)))
+
+    def _variant_signature(parsed):
+        """Primary #2: Additional version/form tags (e.g. PLUS, GEL, ER, SR, SPRAY, ALPHA, BETA)."""
+        mods = set(parsed.get("mods") or [])
+        form = str(parsed.get("form") or "")
+        extra_words = set((parsed.get("words_ordered") or [])[1:])
+        return mods, form, extra_words
+
+    def _extract_pack_nums(pack_txt, desc_txt=""):
+        nums = _pack_num_tokens(_ocr_norm_num_units(pack_txt))
+        if not nums and desc_txt:
+            nums = [
+                m.group(1)
+                for m in re.finditer(
+                    r"(?<![A-Z0-9])(\d+(?:\.\d+)?)\s*(?:ML|L|GM|G|TAB|TABS|CAP|CAPS|VIAL|AMP|BOT|STRIP)(?![A-Z0-9])",
+                    _ocr_norm_num_units(desc_txt),
+                )
+            ]
+        return nums
+
+    # Primary #1 (Supplier Packing) & Primary #2 (Supplier Additional Version/Form)
+    s_pack_nums = _extract_pack_nums(supp_pack, supp_desc)
+    s_parsed = _parse_med_strict(target_desc or supp_desc, supp_pack)
+    s_mods, s_form, s_extra = _variant_signature(s_parsed)
     best_score, best_y = -1, None
     from difflib import SequenceMatcher
     for cr in crows:
@@ -852,16 +887,42 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
             "".join(code_toks).upper().translate(str.maketrans({"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1", "S": "5", "B": "8"})),
         ).lstrip("0")
         cand_desc = " ".join(desc_toks).strip()
-        cand_pack = " ".join(pack_toks).strip()
+        cand_pack = _ocr_norm_num_units(" ".join(pack_toks).strip()) if pack_toks else ""
         if debug_rows is not None and len(debug_rows) < 10:
             debug_rows.append({"y": cr["y"], "code": cand_code, "desc": cand_desc, "pack": cand_pack})
 
+        cand_desc_norm = _ocr_norm_num_units(cand_desc)
+        c_parsed = _parse_med_strict(cand_desc_norm, cand_pack)
+        c_mods, c_form, c_extra = _variant_signature(c_parsed)
+        c_pack_nums = _extract_pack_nums(cand_pack, cand_desc_norm)
+
+        # --- PRIMARY CHECK #1: PACKING ---
+        is_vol_wt = _has_vol_or_wt(supp_pack) or _has_vol_or_wt(supp_desc) or _has_vol_or_wt(cand_pack) or _has_vol_or_wt(cand_desc_norm)
+        if is_vol_wt and s_pack_nums and c_pack_nums and c_pack_nums != s_pack_nums:
+            continue
+        exact_or_longer_code = bool(tcode and cand_code and (cand_code == tcode or cand_code.startswith(tcode)))
+        if is_vol_wt and s_pack_nums and not c_pack_nums and tcode and not exact_or_longer_code:
+            continue
+        pack_exact = bool(s_pack_nums and c_pack_nums and c_pack_nums == s_pack_nums)
+
+        # --- PRIMARY CHECK #2: ADDITIONAL VERSIONS (e.g. PLUS, GEL, ER, SPRAY, ALPHA, BETA) ---
+        if not _forms_compatible(s_form, c_form):
+            continue
+        if s_mods != c_mods:
+            continue
+        if s_extra != c_extra and (s_extra or c_extra):
+            # Allow truncated trailing word only when target_code matches; never confuse ALPHA vs BETA / PLUS vs plain.
+            if not (exact_or_longer_code and len(s_extra) == len(c_extra)):
+                continue
+        version_exact = bool(s_mods == c_mods and s_extra == c_extra and (not s_form or not c_form or s_form == c_form))
+
+        # --- SECONDARY CHECKS: Description / OCR skeleton / Target code ---
         use_pack = supp_pack if cand_pack else ""
-        desc_matches = bool(cand_desc) and (
-            item_matches_strictly(supp_desc, use_pack, cand_desc, cand_pack)
-            or (bool(target_desc) and item_matches_strictly(target_desc, use_pack, cand_desc, cand_pack))
-            or _ocr_row_matches(supp_desc, use_pack, cand_desc, cand_pack)
-            or (bool(target_desc) and _ocr_row_matches(target_desc, use_pack, cand_desc, cand_pack))
+        desc_matches = bool(cand_desc_norm) and (
+            item_matches_strictly(supp_desc, use_pack, cand_desc_norm, cand_pack)
+            or (bool(target_desc) and item_matches_strictly(target_desc, use_pack, cand_desc_norm, cand_pack))
+            or _ocr_row_matches(supp_desc, use_pack, cand_desc_norm, cand_pack)
+            or (bool(target_desc) and _ocr_row_matches(target_desc, use_pack, cand_desc_norm, cand_pack))
         )
         code_hit = bool(
             tcode and cand_code and (
@@ -870,9 +931,7 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
                 or (len(cand_code) >= 3 and tcode.startswith(cand_code))
             )
         )
-        # Allow 1-char 8pt OCR lookalike (e.g. KETOROL OT vs KETOROL DT) OR truncated navy-bar OCR
-        # (e.g. "DOLO 650" read as "OOLO") ONLY when target_code matches/prefixes cleanly.
-        cand_sk = _ocr_skeleton(cand_desc)
+        cand_sk = _ocr_skeleton(cand_desc_norm)
         exact_code_prefix = bool(
             tcode and cand_code == tcode and len(cand_sk) >= 3
             and (
@@ -881,66 +940,35 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
             )
         )
         ocr_close = exact_code_prefix or bool(
-            code_hit and cand_desc
-            and SequenceMatcher(None, re.sub(r"[^A-Z0-9]", "", supp_desc.upper()), re.sub(r"[^A-Z0-9]", "", cand_desc.upper())).ratio() >= 0.85
+            code_hit and cand_desc_norm
+            and SequenceMatcher(None, re.sub(r"[^A-Z0-9]", "", supp_desc.upper()), re.sub(r"[^A-Z0-9]", "", cand_desc_norm.upper())).ratio() >= 0.85
         )
-        # Never pick a readable candidate whose brand/modifier/strength conflicts (e.g. KETOROL SP vs KETOROL DT).
-        readable_letters = len(re.sub(r"[^A-Za-z]", "", cand_desc)) >= 4
+        readable_letters = len(re.sub(r"[^A-Za-z]", "", cand_desc_norm)) >= 4
         if readable_letters and not desc_matches and not ocr_close:
             continue
 
-        # Hard-reject conflicting pack sizes/volumes/weights (e.g. 200 ML vs 100 ML, 10 GM vs 20 GM).
-        # Normalize 8pt OCR lookalikes (I/L->1, O/D/Q->0) inside packing cells (e.g. "IOG" -> "10G", "IOGM" -> "10GM").
-        # Never treat bare strength numbers inside cand_desc (e.g. "DOLO 650", "PAN 40", "SHELCAL 500")
-        # as pack counts when OCR drops the Packing column — only read explicit unit-tagged tokens from cand_desc.
-        def _ocr_norm_num_units(txt):
-            return re.sub(
-                r"(?<![A-Z0-9])([0-9OILQDB]+)(?=\s*(?:ML|L|GM|G|TAB|TABS|CAP|CAPS|VIAL|AMP|BOT|STRIP|T|C)(?![A-Z0-9]))",
-                lambda m: m.group(1).translate(str.maketrans({"I": "1", "L": "1", "O": "0", "Q": "0", "D": "0", "B": "8"})),
-                str(txt or "").upper(),
-            )
-        def _has_vol_or_wt(txt):
-            return bool(re.search(r"(?<![A-Z0-9])[0-9OILQDB]+\s*(?:ML|L|GM|G|KG)(?![A-Z0-9])", str(txt or "").upper()))
-        c_pack_nums = _pack_num_tokens(_ocr_norm_num_units(cand_pack))
-        if not c_pack_nums and cand_desc:
-            c_pack_nums = [
-                m.group(1)
-                for m in re.finditer(
-                    r"(?<![A-Z0-9])(\d+(?:\.\d+)?)\s*(?:ML|L|GM|G|TAB|TABS|CAP|CAPS|VIAL|AMP|BOT|STRIP)(?![A-Z0-9])",
-                    _ocr_norm_num_units(cand_desc),
-                )
-            ]
-        # Hard-reject conflicting VOLUME/WEIGHT packs (e.g. 200 ML vs 100 ML, 10 GM vs 20 GM).
-        # Strip/count packs (e.g. 10T vs 15 Tab for SZETALO PLUS) are soft-scored so the same
-        # medicine still maps when only one strip size exists in Samarth.
-        is_vol_wt = _has_vol_or_wt(supp_pack) or _has_vol_or_wt(cand_pack) or _has_vol_or_wt(cand_desc)
-        if is_vol_wt and s_pack_nums and c_pack_nums and c_pack_nums != s_pack_nums:
-            continue
-        # Never guess a blank-packing row (e.g. navy-highlighted 59830 / 100 ML, or "33246" truncated
-        # to "3324" matching "33247" via prefix) when we have a target volume/weight pack size.
-        # Requiring cand_code == tcode or cand_code.startswith(tcode) preserves "1127800" for "11278" (DOLO 650).
-        exact_or_longer_code = bool(tcode and cand_code and (cand_code == tcode or cand_code.startswith(tcode)))
-        if is_vol_wt and s_pack_nums and not c_pack_nums and tcode and not exact_or_longer_code:
-            continue
         score = 0
+        # Primary scores first (Packing + Additional Version)
+        if pack_exact:
+            score += 90
+        elif cand_pack == "" and s_pack_nums:
+            score -= 10
+        if version_exact:
+            score += 90
+        # Secondary scores (code + text match)
+        if desc_matches:
+            score += 60
+        elif ocr_close:
+            score += 45
         if code_hit:
             if cand_code == tcode:
-                score += 120
-            elif cand_code.startswith(tcode):
-                score += 95
-            else:
                 score += 80
-        if desc_matches:
-            score += 80
-        elif ocr_close:
-            score += 65
-        if score <= 0:
+            elif cand_code.startswith(tcode):
+                score += 60
+            else:
+                score += 45
+        if not (desc_matches or ocr_close or code_hit):
             continue
-        if s_pack_nums:
-            if c_pack_nums == s_pack_nums:
-                score += 25
-            elif cand_pack == "":
-                score -= 10
         if score > best_score:
             best_score = score
             best_y = cr["y"] + 6

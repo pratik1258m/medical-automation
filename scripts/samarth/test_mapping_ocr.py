@@ -51,6 +51,10 @@ def test_tofadoz_5mg_matches_tofadoz_5_and_rejects_mcg():
 
 def test_flexabenz_dot4_ocr_matches():
     assert _ocr_row_matches("FLEX.4BENZ GEL 30GM", "30GM", "FLEXABENZ GEL 30GM", "30GM")
+    # Ensure FLEXABENZ variants never cross-match each other
+    assert not _ocr_row_matches("FLEXABENZ 30GM GEL", "30GM", "FLEXABENZ PLUS TAB", "10T")
+    assert not _ocr_row_matches("FLEXABENZ 30GM GEL", "30GM", "FLEXABENZ ER", "10C")
+    assert not _ocr_row_matches("FLEXABENZ 30GM GEL", "30GM", "FLEXABENZ TAB", "10T")
 
 
 if __name__ == "__main__":
