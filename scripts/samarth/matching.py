@@ -17,7 +17,7 @@ _DOSAGE_FORM_MAP = {
     "gel": "topical", "cream": "topical", "oint": "topical", "ointment": "topical", "lotion": "topical",
     "drop": "drops", "drops": "drops",
     "inj": "injection", "injection": "injection", "vial": "injection", "vials": "injection", "amp": "injection", "amps": "injection",
-    "spray": "spray", "inhaler": "spray", "respule": "spray", "respules": "spray", "rotacap": "spray", "rotacaps": "spray",
+    "spray": "spray", "spr": "spray", "inhaler": "spray", "respule": "spray", "respules": "spray", "rotacap": "spray", "rotacaps": "spray",
     "powder": "powder", "sachet": "powder",
 }
 
@@ -42,7 +42,7 @@ def _extract_dosage_form(desc, packing=""):
 DOSAGE_WORDS = {
     "tab", "tabs", "tablet", "tablets", "cap", "caps", "capsule", "capsules",
     "syp", "syrup", "susp", "suspension", "elixir", "gel", "cream", "oint", "ointment",
-    "drop", "drops", "inj", "injection", "spray", "lotion", "powder", "sachet",
+    "drop", "drops", "inj", "injection", "spray", "spr", "lotion", "powder", "sachet",
     "sol", "soln", "solution", "respule", "respules", "inhaler", "rotacap", "rotacaps",
     "mg", "mcg", "ug", "gm", "g", "ml", "iu", "l", "ip", "bp", "usp", "c", "s", "t",
     "u", "pc", "pcs", "unit", "units", "strip", "strips", "vial", "vials",
@@ -63,13 +63,19 @@ def _med_clean(raw):
     """Normalize a drug description/packing string for tokenizing (idempotent)."""
     import re
     raw = str(raw or "").lower().replace("'", "")
+    raw = re.sub(r"@.*$", "", raw)
+    raw = re.sub(r"\(\s*(?:full|free|repl|scheme|lo|box)\b.*$", "", raw)
+    raw = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", raw)
+    raw = raw.replace("+", " plus ")
+    raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
     # Normalize "10 g" / "30 g" -> "10gm" / "30gm" so "30 G." matches "30GM"
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
+    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", raw)
     cleaned = re.sub(r"\(\s*\d+\s*\)", " ", raw)
     cleaned = re.sub(r"\b\d+\s*[*x×]\s*\d+\b", " ", cleaned)
     cleaned = re.sub(r"\b\d+\s*'?\s*s\b", " ", cleaned)
-    cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*(?:ml|gm|l)\b", " ", cleaned)
+    cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*(?:ml|gm|l|md)\b", " ", cleaned)
     return re.sub(r"[^a-z0-9.]+", " ", cleaned).strip()
 
 def _med_tokens(cleaned):
@@ -104,15 +110,21 @@ def _strip_pack_tokens(raw):
       'ATORVA 40 TAB'         -> 'atorva 40 tab'  (keeps 40!)
     """
     s = str(raw or "").lower().replace("'", "")
+    s = re.sub(r"@.*$", "", s)
+    s = re.sub(r"\(\s*(?:full|free|repl|scheme|lo|box)\b.*$", "", s)
+    s = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", s)
+    s = s.replace("+", " plus ")
+    s = re.sub(r"(?<=[a-z])-(?=[a-z])", "", s)
     s = re.sub(r"(\d)\.(\d)", r"\1DOT\2", s).replace(".", " ").replace("DOT", ".")
     s = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", s)
+    s = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", s)
     # Remove parenthesized pack counts like (10), (15 TAB), (1x10)
-    s = re.sub(r"\(\s*\d+(?:\s*[*x×]\s*\d+)?\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|t|s|ml|gm|l|pcs|pc)?\s*\)", " ", s)
+    s = re.sub(r"\(\s*\d+(?:\s*[*x×]\s*\d+)?\s*(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|t|s|ml|gm|l|md|pcs|pc)?\s*\)", " ", s)
     # Remove matrix packs (1x15, 10*10) and apostrophe counts (15's -> 15s)
     s = re.sub(r"\b\d+\s*[*x×]\s*\d+\b", " ", s)
     s = re.sub(r"\b\d+\s*'?\s*s\b", " ", s)
-    # Remove volume/weight tokens handled separately by `vols`
-    s = re.sub(r"\b\d+(?:\.\d+)?\s*(?:ml|gm|l)\b", " ", s)
+    # Remove volume/weight/metered-dose tokens handled separately by `vols`
+    s = re.sub(r"\b\d+(?:\.\d+)?\s*(?:ml|gm|l|md)\b", " ", s)
     # Remove glued count+unit pack tokens (10TAB, 15TAB, 10T, 10CAP, 2VIAL, ...) — NO space!
     # Requiring no space ensures 'ATORVA 40 TAB' / 'PAN 40 TAB' keep 40/20 as dosage strengths.
     s = re.sub(
@@ -135,13 +147,19 @@ def _strip_pack_tokens(raw):
 
 def _parse_med_strict(desc, packing=""):
     import re
-    raw = f"{desc or ''} {packing or ''}".lower().replace("'", "")
+    desc = re.sub(r"@.*$", "", str(desc or ""))
+    desc = re.sub(r"\(\s*(?:full|free|repl|scheme|lo|box)\b.*$", "", desc, flags=re.IGNORECASE)
+    desc = re.sub(r"\s*[\[(]\s*f\s*[\])]\s*$", "", desc, flags=re.IGNORECASE)
+    raw = f"{desc} {packing or ''}".lower().replace("'", "")
+    raw = raw.replace("+", " plus ")
+    raw = re.sub(r"(?<=[a-z])-(?=[a-z])", "", raw)
     raw = re.sub(r"(\d)\.(\d)", r"\1DOT\2", raw).replace(".", " ").replace("DOT", ".")
-    # Normalize "10 g" / "30 g" -> "10gm" / "30gm" so "30 G." matches "30GM"
+    # Normalize "10 g" / "30 g" -> "10gm" / "30gm" and OCR "3M1" -> "3ml"
     raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*g\b", r"\1gm", raw)
+    raw = re.sub(r"\b(\d+(?:\.\d+)?)\s*m[1li|]\b", r"\1ml", raw)
     vols = sorted(set(f"{float(m.group(1)):g}{m.group(2).lower()}" for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(ml|gm|l)\b", raw)))
     units = sorted(set(("mcg" if m.group(2).lower() in ("ug", "microgram") else ("gm" if m.group(2).lower() == "g" else m.group(2).lower())) for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(mcg|ug|microgram|mg|gm|g|ml|iu|l)\b", raw)))
-    cleaned = _med_clean(f"{desc or ''} {packing or ''}")
+    cleaned = _med_clean(f"{desc} {packing or ''}")
     strengths, words, mods = _med_tokens(cleaned)
     # Pack sizes live in `packing` ("15 TAB", "10T") and are also written into descriptions
     # ("...10TAB", "...TAB 15", "...10S"). Strip pack tokens so `desc_strengths` holds ONLY
@@ -347,7 +365,7 @@ def _unmapped_row_match_score(it, row):
         return 0
     if a_p["units"] and b_p["units"] and a_p["units"] != b_p["units"]:
         return 0
-    if ud and item_matches_strictly(ud, "", d, pk):
+    if ud and item_matches_strictly(ud, upk, d, pk):
         score = 90
     elif dn and udn and dn[:6] == udn[:6]:
         score = 75
@@ -390,7 +408,7 @@ def _row_needs_remap(row, plan_item):
     if not a["words"] or not b["words"]:
         return False
     # Conflicting modifiers (KETOROL DT vs SP), conflicting strengths, or clearly different brand.
-    if a["mods"] != b["mods"] or a["strengths"] != b["strengths"]:
+    if a["mods"] != b["mods"] or not _strengths_compatible(a, b):
         return True
     from difflib import SequenceMatcher
     return SequenceMatcher(None, a["words_ordered"][0], b["words_ordered"][0]).ratio() < 0.72

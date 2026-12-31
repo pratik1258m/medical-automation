@@ -903,7 +903,7 @@ Add-Type -AssemblyName System.Drawing,System.Runtime.WindowsRuntime
 [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
 [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
-function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); $tk.Wait(); $tk.Result }}
+function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); if (-not $tk.Wait(15000)) {{ throw 'WinRT timeout' }}; $tk.Result }}
 $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("en-US"))
 $tmp = '{tmp_png}'
 [Console]::Out.WriteLine('READY')
@@ -927,17 +927,26 @@ while ($true) {{
     $g.CopyFromScreen($l2, $t2, 0, 0, $bmp.Size)
     $g.Dispose()
     if ($sc -gt 1.0) {{
-      $uw = [int]($w * $sc); $uh = [int]($h * $sc)
-      $ub = New-Object System.Drawing.Bitmap($uw, $uh)
+      $pad = 12
+      $uw = [int]([math]::Round($w * $sc)); $uh = [int]([math]::Round($h * $sc))
+      $ub = New-Object System.Drawing.Bitmap(($uw + $pad * 2), ($uh + $pad * 2))
       $ug = [System.Drawing.Graphics]::FromImage($ub)
+      $ug.Clear([System.Drawing.Color]::White)
       $ug.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $ug.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
       $ug.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-      $ug.DrawImage($bmp, 0, 0, $uw, $uh)
+      $ug.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+      $ug.DrawImage($bmp, $pad, $pad, $uw, $uh)
       $ub.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
       $ug.Dispose(); $ub.Dispose(); $bmp.Dispose()
     }} else {{
-      $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
-      $bmp.Dispose()
+      $pad = 12
+      $ub = New-Object System.Drawing.Bitmap(($w + $pad * 2), ($h + $pad * 2))
+      $ug = [System.Drawing.Graphics]::FromImage($ub)
+      $ug.Clear([System.Drawing.Color]::White)
+      $ug.DrawImage($bmp, $pad, $pad, $w, $h)
+      $ub.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+      $ug.Dispose(); $ub.Dispose(); $bmp.Dispose()
     }}
     $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
     $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
@@ -948,7 +957,7 @@ while ($true) {{
     if ($res -and $res.Lines) {{
       foreach ($ln in $res.Lines) {{
         foreach ($wd in $ln.Words) {{
-          $words += @{{ text=$wd.Text; x=[int]($wd.BoundingRect.X / $sc)+$l2; y=[int]($wd.BoundingRect.Y / $sc)+$t2; w=[int]($wd.BoundingRect.Width / $sc); h=[int]($wd.BoundingRect.Height / $sc) }}
+          $words += @{{ text=$wd.Text; x=[int]([math]::Round(($wd.BoundingRect.X - $pad) / $sc))+$l2; y=[int]([math]::Round(($wd.BoundingRect.Y - $pad) / $sc))+$t2; w=[int]([math]::Round($wd.BoundingRect.Width / $sc)); h=[int]([math]::Round($wd.BoundingRect.Height / $sc)) }}
         }}
       }}
     }}
@@ -977,8 +986,8 @@ while ($true) {{
             bufsize=1,
             creationflags=0x08000000,
         )
-        ready = proc.stdout.readline().strip()
-        if ready == "READY":
+        ready = _readline_with_timeout(proc.stdout, 15)
+        if (ready or "").strip() == "READY":
             _OCR_WORKER = proc
             return proc
         try:
@@ -988,6 +997,22 @@ while ($true) {{
     except Exception:
         pass
     return None
+
+
+def _readline_with_timeout(stream, timeout):
+    import queue, threading
+    q = queue.Queue(maxsize=1)
+    def _reader():
+        try:
+            q.put(stream.readline())
+        except Exception:
+            q.put("")
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    try:
+        return q.get(timeout=timeout)
+    except queue.Empty:
+        return None
 
 
 def ocr_screen_rect(l, t, r, b, timeout=20, scale=1.0):
@@ -1001,28 +1026,41 @@ def ocr_screen_rect(l, t, r, b, timeout=20, scale=1.0):
     global _LAST_OCR_ERR, _OCR_SEQ
     _LAST_OCR_ERR = ""
     _OCR_SEQ += 1
-    sw = win32api.GetSystemMetrics(0)
-    sh = win32api.GetSystemMetrics(1)
-    l2, t2 = max(0, int(l)), max(0, int(t))
-    r2, b2 = min(sw, int(r)), min(sh, int(b))
+    vx = win32api.GetSystemMetrics(76)
+    vy = win32api.GetSystemMetrics(77)
+    vw = win32api.GetSystemMetrics(78) or win32api.GetSystemMetrics(0)
+    vh = win32api.GetSystemMetrics(79) or win32api.GetSystemMetrics(1)
+    l2 = max(vx, min(vx + vw - 10, int(l)))
+    t2 = max(vy, min(vy + vh - 10, int(t)))
+    r2 = max(l2 + 10, min(vx + vw, int(r)))
+    b2 = max(t2 + 10, min(vy + vh, int(b)))
     w, h = max(10, r2 - l2), max(10, b2 - t2)
 
     # Fast path: persistent warm OCR worker (no repeated PowerShell cold start!)
+    worker_err = ""
     worker = _ensure_ocr_worker()
     if worker is not None:
         try:
             worker.stdin.write(f"{l2},{t2},{w},{h},{scale}\n")
             worker.stdin.flush()
-            line = worker.stdout.readline().strip()
-            if line:
-                data = json.loads(line)
+            raw_line = _readline_with_timeout(worker.stdout, timeout)
+            if raw_line is None:
+                worker_err = f"worker_timeout={timeout}s"
+                _stop_ocr_worker()
+            elif not raw_line.strip():
+                worker_err = "worker_eof"
+                _stop_ocr_worker()
+            else:
+                data = json.loads(raw_line.strip())
                 if data.get("err"):
-                    _LAST_OCR_ERR = f"worker_err={data.get('err')}"
+                    worker_err = f"worker_err={data.get('err')}"
                 else:
                     return data.get("words") or []
         except Exception as exc:
-            _LAST_OCR_ERR = f"worker_exc={exc}"
+            worker_err = f"worker_exc={exc}"
             _stop_ocr_worker()
+    if worker_err:
+        _LAST_OCR_ERR = worker_err
 
     # Fallback: one-shot PowerShell OCR
     tag = f"{os.getpid()}_{_OCR_SEQ}"
@@ -1042,13 +1080,27 @@ try {{
   [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
   [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
   $stage = 'capture'
+  $sc = {max(1.0, float(scale))}
+  $pad = 12
   $bmp = New-Object System.Drawing.Bitmap({w}, {h})
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen({l2}, {t2}, 0, 0, $bmp.Size)
-  $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
-  $g.Dispose(); $bmp.Dispose()
+  $g.Dispose()
+  $uw = [int]([math]::Round({w} * $sc)); $uh = [int]([math]::Round({h} * $sc))
+  $ub = New-Object System.Drawing.Bitmap(($uw + $pad * 2), ($uh + $pad * 2))
+  $ug = [System.Drawing.Graphics]::FromImage($ub)
+  $ug.Clear([System.Drawing.Color]::White)
+  if ($sc -gt 1.0) {{
+    $ug.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $ug.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+    $ug.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $ug.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+  }}
+  $ug.DrawImage($bmp, $pad, $pad, $uw, $uh)
+  $ub.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+  $ug.Dispose(); $ub.Dispose(); $bmp.Dispose()
   $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
-  function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); $tk.Wait(); $tk.Result }}
+  function Await($op, $tp) {{ $m = $asTask.MakeGenericMethod($tp); $tk = $m.Invoke($null, @($op)); if (-not $tk.Wait(15000)) {{ throw 'WinRT timeout' }}; $tk.Result }}
   $stage = 'open'
   $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
   $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
@@ -1063,7 +1115,7 @@ try {{
     if ($res -and $res.Lines) {{
       foreach ($ln in $res.Lines) {{
         foreach ($wd in $ln.Words) {{
-          $words += @{{ text=$wd.Text; x=[int]($wd.BoundingRect.X)+{l2}; y=[int]($wd.BoundingRect.Y)+{t2}; w=[int]$wd.BoundingRect.Width; h=[int]$wd.BoundingRect.Height }}
+          $words += @{{ text=$wd.Text; x=[int]([math]::Round(($wd.BoundingRect.X - $pad) / $sc))+$l2; y=[int]([math]::Round(($wd.BoundingRect.Y - $pad) / $sc))+$t2; w=[int]([math]::Round($wd.BoundingRect.Width / $sc)); h=[int]([math]::Round($wd.BoundingRect.Height / $sc)) }}
         }}
       }}
     }}
@@ -1116,13 +1168,13 @@ try {{
         except Exception:
             pass
 
-def ocr_window_words(hwnd):
+def ocr_window_words(hwnd, scale=1.0):
     """Capture a window rect (brought to front & screen-clamped) and return OCR words."""
     try:
         bring_to_front(hwnd)
         time.sleep(0.08)
         l, t, r, b = win32gui.GetWindowRect(hwnd)
-        return ocr_screen_rect(l, t, r, b)
+        return ocr_screen_rect(l, t, r, b, scale=scale)
     except Exception:
         return []
 

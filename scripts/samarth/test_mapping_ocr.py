@@ -43,8 +43,14 @@ def test_ezorb_joints_tab_f_matches_ezorb_joint():
     assert _ocr_row_matches("EZORB JOINTS TAB[F]", "10 Tab", "EZORB JOINT", "IOT")
 
 
+def test_tofadoz_5mg_matches_tofadoz_5_and_rejects_mcg():
+    assert _ocr_row_matches("TOFADOZ 5MG TAB", "10 Tab", "TOFADOZ 5", "10T")
+    assert _ocr_row_matches("TOFADOZ 5MG TAB[F]", "10 Tab", "TOFADOZ 5MG", "10T")
+    assert not _ocr_row_matches("TOFADOZ 5MG TAB", "10 Tab", "TOFADOZ 5MCG", "10T")
+
+
 if __name__ == "__main__":
-    for test in (test_dolo_highlight_ocr_survives_lookalike, test_prince_volume_mismatch_is_rejected, test_ketorol_dt_is_not_ketorol_ot, test_grid_scan_continues_past_old_page_limit, test_grid_scan_stops_when_scroll_does_not_move, test_grid_scan_stops_when_page_repeats, test_ezorb_joints_tab_f_matches_ezorb_joint):
+    for test in (test_dolo_highlight_ocr_survives_lookalike, test_prince_volume_mismatch_is_rejected, test_ketorol_dt_is_not_ketorol_ot, test_grid_scan_continues_past_old_page_limit, test_grid_scan_stops_when_scroll_does_not_move, test_grid_scan_stops_when_page_repeats, test_ezorb_joints_tab_f_matches_ezorb_joint, test_tofadoz_5mg_matches_tofadoz_5_and_rejects_mcg):
         test()
         print(f"PASS {test.__name__}")
-    print("ALL 7 CLIENT MAPPING CHECKS PASSED")
+    print("ALL 8 CLIENT MAPPING CHECKS PASSED")

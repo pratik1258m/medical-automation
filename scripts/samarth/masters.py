@@ -15,6 +15,7 @@ from .win32_ui import (
     enum_children,
     enum_top_windows,
     find_mdi,
+    find_modal_forms,
     find_window_matching,
     get_combo_items,
     get_import_fields,
@@ -439,6 +440,23 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
                 dismiss_error_popups(target_pid)
         if company_code and fields["company_code"]:
             set_vb6_lookup_box(form, fields["company_code"]["hwnd"], company_code[:get_max_len(fields["company_code"]["hwnd"], 6)])
+            time.sleep(0.2)
+            co_popups = get_popups(target_pid)
+            co_modals = find_modal_forms(target_pid)
+            if co_popups or co_modals:
+                failure_popups.extend(co_popups)
+                dismiss_error_popups(target_pid)
+                for mf in co_modals:
+                    close_modal_form(target_pid, safe_get_text(mf) or "Help")
+                return {
+                    "ok": False,
+                    "action": "create-item",
+                    "description": desc,
+                    "saved": False,
+                    "code": "",
+                    "error": f"Company code '{company_code}' triggered a popup/modal.",
+                    "popups": failure_popups,
+                }
         if float(bill_rate or 0) > 0 and fields.get("bill_rate"):
             safe_set_text(fields["bill_rate"]["hwnd"], f"{float(bill_rate):.2f}")
         if float(mrp or 0) > 0 and fields.get("mrp"):
@@ -454,12 +472,23 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
             failure_popups.extend(popups_now)
         kids_after = enum_children(form)
         save_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() in ("save", "ok")), None)
+        if not popups_now and (not save_btn or not save_btn["enabled"]):
+            for _ in range(4):
+                time.sleep(0.2)
+                kids_after = enum_children(form)
+                save_btn = next((k for k in kids_after if k["cls"] == "ThunderRT6CommandButton" and k["text"].replace("&", "").strip().lower() in ("save", "ok")), None)
+                if save_btn and save_btn["enabled"]:
+                    break
         if not popups_now and save_btn and save_btn["enabled"]:
             if fields.get("code"):
                 pre_save_code = safe_get_text(fields["code"]["hwnd"], 200).strip() or pre_save_code
             post_click(save_btn["hwnd"])
-            time.sleep(0.8)
-            popups_after = get_popups(target_pid)
+            popups_after = []
+            for _ in range(6):
+                time.sleep(0.25)
+                popups_after = get_popups(target_pid)
+                if popups_after:
+                    break
             if not popups_after:
                 saved = True
                 code_hwnd = fields["code"]["hwnd"] if fields.get("code") else 0
@@ -479,6 +508,7 @@ def handle_create_item(target_pid, desc, item_type, category, manufacturer, comp
             if cancel_btn and cancel_btn["enabled"]:
                 post_click(cancel_btn["hwnd"])
                 time.sleep(0.3)
+            ensure_no_modal_open(target_pid)
 
     return {
         "ok": True,
@@ -714,9 +744,9 @@ def _load_help_row(target_pid, lv_hwnd, sel_hwnd, form, idx, expected_desc="", b
 def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
     trace = []
     parsed = _parse_med_strict(item_desc, packing)
-    # Search using brand words only (not pack numbers) so Samarth's prefix filter returns candidates,
+    # Search using brand words in order (not sorted alphabetically!) so Samarth's prefix filter returns real candidates,
     # then item_matches_strictly() enforces exact strength/volume/unit/combo matching.
-    query = " ".join(w.upper() for w in parsed["words"][:2]).strip() or str(item_desc or "").strip()[:20]
+    query = " ".join(w.upper() for w in (parsed.get("words_ordered") or parsed["words"])[:2]).strip() or str(item_desc or "").strip()[:20]
     trace.append(f"query={query!r} words={parsed['words']} strengths={parsed['strengths']}")
 
     def done(result):
@@ -899,6 +929,8 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
                     return done({"exists": True, "matched_desc": got.get("desc") or "", "code": got.get("code") or "", "mrp": got.get("mrp") or 0})
                 trace.append(f"  row {r['idx']} {got.get('desc')!r} rejected (form mrp={got.get('mrp')})")
                 if get_popups(target_pid):
+                    dismiss_error_popups(target_pid)
+                    close_modal_form(target_pid, "Item Master - Help Selection")
                     return None
             if tried_loads >= 4:
                 break
@@ -908,8 +940,9 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
     if hit is not None:
         return hit
 
-    if not rows_seen and words_ord and len(words_ord[0]) >= 5:
-        # Final fallback: ensure Help Selection is open & focused, toggle F9 (CONTAINING), search root stem
+    longest_tok = max(words_ord, key=len) if words_ord else ""
+    if not rows_seen and longest_tok and len(longest_tok) >= 4:
+        # Final fallback: ensure Help Selection is open & focused, toggle F9 (CONTAINING), search longest root stem
         d_f9 = find_window_matching(target_pid, "Item Master - Help Selection")
         if not d_f9:
             post_click(find_btn["hwnd"])
@@ -918,9 +951,10 @@ def find_item_in_samarth(target_pid, item_desc, packing="", mrp=0):
         if d_f9:
             bring_to_front(d_f9)
             win32api.keybd_event(win32con.VK_F9, 0, 0, 0)
+            time.sleep(0.05)
             win32api.keybd_event(win32con.VK_F9, 0, win32con.KEYEVENTF_KEYUP, 0)
             time.sleep(0.2)
-            stem = words_ord[0][:5] if len(words_ord[0]) >= 6 else words_ord[0][:4]
+            stem = longest_tok[:5] if len(longest_tok) >= 6 else longest_tok[:4]
             trace.append(f"F9 containing fallback stem={stem!r}")
             hit = scan_queries([stem])
             if hit is not None:
@@ -972,7 +1006,13 @@ def handle_ensure_masters(target_pid, plan, commit=False):
             if cache_key not in seen_missing:
                 seen_missing.add(cache_key)
                 missing_items.append(it)
+    dismiss_error_popups(target_pid)
+    close_modal_form(target_pid, "Item Master - Help Selection")
     close_modal_form(target_pid, "Item Master")
+    if not ensure_no_modal_open(target_pid):
+        dismiss_error_popups(target_pid)
+        close_modal_form(target_pid, "Item Master - Help Selection")
+        close_modal_form(target_pid, "Item Master")
     if not ensure_no_modal_open(target_pid):
         return {"ok": False, "error": "Could not close Item Master Help dialog cleanly.", "popups": get_popups(target_pid)}
 
@@ -1010,8 +1050,10 @@ def handle_ensure_masters(target_pid, plan, commit=False):
             company_code_map[ckey] = ccode
             companies_checked.append({"name": cname, "code": ccode, "status": "missing"})
     close_modal_form(target_pid, "Company Master")
+    dismiss_error_popups(target_pid)
+    ensure_no_modal_open(target_pid)
 
-    # 3. Create missing items in Item Master
+    # 3. Create missing items in Item Master (never let one item's error abort remaining items!)
     for it in missing_items:
         desc = str(it.get("description") or "").strip()
         packing = str(it.get("packing") or "").strip()
@@ -1024,25 +1066,40 @@ def handle_ensure_masters(target_pid, plan, commit=False):
             continue
         if commit:
             set_overlay_status(f"Creating master: {desc[:26]}")
-            res = handle_create_item(
-                target_pid,
-                desc,
-                str(it.get("item_type") or "M - Medical"),
-                str(it.get("category") or "ETHICAL"),
-                str(it.get("manufacturer") or ""),
-                resolved_ccode,
-                packing,
-                commit=True,
-                bill_rate=it.get("bill_rate") or 0,
-                mrp=it.get("mrp") or 0,
-                hsn_code=it.get("hsn_code") or "",
-                igst_per=it.get("igst_per") or 0,
-                sgst_per=it.get("sgst_per") or 0,
-                cgst_per=it.get("cgst_per") or 0,
-                generic_group=str(it.get("generic_group") or ""),
-            )
+            try:
+                dismiss_error_popups(target_pid)
+                ensure_no_modal_open(target_pid)
+                res = handle_create_item(
+                    target_pid,
+                    desc,
+                    str(it.get("item_type") or "M - Medical"),
+                    str(it.get("category") or "ETHICAL"),
+                    str(it.get("manufacturer") or ""),
+                    resolved_ccode,
+                    packing,
+                    commit=True,
+                    bill_rate=it.get("bill_rate") or 0,
+                    mrp=it.get("mrp") or 0,
+                    hsn_code=it.get("hsn_code") or "",
+                    igst_per=it.get("igst_per") or 0,
+                    sgst_per=it.get("sgst_per") or 0,
+                    cgst_per=it.get("cgst_per") or 0,
+                    generic_group=str(it.get("generic_group") or ""),
+                )
+            except Exception as exc:
+                res = {"saved": False, "code": "", "error": f"{type(exc).__name__}: {exc}", "popups": get_popups(target_pid)}
+                warnings.append(f"Failed creating Item Master for '{desc}': {res['error']}")
+                dismiss_error_popups(target_pid)
+                close_modal_form(target_pid, "Item Master - Help Selection")
+                close_modal_form(target_pid, "Item Master")
+                if not ensure_no_modal_open(target_pid):
+                    time.sleep(0.5)
+                    close_modal_form(target_pid, "Item Master - Help Selection")
+                    close_modal_form(target_pid, "Item Master")
             if res.get("saved"):
                 items_created += 1
+            elif res.get("error"):
+                warnings.append(f"Item Master '{desc}' not saved: {res['error']}")
             created_code = str(res.get("code") or res.get("samarth_code") or "").strip()
             items_checked.append({
                 "description": desc,
@@ -1050,6 +1107,7 @@ def handle_ensure_masters(target_pid, plan, commit=False):
                 "samarth_code": created_code,
                 "samarth_desc": desc,
                 "company_code": resolved_ccode,
+                "error": res.get("error", ""),
                 "popups": res.get("popups"),
             })
         else:

@@ -62,13 +62,19 @@ def _parse_map_banner(blob):
     mapped_v = None
     unmapped_v = None
     text = str(blob or "")
-    # OCR often reads 'Mapped' as 'Mappecl'/'Mappea'; accept small variants.
-    for m in re.finditer(r"mapp[a-z]{0,4}\s*[=:]\s*(\d+)", text, re.I):
-        pre = re.sub(r"[^a-z]", "", text[max(0, m.start() - 6):m.start()].lower())
-        if pre.endswith("un"):
-            unmapped_v = int(m.group(1))
+    ocr_digits = str.maketrans({"O": "0", "o": "0", "D": "0", "I": "1", "l": "1", "|": "1", "S": "5", "s": "5", "B": "8", "G": "6", "Z": "2", "z": "2"})
+    # OCR often reads 'Mapped' as 'Mappecl'/'Mappea'/'Mappe0', '=' as '-'/'~' or drops it,
+    # and 'Un-' as 'Vn-'/'Ln-'/'IJn-'/'Um-'.
+    for m in re.finditer(r"mapp[a-z0-9]{0,5}\s*[=:\-–~]?\s*([0-9OoDIl|SsBGZz]+)", text, re.I):
+        raw_num = m.group(1).translate(ocr_digits)
+        if not raw_num.isdigit():
+            continue
+        val = int(raw_num)
+        pre = re.sub(r"[^a-z]", "", text[max(0, m.start() - 12):m.start()].lower())
+        if re.search(r"(?:u|v|l|ij)n$|(?:u|v)m$", pre):
+            unmapped_v = val
         elif mapped_v is None:
-            mapped_v = int(m.group(1))
+            mapped_v = val
     return mapped_v, unmapped_v
 
 def read_map_status(target_pid, map_win):
@@ -88,7 +94,7 @@ def read_map_status(target_pid, map_win):
         kids = []
     for k in kids:
         txt = str(k.get("text") or "")
-        if "=" in txt and re.search(r"mapp[a-z]{0,4}\s*[=:]", txt, re.I):
+        if re.search(r"mapp[a-z0-9]{0,5}\s*[=:\-–~]", txt, re.I):
             mv, uv = _parse_map_banner(txt)
             if mv is not None or uv is not None:
                 out.update({"mapped": mv, "unmapped": uv, "raw": txt.strip(), "source": "control"})
@@ -102,18 +108,22 @@ def read_map_status(target_pid, map_win):
         fl, ft, fr, fb = win32gui.GetWindowRect(map_win)
     except Exception:
         return out
-    # Banner strip: absolute y ~138..155 (map_top=14 -> t+85..t+190), full width.
-    words = ocr_screen_rect(0, ft + 85, 1024, ft + 190)
-    if not words:
-        words = ocr_screen_rect(0, ft + 85, 1024, fb)
-    if not words:
-        return out
-    blob = " ".join(w["text"] for w in sorted(words, key=lambda x: (x["y"], x["x"])))
-    if re.search(r"mapp[a-z]{0,4}\s*[=:]", blob, re.I):
-        mv, uv = _parse_map_banner(blob)
-        if mv is not None or uv is not None:
-            out.update({"mapped": mv, "unmapped": uv, "raw": blob.strip(), "source": "ocr"})
-            return out
+    scan_w = max(1024, fr)
+    # Try 1x first, then 2x on the banner strip for small red text over gray.
+    for sc in (1.0, 2.0):
+        words = ocr_screen_rect(0, ft + 85, scan_w, ft + 190, scale=sc)
+        if not words:
+            words = ocr_screen_rect(0, ft + 85, scan_w, fb, scale=sc)
+        if not words:
+            continue
+        blob = " ".join(w["text"] for w in sorted(words, key=lambda x: (round(x["y"] / 6), x["x"])))
+        if re.search(r"mapp[a-z0-9]{0,5}\s*[=:\-–~]?\s*[0-9OoDIl|SsBGZz]+", blob, re.I):
+            mv, uv = _parse_map_banner(blob)
+            if mv is not None and uv is not None:
+                out.update({"mapped": mv, "unmapped": uv, "raw": blob.strip(), "source": f"ocr_{int(sc)}x"})
+                return out
+            if (mv is not None or uv is not None) and out.get("mapped") is None and out.get("unmapped") is None:
+                out.update({"mapped": mv, "unmapped": uv, "raw": blob.strip(), "source": f"ocr_{int(sc)}x"})
     return out
 
 def _find_map_items(target_pid):
@@ -227,7 +237,8 @@ def _map_grid_layout(map_win, retries=3):
         header_words = [w for w in words if w["y"] < dt + 27]  # two header lines: ~y181 & y194
         header_blob = " ".join(w["text"].lower() for w in header_words)
         hits = sum(1 for m in GRID_HEADER_MARKERS if m in header_blob)
-        if hits < 4:
+        has_core = all(m in header_blob for m in ("supp", "our", "desc"))
+        if hits < 4 and not has_core:
             err = f"grid header sanity failed ({hits}/7 markers): {header_blob[:160]}"
             continue  # raise_mdi_child runs at top of next iteration
         # Group header words into columns. Wrapped words inside one column are <=8px
@@ -247,8 +258,11 @@ def _map_grid_layout(map_win, retries=3):
             for i, c in enumerate(cells):
                 norm = re.sub(r"[^a-z0-9]+", "", c["text"].lower())
                 if any(n in norm for n in needles):
-                    right = cells[i + 1]["left"] - 2 if i + 1 < len(cells) else dr
-                    return (max(dl, c["left"] - 3), max(c["left"] + 30, right))
+                    if i + 1 < len(cells):
+                        right = cells[i + 1]["left"] - 2
+                    else:
+                        right = max(c["left"] + 30, dr)
+                    return (max(dl, c["left"] - 3), max(c["left"] + 8, right))
             return None
 
         cols = {
@@ -272,9 +286,12 @@ def _map_grid_layout(map_win, retries=3):
         for k, v in fallback.items():
             if not cols.get(k):
                 cols[k] = v
-        # "Our Packing" header is often not OCR'd; keep its band out of Our Description.
-        if cols.get("our_desc") and cols.get("our_pack") and cols["our_desc"][1] >= cols["our_pack"][0]:
-            cols["our_desc"] = (cols["our_desc"][0], max(cols["our_desc"][0] + 30, cols["our_pack"][0] - 2))
+        # Clamp every ordered column's right edge so narrow/OCR-dropped headers never bleed.
+        col_order = ("supp_code", "supp_desc", "supp_pack", "our_code", "our_desc", "our_pack")
+        for idx, cname in enumerate(col_order[:-1]):
+            nxt_name = col_order[idx + 1]
+            if cols.get(cname) and cols.get(nxt_name) and cols[cname][1] >= cols[nxt_name][0]:
+                cols[cname] = (cols[cname][0], max(cols[cname][0] + 8, cols[nxt_name][0] - 2))
         # group data rows (first data row ~y207, 16px spacing)
         rows = []
         for w in sorted([x for x in words if x["y"] >= dt + 27], key=lambda x: (x["y"], x["x"])):
@@ -305,9 +322,9 @@ def _map_grid_layout(map_win, retries=3):
             our_code = span_text(r, cols["our_code"])
             our_desc = span_text(r, cols["our_desc"])
             our_pack = span_text(r, cols["our_pack"])
-            code_blank = bool(re.fullmatch(r"[0Oo]*", our_code.strip() or ""))
-            # Unmapped row = Our Code is 0/blank, Our Description empty, Our Packing empty.
-            unmapped = bool(supp) and code_blank and not our_desc.strip() and not our_pack.strip()
+            code_blank = bool(re.fullmatch(r"[0OoDQ]*", our_code.strip() or ""))
+            # Unmapped row = Our Code is 0/blank (or no nonzero digit when navy OCR garbles 0), Our Description & Packing empty.
+            unmapped = bool(supp) and not our_desc.strip() and not our_pack.strip() and (code_blank or not re.search(r"[1-9]", our_code))
             out_rows.append({
                 "y": r["y"],
                 "click_y": r["y"] + 7,
@@ -736,10 +753,11 @@ def _ocr_skeleton(text):
     """
     s = str(text or "").upper()
     s = re.sub(r"\s*[\[(]\s*F\s*[\])]\s*$", "", s)
-    s = re.sub(r"\(\s*\d{1,2}\s*(?:TABS?|CAPS?|TABLETS?|CAPSULES?|T|C|S)?\s*\)", " ", s)
-    s = re.sub(r"\b\d{1,2}(?:TABLETS?|TABS?|CAPSULES?|CAPS?|T|C|S)\b", " ", s)
+    s = re.sub(r"\(\s*\d{1,3}\s*(?:TABS?|CAPS?|TABLETS?|CAPSULES?|T|C|S)?\s*\)", " ", s)
+    s = re.sub(r"\b\d{1,3}(?:TABLETS?|TABS?|CAPSULES?|CAPS?|T|C|S)\b", " ", s)
     s = re.sub(r"[^A-Z0-9]+", "", s)
-    s = re.sub(r"(?<!J)(?:TABLETS|TABLET|TABS|TAB|CAPSULES|CAPSULE|CAPS|CAP|SYRUP|SYP|INJECTION|INJ|CREAM|OINTMENT|OINT|LOTION|DROPS|DROP|GEL)$", "", s)
+    s = re.sub(r"(?<!J)(?:TABLETS|TABLET|TABS|TAB|CAPSULES|CAPSULE|CAPS|CAP|SYRUP|SYP|INJECTION|INJ|CREAM|OINTMENT|OINT|LOTION|EYEDROPS|EYEDROP|DROPS|DROP|GEL|NASAL|SPRAY|SPR|SUSPENSION|SUSP|SOLUTION|SOLN|SACHET|LIQUID|LIQ|POWDER|PWD)$", "", s)
+    s = re.sub(r"(?<=\d)MG$", "", s)
     return s.translate(str.maketrans({"D": "0", "O": "0", "Q": "0", "I": "1", "L": "1", "S": "5", "B": "8"}))
 
 def _ocr_row_matches(supp_desc, supp_pack, cand_desc, cand_pack):
@@ -827,7 +845,11 @@ def _manual_map_scan(dlg_map, supp_desc, supp_pack="", target_code="", target_de
             and not (w["x"] < desc_start + 18 and w["text"].isdigit() and len(w["text"]) >= 4)
         ]
         pack_toks = [w["text"] for w in ws if pack_start <= w["x"] <= pack_end]
-        cand_code = re.sub(r"[^0-9]", "", "".join(code_toks)).lstrip("0")
+        cand_code = re.sub(
+            r"[^0-9]",
+            "",
+            "".join(code_toks).upper().translate(str.maketrans({"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1", "S": "5", "B": "8"})),
+        ).lstrip("0")
         cand_desc = " ".join(desc_toks).strip()
         cand_pack = " ".join(pack_toks).strip()
         if debug_rows is not None and len(debug_rows) < 10:
@@ -1114,19 +1136,30 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _p
             best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, debug_rows=ocr_rows, debug_raw=raw_words)
         if best_y is None and _dialog_still_open(target_pid, dlg_map):
             # The "Map Item code" dialog is a dense 8pt DataGrid. Native OCR
-            # sometimes drops a whole row (e.g. HIFENAC P, DOLO 650), so OCR just
-            # the grid rect upscaled 2x — that reliably reads every row.
+            # sometimes drops a whole row (e.g. HIFENAC P, DOLO 650, TOFADOZ 5MG), so
+            # retry just the grid rect upscaled 2x and then 3x — that reliably reads every row.
             dg_dlg = next((k for k in enum_children(dlg_map) if k["cls"] == "DataGridWndClass"), None)
             if dg_dlg and not lv_fast:
                 try:
                     gl, gt, gr, gb = win32gui.GetWindowRect(dg_dlg["hwnd"])
-                    hi_words = ocr_screen_rect(gl, gt, gr, gb, scale=2.0)
                 except Exception:
-                    hi_words = []
-                if hi_words:
-                    best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, words=hi_words)
-                    if best_y is not None:
-                        att["scan_source"] = "grid_ocr_2x"
+                    gl = gt = gr = gb = 0
+                if gr > gl and gb > gt:
+                    for ocr_scale in (2.0, 3.0):
+                        if not _dialog_still_open(target_pid, dlg_map):
+                            break
+                        try:
+                            hi_words = ocr_screen_rect(gl, gt, gr, gb, scale=ocr_scale)
+                        except Exception:
+                            hi_words = []
+                        if hi_words:
+                            scan_rows = []
+                            best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, debug_rows=scan_rows, words=hi_words)
+                            if scan_rows:
+                                att[f"ocr_rows_{int(ocr_scale)}x"] = scan_rows
+                            if best_y is not None:
+                                att["scan_source"] = f"grid_ocr_{int(ocr_scale)}x"
+                                break
         if not ocr_rows and best_y is None and _dialog_still_open(target_pid, dlg_map):
             time.sleep(0.35)
             best_y, ml = _manual_map_scan(dlg_map, s_desc, s_pack, t_code, t_desc, debug_rows=ocr_rows, debug_raw=raw_words)
@@ -1272,7 +1305,7 @@ def auto_manual_map_unmapped_rows(target_pid, map_win, plan=None, debug=None, _p
                 att["verified_via"] = "grid"
                 att["verified_our_desc"] = row_now.get("our_desc") if row_now else None
                 att["chose_wrong"] = chose_wrong
-                if not chose_wrong:
+                if row_now is not None and not chose_wrong:
                     if unmapped_after is not None:
                         unmapped_before = unmapped_after
                     mapped_count += 1
@@ -1397,19 +1430,12 @@ def _collect_grid_unmapped_rows(rows, db_lim=None):
         s_txt = str(r.get("supp_desc") or "").strip()
         if not s_txt or len(re.sub(r"[^A-Za-z]", "", s_txt)) < 4:
             continue
-        if db_lim and r.get("click_y", 0) >= db_lim - 20:
+        if db_lim and r.get("click_y", 0) >= db_lim - 16:
             continue
-        if r.get("unmapped"):
+        our_empty = not str(r.get("our_desc") or "").strip() and not str(r.get("our_pack") or "").strip()
+        our_code = str(r.get("our_code") or "").strip()
+        if r.get("unmapped") or (our_empty and not re.search(r"[1-9]", our_code)):
             clean.append(r)
-    if not clean:
-        for r in (rows or []):
-            s_txt = str(r.get("supp_desc") or "").strip()
-            if not s_txt or len(re.sub(r"[^A-Za-z]", "", s_txt)) < 4:
-                continue
-            if db_lim and r.get("click_y", 0) >= db_lim - 20:
-                continue
-            if not str(r.get("our_desc") or "").strip() and not str(r.get("our_pack") or "").strip():
-                clean.append(r)
     return clean
 
 def _find_grid_vsb(map_win):
@@ -1491,11 +1517,11 @@ def ensure_masters_for_unmapped_rows(target_pid, plan, map_win):
                 # Return cleanly to top before master creation / AUTO Map.
                 _send_grid_vscroll(map_win, 6)  # SB_TOP
     if not unmapped_rows:
-        if not layout.get("err") or banner_unmapped == 0:
+        if banner_unmapped == 0 or (banner_unmapped is None and not layout.get("err")):
             return {**zero, "unmapped_remaining": 0}
         if banner_unmapped is None:
             return {**zero, "ok": False, "error": f"Could not read unmapped rows from Map Items grid: {layout.get('err')}", "unmapped_remaining": None}
-        return {**zero, "ok": False, "error": "Map Items shows unmapped rows, but the grid columns could not be read.", "unmapped_remaining": banner_unmapped}
+        return {**zero, "ok": False, "error": f"Map Items shows {banner_unmapped} unmapped row(s), but grid OCR did not capture them.", "unmapped_remaining": banner_unmapped}
 
     # Check ONLY plan items that match an unmapped row, and skip items already verified in cache.
     plan_items = list(plan.get("items") or [])
@@ -1511,14 +1537,15 @@ def ensure_masters_for_unmapped_rows(target_pid, plan, map_win):
                 best_score = sc
                 best = it
         if best is not None and best_score >= 55:
+            b_key = (_norm_grid_key(best.get("description")), _norm_grid_key(best.get("packing")))
             c_code = str(best.get("cached_samarth_code") or "").strip()
             c_desc = str(best.get("cached_samarth_desc") or "").strip()
             if c_code and c_desc and item_matches_strictly(best.get("description"), "", c_desc, ""):
                 best["samarth_code"] = c_code
                 best["samarth_desc"] = c_desc
-                if all(_norm_grid_key(best.get("description")) != _norm_grid_key(x.get("description")) for x in cached_items):
-                    cached_items.append({"description": best.get("description"), "status": "cached", "samarth_code": c_code, "samarth_desc": c_desc})
-            elif all(_norm_grid_key(best.get("description")) != _norm_grid_key(x.get("description")) for x in needed_items):
+                if all(b_key != (_norm_grid_key(x.get("description")), _norm_grid_key(x.get("packing"))) for x in cached_items):
+                    cached_items.append({"description": best.get("description"), "packing": best.get("packing"), "status": "cached", "samarth_code": c_code, "samarth_desc": c_desc})
+            elif all(b_key != (_norm_grid_key(x.get("description")), _norm_grid_key(x.get("packing"))) for x in needed_items):
                 needed_items.append(best)
         else:
             unresolved.append(f"{row.get('supp_code')} / {row.get('supp_desc')}")
@@ -1550,6 +1577,9 @@ def ensure_masters_for_unmapped_rows(target_pid, plan, map_win):
     if cached_items:
         res["items"] = cached_items + list(res.get("items") or [])
         res["cached_skipped"] = len(cached_items)
+    if unresolved:
+        res["unresolved_rows"] = unresolved
+        res["warnings"] = list(res.get("warnings") or []) + [f"Unresolved unmapped row(s): {'; '.join(unresolved[:5])}"]
     # Propagate resolved Samarth codes/descriptions onto plan items for downstream manual mapping.
     by_desc = {
         _norm_grid_key(ri.get("description")): ri
@@ -1564,13 +1594,20 @@ def ensure_masters_for_unmapped_rows(target_pid, plan, map_win):
 
     # Re-focus Map Items and run AUTO Map again so newly created items are linked.
     newer = _find_map_items(target_pid)
+    reopened_map = False
     if newer:
         map_win = newer
     else:
         reopened, _ = open_map_items_with_retry(target_pid, find_mdi(target_pid))
         if reopened:
             map_win = reopened
+            reopened_map = True
     if map_win and res.get("items_created", 0) > 0:
+        bill_no_reload = str(plan.get("bill_no") or "").strip()
+        if reopened_map and bill_no_reload:
+            load_out = load_map_bill(target_pid, map_win, bill_no_reload)
+            if load_out.get("map_win"):
+                map_win = load_out["map_win"]
         time.sleep(0.5)
         click_auto_map(target_pid, map_win)
     return res
